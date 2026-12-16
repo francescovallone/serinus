@@ -1,282 +1,205 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
+import 'package:meta/meta.dart';
 
-import 'package:mime/mime.dart';
+import 'body.dart';
+import 'conditional.dart';
+import 'forwarded.dart';
+import 'headers.dart';
+import 'http_method.dart';
+import 'media_type.dart';
 
-import '../enums/enums.dart';
-import '../extensions/content_type_extensions.dart';
-import 'http.dart';
+/// Peer network connection metadata provided by an [HttpEngine].
+@immutable
+final class ConnectionInfo {
+  /// Remote peer IP address (literal IPv4 or IPv6), if available.
+  final String? remoteAddress;
 
-/// The class [Request] is used to create a request object.
+  /// Remote peer port, if available.
+  final int? remotePort;
+
+  /// Local bound port, if available.
+  final int? localPort;
+
+  /// Whether the underlying transport connection is TLS-encrypted.
+  final bool isSecure;
+
+  const ConnectionInfo({
+    this.remoteAddress,
+    this.remotePort,
+    this.localPort,
+    this.isSecure = false,
+  });
+}
+
+/// Transport-agnostic, Web-Standards-compliant HTTP request.
 ///
-/// It is a wrapper around the [ParsableRequest] object.
-class Request {
-  /// The original [IncomingMessage] object.
-  final IncomingMessage _original;
+/// Metadata ([method], [uri], [headers], [protocolVersion], [connectionInfo])
+/// is immutable. Body reading is strictly lazy through [body].
+final class Request {
+  /// RFC 9110 request method (never silently falls back to `GET`).
+  final HttpMethod method;
 
-  /// The [Request] constructor is used to create a new instance of the [Request] class.
-  ///
-  /// It accepts an [IncomingMessage] object and an optional [params] parameter.
-  ///
-  /// The [params] parameter is used to pass parameters to the request.
-  Request(this._original, [this._routeParams = const {}]);
+  /// Raw request URI as received from the client.
+  final Uri uri;
 
-  Map<String, dynamic> _routeParams;
+  /// Case-insensitive multi-value request headers.
+  final Headers headers;
 
-  /// This method is used to set the parameters of the request.
-  set params(Map<String, dynamic> params) {
-    _params ??= {};
-    _params!.addAll(params);
+  /// HTTP protocol version string (e.g. `'1.1'`, `'2'`).
+  final String protocolVersion;
+
+  /// Underlying peer connection info (lazily resolved when constructed with
+  /// [Request.lazy]).
+  ConnectionInfo get connectionInfo =>
+      _connectionInfo ??= _connectionInfoLoader?.call() ?? const ConnectionInfo();
+
+  /// Lazy, bounded request body (lazily created on first access when
+  /// constructed with [Request.lazy]).
+  RequestBody get body =>
+      _body ??= _bodyLoader?.call() ?? RequestBody.empty(headers: headers);
+
+  ConnectionInfo? _connectionInfo;
+  final ConnectionInfo Function()? _connectionInfoLoader;
+  RequestBody? _body;
+  final RequestBody Function()? _bodyLoader;
+
+  /// Reverse-proxy trust policy used for [clientIp] and [scheme].
+  final TrustedProxies trustedProxies;
+
+  /// Optional per-request identifier (set by engine/middleware; never a leaky static).
+  final String? id;
+
+  Request({
+    required this.method,
+    required this.uri,
+    this.headers = Headers.empty,
+    this._body,
+    this.protocolVersion = '1.1',
+    this._connectionInfo = const ConnectionInfo(),
+    this.trustedProxies = TrustedProxies.none,
+    this.id,
+  }) : _bodyLoader = null,
+       _connectionInfoLoader = null;
+
+  /// Zero-allocation transport constructor: [body] and [connectionInfo] are
+  /// instantiated only if actually accessed by a middleware or route handler.
+  Request.lazy({
+    required this.method,
+    required this.uri,
+    required this.headers,
+    required this._bodyLoader,
+    required this._connectionInfoLoader,
+    this.protocolVersion = '1.1',
+    this.trustedProxies = TrustedProxies.none,
+    this.id,
+  }) : _body = null,
+       _connectionInfo = null;
+
+  /// Raw percent-encoded URI path (e.g. `/users/john%20doe`).
+  String get rawPath => uri.path;
+
+  /// Query parameters (first value per key).
+  Map<String, String> get query => uri.queryParameters;
+
+  /// Multi-value query parameters preserving repeated keys (`?tag=a&tag=b`).
+  Map<String, List<String>> get queryAll => uri.queryParametersAll;
+
+  /// Parsed `Content-Type` header, or `null`.
+  MediaType? get contentType => headers.contentType;
+
+  /// Parsed `Content-Length` header, or `null`.
+  int? get contentLength => headers.contentLength;
+
+  /// Parsed RFC 9110 `Host` header (IPv6-safe), falling back to URI host.
+  HostHeader? get hostHeader =>
+      headers.host ?? (uri.host.isNotEmpty ? HostHeader(uri.host, uri.hasPort ? uri.port : null) : null);
+
+  /// Effective hostname from the `Host` header (brackets stripped for IPv6),
+  /// NOT the server bind address (`0.0.0.0`).
+  String get hostname => hostHeader?.host ?? '';
+
+  /// Effective `Host` header string (including port if present).
+  String get host => hostHeader?.toString() ?? '';
+
+  /// Effective client IP respecting [trustedProxies] (`Forwarded` / `X-Forwarded-For`).
+  String? get clientIp => trustedProxies.resolveClientIp(
+    remoteIp: connectionInfo.remoteAddress,
+    forwardedHeaders: headers.all(HeaderNames.forwarded),
+    xForwardedForHeaders: headers.all(HeaderNames.xForwardedFor),
+  );
+
+  /// Effective scheme (`http` or `https`) respecting [trustedProxies].
+  String get scheme => trustedProxies.resolveScheme(
+    defaultScheme: connectionInfo.isSecure
+        ? 'https'
+        : (uri.scheme.isNotEmpty ? uri.scheme : 'http'),
+    remoteIp: connectionInfo.remoteAddress,
+    forwardedHeaders: headers.all(HeaderNames.forwarded),
+    xForwardedProto: headers.first(HeaderNames.xForwardedProto),
+  );
+
+  /// First value for each request cookie (RFC 6265).
+  Map<String, String> get cookies => headers.cookies;
+
+  /// All values for each request cookie preserving duplicate names (RFC 6265).
+  Map<String, List<String>> get cookiesAll => headers.cookiesAll;
+
+  /// `Last-Event-ID` header for SSE reconnection (WHATWG §9.2).
+  String? get lastEventId => headers.first(HeaderNames.lastEventId);
+
+  /// Evaluates RFC 9110 §13.2.2 conditional preconditions against [etag] and/or
+  /// [lastModified].
+  PreconditionResult evaluateConditional({
+    ETag? etag,
+    DateTime? lastModified,
+  }) {
+    return evaluatePreconditions(
+      method: method,
+      currentETag: etag,
+      lastModified: lastModified,
+      ifMatch: headers.ifMatch,
+      ifUnmodifiedSince: headers.ifUnmodifiedSince,
+      ifNoneMatch: headers.ifNoneMatch,
+      ifModifiedSince: headers.ifModifiedSince,
+    );
   }
 
-  /// The id of the request.
-  String get id => _original.id;
-
-  /// The path of the request.
-  String get path => _original.path;
-
-  /// The uri of the request. It is the path of the request as received in the HTTP line.
-  Uri get uri => _original.uri;
-
-  /// The requested uri of the request. It is the absolute and complete uri of the request.
-  Uri get requestedUri => _original.requestedUri;
-
-  /// The method of the request.
-  HttpMethod get method => HttpMethod.parse(_original.method);
-
-  /// The headers of the request.
-  SerinusHeaders get headers => _original.headers;
-
-  /// The query parameters of the request.
-  Map<String, dynamic> get query {
-    if (_query != null) {
-      return _query!;
-    }
-    final queryParameters = _original.queryParameters;
-    if (queryParameters.isEmpty) {
-      _query = <String, dynamic>{};
-      return _query!;
-    }
-    return _query = Map<String, dynamic>.from(queryParameters);
+  /// Evaluates RFC 9110 §14 `Range` + `If-Range` against a resource of
+  /// [totalLength] bytes.
+  RangeResult evaluateRange({
+    required int totalLength,
+    ETag? etag,
+    DateTime? lastModified,
+  }) {
+    return evaluateByteRange(
+      rangeHeader: headers.range,
+      totalLength: totalLength,
+      ifRangeHeader: headers.ifRange,
+      currentETag: etag,
+      lastModified: lastModified,
+    );
   }
 
-  Map<String, dynamic>? _query;
-
-  /// The session of the request.
-  Session get session => _original.session;
-
-  /// The client of the request.
-  HttpConnectionInfo? get clientInfo => _original.clientInfo;
-
-  /// The params of the request.
-  Map<String, dynamic> get params {
-    if (_params != null) {
-      return _params!;
-    }
-    if (_routeParams.isEmpty) {
-      _params = <String, dynamic>{};
-      return _params!;
-    }
-    return _params = Map<String, dynamic>.from(_routeParams);
-  }
-
-  /// The content type of the request.
-  ContentType get contentType => _original.contentType;
-
-  /// The host of the request.
-  ///
-  /// It returns a concatenated string of the host and the port.
-  ///
-  /// Example:
-  /// ```dart
-  /// final host = request.host; /// localhost:3000
-  /// ```
-  String get host => '${_original.host}:${_original.port}';
-
-  /// The hostname of the request.
-  ///
-  /// It returns the host of the request.
-  ///
-  /// Example:
-  /// ```dart
-  /// final hostname = request.hostname; /// localhost
-  /// ```
-  String get hostname => _original.host;
-
-  /// The cookies of the request.
-  List<Cookie> get cookies => _original.cookies;
-
-  Map<String, dynamic>? _params;
-
-  final Map<String, dynamic> _data = {};
-
-  /// The operator [] is used to get data from the request.
-  dynamic operator [](String key) => _data[key];
-
-  /// The operator []= is used to set data to the request.
-  void operator []=(String key, dynamic value) {
-    _data[key] = value;
-  }
-
-  /// This method is used to listen to a request event.
-  void on(
-    RequestEvent event,
-    Future<void> Function(RequestEvent, EventData) listener,
-  ) {
-    _original.on(event, listener);
-  }
-
-  /// The body of the request.
-  Object? get body => _body;
-  set body(Object? value) {
-    _body = value;
-  }
-
-  Object? _body;
-
-  bool _bodyParsed = false;
-
-  /// The content type of the request.
-  int get contentLength =>
-      _original.contentLength > -1 ? _original.contentLength : _bodyLength;
-
-  int? _rawBodyLengthCache;
-
-  int get _bodyLength {
-    if (_rawBodyLengthCache != null) {
-      return _rawBodyLengthCache!;
-    }
-    final currentBody = body;
-    if (currentBody == null) {
-      return 0;
-    }
-    if (currentBody is String) {
-      return currentBody.length;
-    }
-    if (currentBody is Uint8List) {
-      return currentBody.length;
-    }
-    if (currentBody is List<int>) {
-      return currentBody.length;
-    }
-    if (currentBody is FormData) {
-      return currentBody.length;
-    }
-    return currentBody.toString().length;
-  }
-
-  /// This method is used to parse the body of the request.
-  ///
-  /// It will try to parse the body of the request to the correct type.
-  Future<Object?> parseBody({
-    bool rawBody = false,
-    Future<void> Function(MimeMultipart part)? onPart,
-  }) async {
-    if (_bodyParsed) {
-      return body;
-    }
-    final rawContentType = _original.headers['content-type'];
-    final isMultipart =
-        rawContentType != null && rawContentType.startsWith('multipart/');
-    // Handle multipart early - it has its own stream handling
-    if (!rawBody && isMultipart) {
-      _setBody(await _original.formData(onPart: onPart));
-      return body;
-    }
-
-    // Read bytes once and cache - all other paths need this
-    final bytes = await _original.bytes();
-    _rawBodyLengthCache = bytes.length;
-
-    if (bytes.isEmpty) {
-      _setBody(null);
-      return body;
-    }
-
-    // Raw bytes requested - return directly (bytes() already returns Uint8List)
-    if (rawBody) {
-      _setBody(bytes);
-      return body;
-    }
-
-    // URL-encoded form data
-    if (contentType.isUrlEncoded) {
-      _setBody(FormData.parseUrlEncoded(_original.body()));
-      return body;
-    }
-
-    // JSON content type - use optimized decoder
-    if (contentType.isJson) {
-      final parsedJson = _original.json();
-      if (parsedJson != null) {
-        _setBody(parsedJson);
-        return body;
-      }
-    }
-
-    // Binary content
-    if (contentType == ContentType.binary) {
-      _setBody(bytes);
-      return body;
-    }
-
-    // Text content types
-    if (contentType.mimeType.startsWith('text/')) {
-      _setBody(_original.body());
-      return body;
-    }
-
-    // Fallback: try to detect JSON from content (for unknown content types)
-    final bodyStr = _original.body();
-    if (bodyStr.isNotEmpty) {
-      final firstChar = bodyStr.codeUnitAt(0);
-      // Skip leading whitespace check - direct char comparison
-      // '{' = 123, '[' = 91, ' ' = 32, '\t' = 9, '\n' = 10, '\r' = 13
-      if (firstChar == 123 || firstChar == 91) {
-        try {
-          _setBody(jsonDecode(bodyStr));
-          return body;
-        } catch (_) {
-          // Not valid JSON, use string as-is
-        }
-      } else if (firstChar <= 32) {
-        // Has leading whitespace, need to trim
-        final trimmed = bodyStr.trimLeft();
-        if (trimmed.isNotEmpty) {
-          final trimmedFirst = trimmed.codeUnitAt(0);
-          if (trimmedFirst == 123 || trimmedFirst == 91) {
-            try {
-              _setBody(jsonDecode(trimmed));
-              return body;
-            } catch (_) {
-              // Not valid JSON, use string as-is
-            }
-          }
-        }
-      }
-    }
-
-    _setBody(bodyStr);
-    return body;
-  }
-
-  void _setBody(Object? value) {
-    body = value;
-    _bodyParsed = true;
-  }
-
-  /// This method is used to add data to the request.
-  ///
-  /// Helper function to pass information between [Hook]s and [Route]s.
-  void addData(String key, Object? value) {
-    _data[key] = value;
-  }
-
-  /// This method is used to get data from the request.
-  ///
-  /// Helper function to pass information between [Hook]s and [Route]s.
-  Object? getData(String key) {
-    return _data[key];
+  /// Creates a copy of this request with overridden fields (reusing the same
+  /// [body] unless replaced).
+  Request copyWith({
+    HttpMethod? method,
+    Uri? uri,
+    Headers? headers,
+    RequestBody? body,
+    String? protocolVersion,
+    ConnectionInfo? connectionInfo,
+    TrustedProxies? trustedProxies,
+    String? id,
+  }) {
+    return Request(
+      method: method ?? this.method,
+      uri: uri ?? this.uri,
+      headers: headers ?? this.headers,
+      body: body ?? this.body,
+      protocolVersion: protocolVersion ?? this.protocolVersion,
+      connectionInfo: connectionInfo ?? this.connectionInfo,
+      trustedProxies: trustedProxies ?? this.trustedProxies,
+      id: id ?? this.id,
+    );
   }
 }

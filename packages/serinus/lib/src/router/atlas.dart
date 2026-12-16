@@ -1,509 +1,1060 @@
-import '../enums/http_method.dart';
-import 'node.dart';
+ import 'package:meta/meta.dart';
+import '../../http.dart';
 
-const _cacheCapacity = 10000;
+import 'path_normalizer.dart';
 
-/// A record type representing a parameter name and its corresponding value.
-typedef ParamAndValue = ({String name, String? value});
+/// Read-only view of extracted route parameters (percent-decoded per RFC 3986).
+@immutable
+final class RouteParams {
+  final Map<String, String> _values;
 
-/// Result of a route lookup operation in the Atlas router.
-///
-/// Contains information about whether a route was found, the handler values,
-/// and any extracted parameters from the route path.
-abstract class AtlasResult<T> {
-  /// The handler values associated with the matched route.
-  final List<T> values;
+  const RouteParams._(this._values);
 
-  /// Raw parameters extracted from the route path.
-  final List<ParamAndValue> _rawParams;
+  static const RouteParams empty = RouteParams._({});
 
-  /// Cached computed parameters map.
-  Map<String, dynamic>? _paramsCache;
+  factory RouteParams.from(Map<String, String> values) => values.isEmpty
+      ? empty
+      : RouteParams._(Map<String, String>.unmodifiable(values));
 
-  /// Creates a new [AtlasResult] instance.
-  AtlasResult({required this.values, required List<ParamAndValue> rawParams})
-    : _rawParams = rawParams;
+  /// Internal zero-copy constructor for freshly created maps owned exclusively
+  /// by this [RouteParams] instance.
+  factory RouteParams._owned(Map<String, String> values) =>
+      values.isEmpty ? empty : RouteParams._(values);
 
-  /// Parameters extracted from the route, lazily computed and cached.
-  Map<String, dynamic> get params {
-    if (_paramsCache != null) {
-      return _paramsCache!;
+  bool get isEmpty => _values.isEmpty;
+  bool get isNotEmpty => _values.isNotEmpty;
+  Iterable<String> get keys => _values.keys;
+
+  /// Unmodifiable map view of all parameters.
+  Map<String, String> get asMap => Map<String, String>.unmodifiable(_values);
+
+  String? operator [](String name) => _values[name];
+
+  /// Reads required parameter [name] or throws [BadRequestException].
+  String require(String name) {
+    final value = _values[name];
+    if (value == null) {
+      throw BadRequestException('Missing required route parameter "$name"');
     }
-    _paramsCache = <String, dynamic>{};
-    for (final (:name, :value) in _rawParams) {
-      _paramsCache![name] = value;
-    }
-    return _paramsCache!;
+    return value;
   }
 
-  /// Creates a "not found" result.
-  factory AtlasResult.notFound() => NotFoundRoute();
-
-  /// Creates a "method not allowed" result (route exists but no handler for method).
-  factory AtlasResult.methodNotAllowed() => MethodNotAllowedRoute();
-}
-
-/// Result indicating a successful route match with associated handlers.
-final class FoundRoute<T> extends AtlasResult<T> {
-  /// Creates a new [FoundRoute] instance.
-  FoundRoute({required super.values, required super.rawParams});
-}
-
-/// Result indicating that no matching route was found.
-final class NotFoundRoute<T> extends AtlasResult<T> {
-  /// Creates a new [NotFoundRoute] instance.
-  NotFoundRoute() : super(values: const [], rawParams: const []);
-}
-
-/// Result indicating that a route exists but no handler is available for the requested method.
-final class MethodNotAllowedRoute<T> extends AtlasResult<T> {
-  /// Creates a new [MethodNotAllowedRoute] instance.
-  MethodNotAllowedRoute() : super(values: const [], rawParams: const []);
-}
-
-/// Atlas is a high-performance Generic HTTP Router implementation.
-///
-/// It uses a Radix Tree (compact Prefix Tree) internally for efficient
-/// route matching with O(k) complexity where k is the length of the path.
-///
-/// ## Features
-/// - **Route Parameters**: `/users/<id>` or `/users/:id` captures `id` from the URL
-/// - **Wildcards**: `/files/*` matches any single segment
-/// - **Tail Wildcards**: `/assets/**` matches any number of remaining segments
-/// - **Prefix/Suffix Parameters**: `/files/<name>.json` captures `name` with `.json` suffix
-///
-/// ## Example
-/// ```dart
-/// final router = Atlas<Handler>();
-///
-/// router.add(HttpMethod.get, '/users/<id>', userHandler);
-/// router.add(HttpMethod.get, '/posts/:postId', postHandler);  // colon syntax
-/// router.add(HttpMethod.get, '/files/*', fileHandler);
-/// router.add(HttpMethod.get, '/assets/**', assetHandler);
-///
-/// final result = router.lookup(HttpMethod.get, '/users/123');
-/// print(result.params); // {id: '123'}
-/// ```
-final class Atlas<T> {
-  /// The root node of the radix tree.
-  late final AtlasNode<T> _root;
-
-  /// Creates a new [Atlas] router instance.
-  Atlas() {
-    _root = AtlasNode<T>();
+  /// Parses parameter [name] as `int`, throwing [BadRequestException] on
+  /// invalid format (never uncaught `FormatException` 500!).
+  int? intOrNull(String name) {
+    final raw = _values[name];
+    if (raw == null) return null;
+    final parsed = int.tryParse(raw);
+    if (parsed == null) {
+      throw BadRequestException('Route parameter "$name" must be an integer');
+    }
+    return parsed;
   }
 
-  /// Adds a route to the router with the given [method], [path], and [handler].
-  ///
-  /// The path can contain:
-  /// - Static segments: `/users/list`
-  /// - Parameters: `/users/<id>`
-  /// - Parameters with prefix/suffix: `/files/<name>.json`
-  /// - Optional parameters: `/users/<id>?` or `/users/:id?`
-  /// - Wildcards: `/files/*`
-  /// - Tail wildcards: `/assets/**`
-  ///
-  /// Returns `true` if the route was added successfully.
-  bool add(HttpMethod method, String path, T handler) {
-    final segments = _parseRoutePathSegments(path);
-    var currentNode = _root;
-    AtlasNode<T>? optionalParent;
-    ParamNode<T>? optionalParamNode;
-    _handlersCache.clear();
-    for (var i = 0; i < segments.length; i++) {
-      final segment = segments[i];
-      if (segment == TailWildcardNode.key && i != segments.length - 1) {
-        // Tail wildcard must be the last segment
+  /// Parses required parameter [name] as `int`.
+  int requireInt(String name) {
+    final raw = require(name);
+    final parsed = int.tryParse(raw);
+    if (parsed == null) {
+      throw BadRequestException('Route parameter "$name" must be an integer');
+    }
+    return parsed;
+  }
+}
+
+/// Sealed result of looking up a route in [AtlasRouter].
+sealed class RouteMatch<T> {
+  const RouteMatch();
+}
+
+/// Route matched successfully.
+@immutable
+final class FoundRoute<T> extends RouteMatch<T> {
+  final T handler;
+  final RouteParams params;
+
+  /// Canonical normalized path used for routing & middleware matching.
+  final String normalizedPath;
+
+  /// `true` when a `HEAD` request automatically matched a `GET` handler
+  /// (RFC 9110 §9.3.2 — transport MUST suppress body transmission).
+  final bool isHeadFallback;
+
+  const FoundRoute({
+    required this.handler,
+    required this.params,
+    required this.normalizedPath,
+    this.isHeadFallback = false,
+  });
+}
+
+/// No route exists for the requested path -> `404 Not Found`.
+final class NotFoundRoute<T> extends RouteMatch<T> {
+  const NotFoundRoute();
+}
+
+/// Path matched at least one route, but not for the requested method ->
+/// `405 Method Not Allowed` with RFC 9110 §15.5.6 required [allowedMethods].
+@immutable
+final class MethodNotAllowedRoute<T> extends RouteMatch<T> {
+  final List<HttpMethod> allowedMethods;
+  final String normalizedPath;
+
+  const MethodNotAllowedRoute({
+    required this.allowedMethods,
+    required this.normalizedPath,
+  });
+}
+
+/// Automatic RFC 9110 `OPTIONS` (or `OPTIONS *`) response with [allowedMethods].
+@immutable
+final class OptionsRoute<T> extends RouteMatch<T> {
+  final List<HttpMethod> allowedMethods;
+  const OptionsRoute(this.allowedMethods);
+}
+
+/// Redirect required by [TrailingSlashPolicy.redirect] (`308 Permanent Redirect`).
+@immutable
+final class RedirectRoute<T> extends RouteMatch<T> {
+  final String location;
+  final StatusCode status;
+  const RedirectRoute(
+    this.location, {
+    this.status = StatusCode.permanentRedirect,
+  });
+}
+
+/// Malformed request path (e.g. broken percent-encoding) -> `400 Bad Request`.
+@immutable
+final class BadPathRoute<T> extends RouteMatch<T> {
+  final String reason;
+  const BadPathRoute(this.reason);
+}
+
+/// Atlas v3 — Method-aware, RFC 3986 & RFC 9110 compliant radix router.
+///
+/// Optimized for zero-allocation static lookups (pre-built [FoundRoute]s hit
+/// in a single hash lookup BEFORE path normalization) and allocation-minimal
+/// cursor-based dynamic traversal without `split('/')` or `join('/')`.
+final class AtlasRouter<T> {
+  final TrailingSlashPolicy trailingSlashPolicy;
+  final bool autoHead;
+  final bool autoOptions;
+
+  final _RouterNode<T> _root = _RouterNode<T>();
+
+  /// O(1) fast-path lookup storing pre-allocated [FoundRoute]s for static
+  /// routes (checked BEFORE normalization — guaranteed safe because registered
+  /// keys never contain `..`, `.`, `//`, `%`, or NUL).
+  final Map<String, _StaticEntry<T>> _staticRoutes = {};
+
+  /// Union of all methods registered anywhere in the router (for `OPTIONS *`).
+  int _globalStandardMethodsMask = 0;
+  final Set<HttpMethod> _globalCustomMethods = {};
+
+  /// Whether any dynamic route (param/wildcard) has been registered.
+  /// When `false`, a static miss can skip tree traversal completely on clean paths!
+  bool _hasDynamicRoutes = false;
+
+  AtlasRouter({
+    this.trailingSlashPolicy = TrailingSlashPolicy.strict,
+    this.autoHead = true,
+    this.autoOptions = true,
+  });
+
+  /// Registers [handler] for [method] and [pattern].
+  void add(HttpMethod method, String pattern, T handler) {
+    final normalized = PathNormalizer.normalizePattern(
+      pattern,
+      trailingSlash: trailingSlashPolicy,
+    );
+    _recordGlobalMethod(method);
+
+    if (!_isDynamicPattern(normalized)) {
+      final entry = _staticRoutes.putIfAbsent(
+        normalized,
+        () => _StaticEntry<T>(normalized),
+      );
+      if (entry.direct.contains(method)) {
         throw ArgumentError(
-          'Tail wildcard "**" must be the last segment in the path "$path".',
+          'Duplicate route registration for ${method.value} $normalized',
         );
       }
-      final parentBeforeInsert = currentNode;
-      currentNode = _insertSegment(currentNode, segment);
+      entry.set(method, handler, autoHead: autoHead);
+      _insertIntoTree(method, normalized, handler, allowOverwrite: false);
+      return;
+    }
 
-      final isLastSegment = i == segments.length - 1;
-      if (isLastSegment &&
-          currentNode is ParamNode<T> &&
-          currentNode.optional) {
-        optionalParent = parentBeforeInsert;
-        optionalParamNode = currentNode;
+    _hasDynamicRoutes = true;
+    _insertIntoTree(method, normalized, handler, allowOverwrite: false);
+  }
+
+  /// Registers [handler] for multiple [methods] at [pattern].
+  void addAll(Iterable<HttpMethod> methods, String pattern, T handler) {
+    for (final m in methods) {
+      add(m, pattern, handler);
+    }
+  }
+
+  /// Looks up [method] and [rawPath] (percent-encoded URI path).
+  @pragma('vm:prefer-inline')
+  RouteMatch<T> lookup(HttpMethod method, String rawPath) {
+    // 1. ZERO-ALLOCATION O(1) STATIC FAST PATH!
+    // Registered static keys are normalized (no `.`, `..`, `//`, `%`, NUL), so
+    // an exact key hit is guaranteed RFC 3986 valid without running PathNormalizer.
+    final staticEntry = _staticRoutes[rawPath];
+    if (staticEntry != null) {
+      final direct = staticEntry.direct.get(method);
+      if (direct != null) return direct;
+      if (method == HttpMethod.head && autoHead) {
+        final headFallback = staticEntry.headFallback;
+        if (headFallback != null) return headFallback;
+      }
+      // If no dynamic routes can backtrack past this static path, resolve
+      // OPTIONS / 405 immediately in O(1) without touching the radix tree!
+      if (!_hasDynamicRoutes) {
+        final allowed = _buildAllowedList(
+          staticEntry.direct.standardMask,
+          staticEntry.direct.customHandlers?.keys,
+        );
+        if (method == HttpMethod.options && autoOptions) {
+          return OptionsRoute<T>(allowed);
+        }
+        return MethodNotAllowedRoute<T>(
+          allowedMethods: allowed,
+          normalizedPath: rawPath,
+        );
       }
     }
 
-    // When the last segment is optional we register the handler on the
-    // param node and on its parent to allow matching with and without
-    // the optional segment.
-    if (optionalParent != null && optionalParamNode != null) {
-      if (_conflictsWithOptional(optionalParent, method)) {
-        throw ArgumentError(
-          'Conflicting optional route "$path": a route without the optional '
-          'segment is already registered.',
-        );
-      }
-      if (_conflictsWithOptional(optionalParamNode, method)) {
-        throw ArgumentError(
-          'Route "$path" with method ${method.toString()} is already registered.',
-        );
-      }
+    return _lookupSlow(method, rawPath);
+  }
 
-      optionalParamNode.handlers[method.index] = handler;
-      optionalParent.handlers[method.index] = handler;
-      return true;
+  RouteMatch<T> _lookupSlow(HttpMethod method, String rawPath) {
+    // RFC 9110 §9.3.7: server-wide OPTIONS *
+    if (method == HttpMethod.options && rawPath == '*' && autoOptions) {
+      final methods = _buildAllowedList(
+        _globalStandardMethodsMask,
+        _globalCustomMethods,
+      );
+      return OptionsRoute<T>(methods);
     }
 
-    // Guard against registering a static route that conflicts with an
-    // existing optional parameter route at the same level.
-    final optionalChild = currentNode.paramChild;
-    if (optionalChild != null &&
-        optionalChild.optional &&
-        _conflictsWithOptional(optionalChild, method)) {
-      throw ArgumentError(
-        'Conflicting route "$path": an optional parameter route already '
-        'handles this path.',
+    // Fast clean-path check: 99.99% of real paths have no `%`, `.`, `//`, NUL.
+    // Avoids PathNormalizer's List<String> + join('/') + NormalizedPath allocations!
+    if (_isCleanPath(rawPath)) {
+      final len = rawPath.length;
+      final rawTrailing = len > 1 && rawPath.codeUnitAt(len - 1) == 0x2F;
+      final bool hasTrailingSlash;
+      final String canonicalPath;
+      final int scanEnd;
+
+      if (rawTrailing && trailingSlashPolicy == TrailingSlashPolicy.normalize) {
+        hasTrailingSlash = false;
+        scanEnd = len - 1;
+        canonicalPath = rawPath.substring(0, scanEnd);
+        // Re-check static fast path after stripping trailing slash
+        final normStatic = _staticRoutes[canonicalPath];
+        if (normStatic != null) {
+          final direct = normStatic.direct.get(method);
+          if (direct != null) return direct;
+          if (method == HttpMethod.head && autoHead && normStatic.headFallback != null) {
+            return normStatic.headFallback!;
+          }
+        }
+      } else {
+        hasTrailingSlash = rawTrailing;
+        scanEnd = rawTrailing ? len - 1 : len;
+        canonicalPath = rawPath;
+      }
+
+      return _lookupCleanCursor(
+        method: method,
+        path: canonicalPath,
+        scanEnd: scanEnd,
+        hasTrailingSlash: hasTrailingSlash,
       );
     }
 
-    if (_hasHandlerConflict(currentNode, method)) {
-      throw ArgumentError(
-        'Route "$path" with method ${method.toString()} is already registered.',
+    // Slow path: path contains `%`, `.`, `..`, `//`, NUL, or empty/missing `/`
+    final norm = PathNormalizer.normalize(
+      rawPath,
+      trailingSlash: trailingSlashPolicy,
+    );
+    switch (norm) {
+      case MalformedPath(reason: final reason):
+        return BadPathRoute<T>(reason);
+      case NormalizedPath():
+        break;
+    }
+
+    final path = norm.path;
+    final staticEntry = _staticRoutes[path];
+    if (staticEntry != null) {
+      final direct = staticEntry.direct.get(method);
+      if (direct != null) return direct;
+      if (method == HttpMethod.head && autoHead && staticEntry.headFallback != null) {
+        return staticEntry.headFallback!;
+      }
+    }
+
+    final state = _MatchState();
+    final hit = _matchEncodedSegments(
+      _root,
+      norm.encodedSegments,
+      0,
+      norm.hasTrailingSlash,
+      method,
+      state,
+    );
+    return _finalizeMatch(
+      hit: hit,
+      state: state,
+      method: method,
+      path: path,
+      hasTrailingSlash: norm.hasTrailingSlash,
+    );
+  }
+
+  /// Zero-split cursor walk directly over a clean ASCII/UTF-8 path string
+  /// (no `List<String>`, no `join('/')`, lazy `params` Map).
+  RouteMatch<T> _lookupCleanCursor({
+    required HttpMethod method,
+    required String path,
+    required int scanEnd,
+    required bool hasTrailingSlash,
+  }) {
+    final state = _MatchState();
+    final startPos = path.length > 1 ? 1 : scanEnd;
+    final hit = _matchCleanNode(
+      _root,
+      path,
+      startPos,
+      scanEnd,
+      hasTrailingSlash,
+      method,
+      state,
+    );
+    return _finalizeMatch(
+      hit: hit,
+      state: state,
+      method: method,
+      path: path,
+      hasTrailingSlash: hasTrailingSlash,
+    );
+  }
+
+  RouteMatch<T> _finalizeMatch({
+    required _HandlerHit<T>? hit,
+    required _MatchState state,
+    required HttpMethod method,
+    required String path,
+    required bool hasTrailingSlash,
+  }) {
+    if (hit != null) {
+      final paramsMap = state.params;
+      return FoundRoute<T>(
+        handler: hit.handler,
+        params: paramsMap == null
+            ? RouteParams.empty
+            : RouteParams._owned(paramsMap),
+        normalizedPath: path,
+        isHeadFallback: hit.isHeadFallback,
       );
     }
 
-    currentNode.handlers[method.index] = handler;
+    if (trailingSlashPolicy == TrailingSlashPolicy.redirect && path != '/') {
+      final altPath = hasTrailingSlash
+          ? path.substring(0, path.length - 1)
+          : '$path/';
+      final altNorm = PathNormalizer.normalize(
+        altPath,
+        trailingSlash: TrailingSlashPolicy.strict,
+      );
+      if (altNorm is NormalizedPath) {
+        final altState = _MatchState();
+        final altHit = _matchEncodedSegments(
+          _root,
+          altNorm.encodedSegments,
+          0,
+          altNorm.hasTrailingSlash,
+          method,
+          altState,
+        );
+        if (altHit != null || !altState.isAllowEmpty) {
+          return RedirectRoute<T>(altPath);
+        }
+      }
+    }
+
+    if (!state.isAllowEmpty) {
+      final allowed = _buildAllowedList(state.allowStandardMask, state.allowCustom);
+      if (method == HttpMethod.options && autoOptions) {
+        return OptionsRoute<T>(allowed);
+      }
+      return MethodNotAllowedRoute<T>(
+        allowedMethods: allowed,
+        normalizedPath: path,
+      );
+    }
+
+    return const NotFoundRoute();
+  }
+
+  /// Single-pass check returning `true` when [path] starts with `/`, has no
+  /// `%`, no `//`, no `/./` or `/../` (or trailing `/.` `/..`), and no NUL.
+  static bool _isCleanPath(String path) {
+    final len = path.length;
+    if (len == 0 || path.codeUnitAt(0) != 0x2F) return false;
+    var prevSlash = true;
+    for (var i = 1; i < len; i++) {
+      final c = path.codeUnitAt(i);
+      if (c == 0x25 || c == 0x00) return false; // '%' or NUL
+      if (c == 0x2F) {
+        if (prevSlash) return false; // '//'
+        prevSlash = true;
+      } else {
+        if (prevSlash && c == 0x2E) {
+          // '.' immediately after '/' -> check if `.` or `..` segment
+          if (i + 1 == len || path.codeUnitAt(i + 1) == 0x2F) return false;
+          if (path.codeUnitAt(i + 1) == 0x2E &&
+              (i + 2 == len || path.codeUnitAt(i + 2) == 0x2F)) {
+            return false;
+          }
+        }
+        prevSlash = false;
+      }
+    }
     return true;
   }
 
-  final _handlersCache = <(int, String), AtlasResult<T>>{};
-
-  /// Looks up a route matching the given [method] and [path].
-  ///
-  /// Returns an [AtlasResult] containing:
-  /// - `routeExists`: Whether any route matches the path
-  /// - `hasHandler`: Whether a handler exists for the specific method
-  /// - `values`: List of matching handlers
-  /// - `params`: Map of extracted parameters
-  @pragma('vm:prefer-inline')
-  AtlasResult<T> lookup(HttpMethod method, String path) {
-    final cacheKey = (method.index, path);
-    final cachedResult = _handlersCache[cacheKey];
-    if (cachedResult != null) {
-      return cachedResult;
-    }
-    final segments = _splitPathSegments(path);
-    final params = <ParamAndValue>[];
-
-    final node = _matchPath(_root, segments, 0, params);
-
-    if (node == null) {
-      return AtlasResult.notFound();
-    }
-
-    // Check for handler with specific method or 'all' method
-    final handler = node.handlers[method.index];
-    final allHandler = node.handlers[HttpMethod.all.index];
-
-    final handlers = <T>[];
-    if (handler != null) {
-      handlers.add(handler);
-    }
-    if (allHandler != null && handler != allHandler) {
-      handlers.add(allHandler);
-    }
-
-    if (handlers.isEmpty) {
-      // Route exists but no handler for this method
-      if (_hasAnyHandler(node)) {
-        return AtlasResult.methodNotAllowed();
-      }
-      // This should not happen as _matchPath checks for handlers
-      return AtlasResult.notFound();
-    }
-    final extractedParams = params.isEmpty
-        ? const <ParamAndValue>[]
-        : List<ParamAndValue>.from(params, growable: false);
-    final result = FoundRoute(values: handlers, rawParams: extractedParams);
-    if (extractedParams.isNotEmpty) {
-      return result;
-    }
-    _evictOldest(_handlersCache);
-    return _handlersCache[cacheKey] = result;
-  }
-
-  /// Checks if a node has any handler registered.
-  @pragma('vm:prefer-inline')
-  bool _hasAnyHandler(AtlasNode<T> node) {
-    for (final handler in node.handlers) {
-      if (handler != null) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /// Returns true when the exact [method] is already registered on [node].
-  @pragma('vm:prefer-inline')
-  bool _hasHandlerConflict(AtlasNode<T> node, HttpMethod method) {
-    if (method == HttpMethod.all) {
-      return node.handlers[HttpMethod.all.index] != null;
-    }
-    return node.handlers[method.index] != null;
-  }
-
-  /// Returns true when an optional route would overlap an existing handler.
-  ///
-  /// This treats `all` as a conflict for any specific method.
-  @pragma('vm:prefer-inline')
-  bool _conflictsWithOptional(AtlasNode<T> node, HttpMethod method) {
-    if (method == HttpMethod.all) {
-      return _hasAnyHandler(node);
-    }
-    return node.handlers[method.index] != null ||
-        node.handlers[HttpMethod.all.index] != null;
-  }
-
-  final _routePathsCache = <String, List<String>>{};
-
-  /// Parses a route definition path into segments and caches the result.
-  List<String> _parseRoutePathSegments(String path) {
-    final cachedSegments = _routePathsCache[path];
-    if (cachedSegments != null) {
-      return cachedSegments;
-    }
-    final segments = _splitPathSegments(path);
-    _evictOldest(_routePathsCache);
-    return _routePathsCache[path] = segments;
-  }
-
-  /// Splits an incoming path into segments without caching request-specific paths.
-  List<String> _splitPathSegments(String path) {
-    if (path.isEmpty || path == '/') {
-      return const <String>[];
-    }
-    if (path.codeUnits.every((c) => c == 47)) {
-      return const <String>[];
-    }
-    final start = path.startsWith('/') ? 1 : 0;
-    final end = path.endsWith('/') ? path.length - 1 : path.length;
-    return path.substring(start, end).split('/');
-  }
-
-  @pragma('vm:prefer-inline')
-  void _evictOldest<K, V>(Map<K, V> cache) {
-    if (cache.length >= _cacheCapacity) {
-      cache.remove(cache.keys.first);
-    }
-  }
-
-  /// Inserts a segment into the tree, creating appropriate node types.
-  ///
-  /// Throws [ArgumentError] if attempting to add a conflicting parametric segment
-  /// (e.g., adding `:id` when `<id>` already exists at the same level).
-  AtlasNode<T> _insertSegment(AtlasNode<T> parent, String segment) {
-    // Check for existing child with same key
-    final existingChild = parent.getChild(segment);
-    if (existingChild != null) {
-      return existingChild;
-    }
-
-    // Check if this is a parametric segment
-    final isParamSegment = ParamNode.paramRegExp.hasMatch(segment);
-
-    // If adding a param segment, check for existing param child conflict
-    if (isParamSegment && parent.paramChild != null) {
-      throw ArgumentError(
-        'Conflicting parametric route: cannot add "$segment" because a '
-        'parametric segment "${parent.paramChild!.name}" already exists at this level. '
-        'Routes like "/data/:id" and "/data/<id>" conflict with each other.',
-      );
-    }
-
-    // Create new node based on segment type
-    final newNode = _createNodeForSegment(segment);
-    return parent.addChild(segment, newNode);
-  }
-
-  /// Creates the appropriate node type for a segment.
-  AtlasNode<T> _createNodeForSegment(String segment) {
-    if (segment == TailWildcardNode.key) {
-      return TailWildcardNode<T>();
-    } else if (segment == WildcardNode.key) {
-      return WildcardNode<T>();
-    } else if (ParamNode.paramRegExp.hasMatch(segment)) {
-      return _parseParamSegment(segment);
-    }
-    return AtlasNode<T>();
-  }
-
-  /// Parses a parametric segment and creates the appropriate node.
-  ///
-  /// Supports two syntaxes:
-  /// - Angle bracket: `<id>`, `prefix_<id>`, `<id>.suffix`
-  /// - Colon: `:id` (no prefix/suffix support)
-  ParamNode<T> _parseParamSegment(String segment) {
-    final isOptional = segment.endsWith('?');
-    final normalizedSegment = isOptional
-        ? segment.substring(0, segment.length - 1)
-        : segment;
-
-    // Try colon syntax first (simpler, must be entire segment)
-    final colonMatch = ParamNode.colonDefnsRegExp.firstMatch(normalizedSegment);
-    if (colonMatch != null) {
-      return ParamNode<T>(colonMatch.group(1)!, optional: isOptional);
-    }
-
-    // Try angle bracket syntax (supports prefix/suffix)
-    final angleBracketMatch = ParamNode.angleBracketDefnsRegExp.firstMatch(
-      normalizedSegment,
-    );
-    if (angleBracketMatch != null) {
-      final prefix = angleBracketMatch.group(1);
-      final name = angleBracketMatch.group(2)!;
-      final suffix = angleBracketMatch.group(3);
-      return ParamNode<T>(
-        name,
-        prefix: prefix?.isNotEmpty == true ? prefix : null,
-        suffix: suffix?.isNotEmpty == true ? suffix : null,
-        optional: isOptional,
-      );
-    }
-
-    throw ArgumentError.value(
-      segment,
-      'segment',
-      'Invalid parametric segment format. Use <name> or :name syntax.',
-    );
-  }
-
-  /// Recursively matches a path against the tree.
-  /// Returns the matched node and extracted parameters, or null if no match.
-  ///
-  /// Matching priority:
-  /// 1. Static/literal matches (highest priority)
-  /// 2. Parametric matches
-  /// 3. Wildcard matches
-  /// 4. Tail wildcard matches (lowest priority)
-  ///
-  /// The algorithm backtracks when a partial match fails, trying lower priority
-  /// alternatives to ensure the most specific route is found. A match is only
-  /// considered successful if the final node has at least one handler.
-  AtlasNode<T>? _matchPath(
-    AtlasNode<T> node,
-    List<String> segments,
-    int index,
-    List<ParamAndValue> params,
+  _HandlerHit<T>? _matchCleanNode(
+    _RouterNode<T> node,
+    String path,
+    int pos,
+    int end,
+    bool hasTrailingSlash,
+    HttpMethod method,
+    _MatchState state,
   ) {
-    // Base case: all segments consumed
-    if (index >= segments.length) {
-      final optionalParam = node.paramChild;
-      if (optionalParam != null &&
-          optionalParam.optional &&
-          _hasAnyHandler(optionalParam)) {
-        params.add((name: optionalParam.name, value: null));
-        return optionalParam;
+    if (pos >= end) {
+      final table = node.existingTableFor(hasTrailingSlash: hasTrailingSlash);
+      if (table != null) {
+        state.mergeAllow(table);
+        final hit = _lookupInTable(table, method);
+        if (hit != null) return hit;
       }
-
-      // Only return this node if it has at least one handler
-      // This enables backtracking when a path matches structurally but has no handler
-      if (_hasAnyHandler(node)) {
-        return node;
+      final tail = node.tailWildcardChild;
+      if (tail != null) {
+        final tailTable = tail.existingTableFor(hasTrailingSlash: false);
+        if (tailTable != null) {
+          state.mergeAllow(tailTable);
+          final hit = _lookupInTable(tailTable, method);
+          if (hit != null) {
+            state.setParam(tail.wildcardName, '');
+            return hit;
+          }
+        }
       }
-
-      // Tail wildcard can also match an empty remaining path.
-      final tailWildcard = node.tailWildcardChild;
-      if (tailWildcard != null && _hasAnyHandler(tailWildcard)) {
-        params.add((name: '**', value: ''));
-        return tailWildcard;
-      }
-
       return null;
     }
 
-    final segment = segments[index];
+    var nextSlash = path.indexOf('/', pos);
+    if (nextSlash == -1 || nextSlash > end) nextSlash = end;
+    final seg = path.substring(pos, nextSlash);
+    final nextPos = nextSlash + 1;
 
-    final staticChild = node.getChild(segment);
+    // 1. Static child
+    final staticChild = node.staticChildren?[seg];
     if (staticChild != null) {
-      final paramsLength = params.length;
-      final result = _matchPath(staticChild, segments, index + 1, params);
-      if (result != null) {
-        return result;
-      }
-      params.length = paramsLength;
-    }
-
-    if (node.paramChild != null) {
-      final paramNode = node.paramChild!;
-      final paramValue = _extractParamValue(paramNode, segment);
-      if (paramValue != null) {
-        final paramsLength = params.length;
-        params.add((name: paramNode.name, value: paramValue));
-        final result = _matchPath(paramNode, segments, index + 1, params);
-        if (result != null) {
-          return result;
-        }
-        params.length = paramsLength;
-        // If parametric match path failed, continue to try wildcard alternatives
-      }
-
-      if (paramNode.optional) {
-        final paramsLength = params.length;
-        params.add((name: paramNode.name, value: null));
-        final optionalResult = _matchPath(paramNode, segments, index, params);
-        if (optionalResult != null) {
-          return optionalResult;
-        }
-        params.length = paramsLength;
-      }
-    }
-
-    if (node.wildcardChild != null) {
-      final paramsLength = params.length;
-      params.add((name: '*', value: segment));
-      final result = _matchPath(
-        node.wildcardChild!,
-        segments,
-        index + 1,
-        params,
+      final hit = _matchCleanNode(
+        staticChild,
+        path,
+        nextPos,
+        end,
+        hasTrailingSlash,
+        method,
+        state,
       );
-      if (result != null) {
-        return result;
-      }
-      params.length = paramsLength;
-      // If wildcard match path failed, continue to try tail wildcard
+      if (hit != null) return hit;
     }
 
-    if (node.tailWildcardChild != null) {
-      final remainingPath = segments.sublist(index).join('/');
-      // Tail wildcard always consumes remaining segments, so check for handler
-      if (_hasAnyHandler(node.tailWildcardChild!)) {
-        params.add((name: '**', value: remainingPath));
-        return node.tailWildcardChild!;
+    // 2. Parametric children
+    final paramChildren = node.paramChildren;
+    if (paramChildren != null) {
+      for (var i = 0; i < paramChildren.length; i++) {
+        final pChild = paramChildren[i];
+        final extracted = pChild.spec.extract(seg);
+        if (extracted == null) continue;
+        final prev = state.setParam(pChild.spec.name, extracted);
+        final hit = _matchCleanNode(
+          pChild.node,
+          path,
+          nextPos,
+          end,
+          hasTrailingSlash,
+          method,
+          state,
+        );
+        if (hit != null) return hit;
+        state.restoreParam(pChild.spec.name, prev);
+      }
+    }
+
+    // 3. Single wildcard `*`
+    final wildcard = node.wildcardChild;
+    if (wildcard != null) {
+      final key = wildcard.wildcardName.isEmpty
+          ? _wildcardKey(state.wildcardCounter++)
+          : wildcard.wildcardName;
+      final prev = state.setParam(key, seg);
+      final hit = _matchCleanNode(
+        wildcard,
+        path,
+        nextPos,
+        end,
+        hasTrailingSlash,
+        method,
+        state,
+      );
+      if (hit != null) return hit;
+      state.restoreParam(key, prev);
+    }
+
+    // 4. Tail catch-all `**`
+    final tail = node.tailWildcardChild;
+    if (tail != null) {
+      final tailTable =
+          tail.existingTableFor(hasTrailingSlash: hasTrailingSlash) ??
+          tail.existingTableFor(hasTrailingSlash: false);
+      if (tailTable != null) {
+        state.mergeAllow(tailTable);
+        final hit = _lookupInTable(tailTable, method);
+        if (hit != null) {
+          state.setParam(tail.wildcardName, path.substring(pos, end));
+          return hit;
+        }
       }
     }
 
     return null;
   }
 
-  /// Extracts the parameter value from a segment, handling prefix/suffix.
-  String? _extractParamValue(ParamNode<T> param, String segment) {
-    final prefix = param.prefix;
-    final suffix = param.suffix;
-
-    if (prefix != null && !segment.startsWith(prefix)) {
+  _HandlerHit<T>? _matchEncodedSegments(
+    _RouterNode<T> node,
+    List<String> segments,
+    int index,
+    bool hasTrailingSlash,
+    HttpMethod method,
+    _MatchState state,
+  ) {
+    if (index == segments.length) {
+      final table = node.existingTableFor(hasTrailingSlash: hasTrailingSlash);
+      if (table != null) {
+        state.mergeAllow(table);
+        final hit = _lookupInTable(table, method);
+        if (hit != null) return hit;
+      }
+      final tail = node.tailWildcardChild;
+      if (tail != null) {
+        final tailTable = tail.existingTableFor(hasTrailingSlash: false);
+        if (tailTable != null) {
+          state.mergeAllow(tailTable);
+          final hit = _lookupInTable(tailTable, method);
+          if (hit != null) {
+            state.setParam(tail.wildcardName, '');
+            return hit;
+          }
+        }
+      }
       return null;
     }
-    if (suffix != null && !segment.endsWith(suffix)) {
-      return null;
+
+    final decodedSeg = PathNormalizer.decodeSegment(segments[index]);
+    if (decodedSeg == null) return null;
+
+    final staticChild = node.staticChildren?[decodedSeg];
+    if (staticChild != null) {
+      final hit = _matchEncodedSegments(
+        staticChild,
+        segments,
+        index + 1,
+        hasTrailingSlash,
+        method,
+        state,
+      );
+      if (hit != null) return hit;
     }
 
-    final startIndex = prefix?.length ?? 0;
-    final endIndex = suffix != null
-        ? segment.length - suffix.length
-        : segment.length;
-
-    if (startIndex >= endIndex) {
-      return null;
+    final paramChildren = node.paramChildren;
+    if (paramChildren != null) {
+      for (var i = 0; i < paramChildren.length; i++) {
+        final pChild = paramChildren[i];
+        final extracted = pChild.spec.extract(decodedSeg);
+        if (extracted == null) continue;
+        final prev = state.setParam(pChild.spec.name, extracted);
+        final hit = _matchEncodedSegments(
+          pChild.node,
+          segments,
+          index + 1,
+          hasTrailingSlash,
+          method,
+          state,
+        );
+        if (hit != null) return hit;
+        state.restoreParam(pChild.spec.name, prev);
+      }
     }
 
-    return segment.substring(startIndex, endIndex);
+    final wildcard = node.wildcardChild;
+    if (wildcard != null) {
+      final key = wildcard.wildcardName.isEmpty
+          ? _wildcardKey(state.wildcardCounter++)
+          : wildcard.wildcardName;
+      final prev = state.setParam(key, decodedSeg);
+      final hit = _matchEncodedSegments(
+        wildcard,
+        segments,
+        index + 1,
+        hasTrailingSlash,
+        method,
+        state,
+      );
+      if (hit != null) return hit;
+      state.restoreParam(key, prev);
+    }
+
+    final tail = node.tailWildcardChild;
+    if (tail != null) {
+      final tailTable =
+          tail.existingTableFor(hasTrailingSlash: hasTrailingSlash) ??
+          tail.existingTableFor(hasTrailingSlash: false);
+      if (tailTable != null) {
+        state.mergeAllow(tailTable);
+        final hit = _lookupInTable(tailTable, method);
+        if (hit != null) {
+          final decodedTail = <String>[];
+          for (var j = index; j < segments.length; j++) {
+            final d = PathNormalizer.decodeSegment(segments[j]);
+            if (d == null) return null;
+            decodedTail.add(d);
+          }
+          state.setParam(tail.wildcardName, decodedTail.join('/'));
+          return hit;
+        }
+      }
+    }
+
+    return null;
   }
+
+  void _recordGlobalMethod(HttpMethod method) {
+    final bit = method.standardBitMask;
+    if (bit != 0) {
+      _globalStandardMethodsMask |= bit;
+    } else {
+      _globalCustomMethods.add(method);
+    }
+  }
+
+  List<HttpMethod> _buildAllowedList(
+    int standardMask,
+    Iterable<HttpMethod>? custom,
+  ) {
+    var mask = standardMask;
+    if (autoHead && (mask & HttpMethod.get.standardBitMask) != 0) {
+      mask |= HttpMethod.head.standardBitMask;
+    }
+    if (autoOptions && (mask != 0 || (custom != null && custom.isNotEmpty))) {
+      mask |= HttpMethod.options.standardBitMask;
+    }
+    final list = HttpMethod.fromBitMask(mask);
+    if (custom == null || custom.isEmpty) return list;
+    return [...list, ...custom];
+  }
+
+  static bool _isDynamicPattern(String normalized) {
+    if (normalized == '/') return false;
+    final body = normalized.endsWith('/')
+        ? normalized.substring(1, normalized.length - 1)
+        : normalized.substring(1);
+    for (final seg in body.split('/')) {
+      if (_parseSegmentSpec(seg) is! _StaticSegmentSpec) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _insertIntoTree(
+    HttpMethod method,
+    String normalized,
+    T handler, {
+    required bool allowOverwrite,
+  }) {
+    final hasTrailingSlash = normalized.length > 1 && normalized.endsWith('/');
+    final rawSegments = normalized == '/'
+        ? const <String>[]
+        : (hasTrailingSlash
+                ? normalized.substring(1, normalized.length - 1)
+                : normalized.substring(1))
+            .split('/');
+
+    var current = _root;
+    for (var i = 0; i < rawSegments.length; i++) {
+      final seg = rawSegments[i];
+      final spec = _parseSegmentSpec(seg);
+      final isLast = i == rawSegments.length - 1;
+
+      switch (spec) {
+        case _StaticSegmentSpec(literal: final lit):
+          current = current.getOrCreateStatic(lit);
+        case _ParamSegmentSpec():
+          if (spec.isOptional && !isLast) {
+            throw ArgumentError(
+              'Optional parameter "$seg" is only supported as the final segment in "$normalized"',
+            );
+          }
+          if (spec.isOptional) {
+            final parentTable = current.tableFor(hasTrailingSlash: false);
+            if (!allowOverwrite && parentTable.contains(method)) {
+              throw ArgumentError(
+                'Duplicate route registration for ${method.value} $normalized (optional param conflicts with parent)',
+              );
+            }
+            parentTable.set(method, handler);
+          }
+          current = current.getOrCreateParam(spec);
+        case _WildcardSegmentSpec(name: final name):
+          current = current.getOrCreateWildcard(name);
+        case _TailWildcardSegmentSpec(name: final name):
+          if (!isLast) {
+            throw ArgumentError(
+              'Tail catch-all wildcard "$seg" must be the final segment in "$normalized"',
+            );
+          }
+          current = current.getOrCreateTailWildcard(name);
+      }
+    }
+
+    final table = current.tableFor(hasTrailingSlash: hasTrailingSlash);
+    if (!allowOverwrite && table.contains(method)) {
+      throw ArgumentError(
+        'Duplicate route registration for ${method.value} $normalized',
+      );
+    }
+    table.set(method, handler);
+  }
+
+  _HandlerHit<T>? _lookupInTable(_MethodTable<T> table, HttpMethod method) {
+    final direct = table.get(method);
+    if (direct != null) {
+      return _HandlerHit<T>(direct, isHeadFallback: false);
+    }
+    if (method == HttpMethod.head && autoHead) {
+      final getHandler = table.get(HttpMethod.get);
+      if (getHandler != null) {
+        return _HandlerHit<T>(getHandler, isHeadFallback: true);
+      }
+    }
+    return null;
+  }
+
+  static String _wildcardKey(int idx) => idx == 0 ? '*' : '*$idx';
+
+  static _SegmentSpec _parseSegmentSpec(String segment) {
+    if (segment == '**') {
+      return const _TailWildcardSegmentSpec('**');
+    }
+    if (segment.startsWith('**') && segment.length > 2) {
+      final name = segment.substring(2);
+      if (_isValidIdent(name)) {
+        return _TailWildcardSegmentSpec(name);
+      }
+    }
+    if (segment == '*') {
+      return const _WildcardSegmentSpec('');
+    }
+    if (segment.startsWith('*') && !segment.startsWith('**')) {
+      final name = segment.substring(1);
+      if (_isValidIdent(name)) {
+        return _WildcardSegmentSpec(name);
+      }
+    }
+    if (segment.startsWith(':') && segment.length > 1) {
+      final colonMatch = _colonParamRe.firstMatch(segment);
+      if (colonMatch != null) {
+        final name = colonMatch.group(1)!;
+        final pattern = colonMatch.group(2);
+        final optional = colonMatch.group(3) == '?';
+        return _ParamSegmentSpec(
+          name: name,
+          prefix: '',
+          suffix: '',
+          regex: pattern != null ? RegExp('^($pattern)\$') : null,
+          regexSource: pattern,
+          isOptional: optional,
+        );
+      }
+      throw ArgumentError('Invalid colon parameter segment: "$segment"');
+    }
+    final openIdx = segment.indexOf('<');
+    if (openIdx != -1) {
+      final angleMatch = _angleParamRe.firstMatch(segment);
+      if (angleMatch != null) {
+        final prefix = angleMatch.group(1)!;
+        final name = angleMatch.group(2)!;
+        final pattern = angleMatch.group(3);
+        final optional = angleMatch.group(4) == '?';
+        final suffix = angleMatch.group(5)!;
+        if (optional && (prefix.isNotEmpty || suffix.isNotEmpty)) {
+          throw ArgumentError(
+            'Optional parameter cannot have prefix/suffix in "$segment"',
+          );
+        }
+        return _ParamSegmentSpec(
+          name: name,
+          prefix: prefix,
+          suffix: suffix,
+          regex: pattern != null ? RegExp('^($pattern)\$') : null,
+          regexSource: pattern,
+          isOptional: optional,
+        );
+      }
+      throw ArgumentError('Invalid angle-bracket parameter segment: "$segment"');
+    }
+    return _StaticSegmentSpec(segment);
+  }
+
+  static bool _isValidIdent(String s) => _identRe.hasMatch(s);
+
+  static final RegExp _identRe = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+  static final RegExp _colonParamRe = RegExp(
+    r'^:([A-Za-z_][A-Za-z0-9_]*)(?:\((.+)\))?(\?)?$',
+  );
+  static final RegExp _angleParamRe = RegExp(
+    r'^([^<>]*)<([A-Za-z_][A-Za-z0-9_]*)(?::([^>]+))?>(\?)?([^<>]*)$',
+  );
+}
+
+// -----------------------------------------------------------------------------
+// Internal Radix Node, Static Entry & Match State Structures
+// -----------------------------------------------------------------------------
+
+final class _StaticEntry<T> {
+  final String path;
+  final _MethodTable<FoundRoute<T>> direct = _MethodTable<FoundRoute<T>>();
+  FoundRoute<T>? headFallback;
+
+  _StaticEntry(this.path);
+
+  void set(HttpMethod method, T handler, {required bool autoHead}) {
+    direct.set(
+      method,
+      FoundRoute<T>(
+        handler: handler,
+        params: RouteParams.empty,
+        normalizedPath: path,
+      ),
+    );
+    if (method == HttpMethod.get && autoHead) {
+      headFallback = FoundRoute<T>(
+        handler: handler,
+        params: RouteParams.empty,
+        normalizedPath: path,
+        isHeadFallback: true,
+      );
+    }
+  }
+}
+
+final class _MatchState {
+  int allowStandardMask = 0;
+  Set<HttpMethod>? allowCustom;
+  Map<String, String>? params;
+  int wildcardCounter = 0;
+
+  bool get isAllowEmpty =>
+      allowStandardMask == 0 && (allowCustom == null || allowCustom!.isEmpty);
+
+  void mergeAllow(_MethodTable<Object?> table) {
+    allowStandardMask |= table.standardMask;
+    final c = table.customHandlers;
+    if (c != null && c.isNotEmpty) {
+      (allowCustom ??= <HttpMethod>{}).addAll(c.keys);
+    }
+  }
+
+  String? setParam(String key, String value) {
+    final map = params ??= <String, String>{};
+    final prev = map[key];
+    map[key] = value;
+    return prev;
+  }
+
+  void restoreParam(String key, String? prev) {
+    final map = params;
+    if (map == null) return;
+    if (prev == null) {
+      map.remove(key);
+    } else {
+      map[key] = prev;
+    }
+  }
+}
+
+final class _HandlerHit<T> {
+  final T handler;
+  final bool isHeadFallback;
+  const _HandlerHit(this.handler, {required this.isHeadFallback});
+}
+
+final class _MethodTable<T> {
+  final List<T?> _standard = List<T?>.filled(9, null);
+  int standardMask = 0;
+  Map<HttpMethod, T>? customHandlers;
+
+  bool contains(HttpMethod method) {
+    final idx = method.standardBitIndex;
+    if (idx >= 0) return _standard[idx] != null;
+    return customHandlers?.containsKey(method) ?? false;
+  }
+
+  @pragma('vm:prefer-inline')
+  T? get(HttpMethod method) {
+    final idx = method.standardBitIndex;
+    if (idx >= 0) return _standard[idx];
+    return customHandlers?[method];
+  }
+
+  void set(HttpMethod method, T handler) {
+    final idx = method.standardBitIndex;
+    if (idx >= 0) {
+      _standard[idx] = handler;
+      standardMask |= (1 << idx);
+    } else {
+      (customHandlers ??= <HttpMethod, T>{})[method] = handler;
+    }
+  }
+}
+
+final class _ParamChild<T> {
+  final _ParamSegmentSpec spec;
+  final _RouterNode<T> node;
+  const _ParamChild(this.spec, this.node);
+}
+
+final class _RouterNode<T> {
+  Map<String, _RouterNode<T>>? staticChildren;
+  List<_ParamChild<T>>? paramChildren;
+  _RouterNode<T>? wildcardChild;
+  _RouterNode<T>? tailWildcardChild;
+  String wildcardName = '';
+
+  _MethodTable<T>? _handlers;
+  _MethodTable<T>? _trailingSlashHandlers;
+
+  _MethodTable<T> tableFor({required bool hasTrailingSlash}) {
+    if (hasTrailingSlash) {
+      return _trailingSlashHandlers ??= _MethodTable<T>();
+    }
+    return _handlers ??= _MethodTable<T>();
+  }
+
+  _MethodTable<T>? existingTableFor({required bool hasTrailingSlash}) =>
+      hasTrailingSlash ? _trailingSlashHandlers : _handlers;
+
+  _RouterNode<T> getOrCreateStatic(String literal) {
+    final map = staticChildren ??= <String, _RouterNode<T>>{};
+    return map.putIfAbsent(literal, _RouterNode<T>.new);
+  }
+
+  _RouterNode<T> getOrCreateParam(_ParamSegmentSpec spec) {
+    final list = paramChildren ??= <_ParamChild<T>>[];
+    for (final existing in list) {
+      if (existing.spec.sameShape(spec)) {
+        if (existing.spec.name != spec.name) {
+          throw ArgumentError(
+            'Conflicting parameter names "${existing.spec.name}" and "${spec.name}" at same position',
+          );
+        }
+        return existing.node;
+      }
+    }
+    final child = _ParamChild<T>(spec, _RouterNode<T>());
+    list.add(child);
+    list.sort((a, b) => b.spec.specificity.compareTo(a.spec.specificity));
+    return child.node;
+  }
+
+  _RouterNode<T> getOrCreateWildcard(String name) {
+    final existing = wildcardChild;
+    if (existing != null) return existing;
+    return wildcardChild = _RouterNode<T>()..wildcardName = name;
+  }
+
+  _RouterNode<T> getOrCreateTailWildcard(String name) {
+    final existing = tailWildcardChild;
+    if (existing != null) return existing;
+    return tailWildcardChild = _RouterNode<T>()..wildcardName = name;
+  }
+}
+
+sealed class _SegmentSpec {
+  const _SegmentSpec();
+}
+
+final class _StaticSegmentSpec extends _SegmentSpec {
+  final String literal;
+  const _StaticSegmentSpec(this.literal);
+}
+
+final class _ParamSegmentSpec extends _SegmentSpec {
+  final String name;
+  final String prefix;
+  final String suffix;
+  final RegExp? regex;
+  final String? regexSource;
+  final bool isOptional;
+
+  const _ParamSegmentSpec({
+    required this.name,
+    required this.prefix,
+    required this.suffix,
+    required this.regex,
+    required this.regexSource,
+    required this.isOptional,
+  });
+
+  int get specificity =>
+      (prefix.isNotEmpty ? 4 : 0) +
+      (suffix.isNotEmpty ? 4 : 0) +
+      (regex != null ? 2 : 0);
+
+  bool sameShape(_ParamSegmentSpec other) =>
+      prefix == other.prefix &&
+      suffix == other.suffix &&
+      regexSource == other.regexSource;
+
+  String? extract(String segment) {
+    if (prefix.isNotEmpty && !segment.startsWith(prefix)) return null;
+    if (suffix.isNotEmpty && !segment.endsWith(suffix)) return null;
+    if (segment.length <= prefix.length + suffix.length) return null;
+    final extracted = (prefix.isEmpty && suffix.isEmpty)
+        ? segment
+        : segment.substring(prefix.length, segment.length - suffix.length);
+    if (extracted.isEmpty) return null;
+    if (regex != null && !regex!.hasMatch(extracted)) return null;
+    return extracted;
+  }
+}
+
+final class _WildcardSegmentSpec extends _SegmentSpec {
+  final String name;
+  const _WildcardSegmentSpec(this.name);
+}
+
+final class _TailWildcardSegmentSpec extends _SegmentSpec {
+  final String name;
+  const _TailWildcardSegmentSpec(this.name);
 }

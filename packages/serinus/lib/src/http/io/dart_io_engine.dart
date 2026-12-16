@@ -1,0 +1,473 @@
+import 'dart:async';
+import 'dart:io' as io;
+
+import '../body.dart';
+import '../engine.dart';
+import '../forwarded.dart';
+import '../headers.dart';
+import '../http_date.dart';
+import '../http_method.dart';
+import '../problem_details.dart';
+import '../request.dart';
+import '../response.dart';
+import '../status_code.dart';
+
+/// Optional callback allowing protocol upgrades (e.g., WebSocket) to inspect
+/// a request and take ownership of the underlying `dart:io` [io.HttpRequest]
+/// ONLY after passing validation/auth.
+typedef DartIoUpgradeHandler = FutureOr<bool> Function(
+  Request request,
+  io.HttpRequest rawRequest,
+);
+
+/// Production HTTP/1.1 [HttpEngine] built cleanly on top of `dart:io`
+/// [io.HttpServer].
+///
+/// Hot-path optimizations preserving 100% RFC compliance:
+/// - Zero-allocation lazy [Headers.lazy] and [Request.lazy] wrappers (no
+///   header map, [RequestBody], or [ConnectionInfo] allocated unless read).
+/// - Synchronous dispatch fast path when [EngineHandler] returns a synchronous
+///   [Response] with [BytesBody]/[EmptyBody] (eliminates `async` state-machine
+///   and `Future` allocations on hot paths).
+/// - Pre-allocated `dart:io` [io.ContentType] fast paths for standard responses.
+/// - `Date` header maintained once per second on `server.defaultResponseHeaders`.
+/// - Full per-request panic isolation & true graceful drain shutdown.
+final class DartIoHttpEngine implements HttpEngine {
+  static final io.ContentType _ioJson = io.ContentType(
+    'application',
+    'json',
+    charset: 'utf-8',
+  );
+  static final io.ContentType _ioProblemJson = io.ContentType(
+    'application',
+    'problem+json',
+    charset: 'utf-8',
+  );
+  static final io.ContentType _ioTextPlain = io.ContentType(
+    'text',
+    'plain',
+    charset: 'utf-8',
+  );
+  static final io.ContentType _ioTextHtml = io.ContentType(
+    'text',
+    'html',
+    charset: 'utf-8',
+  );
+  static final io.ContentType _ioOctetStream = io.ContentType(
+    'application',
+    'octet-stream',
+  );
+
+  final Object bindAddress;
+  final int bindPort;
+  final io.SecurityContext? securityContext;
+  final int backlog;
+  final bool v6Only;
+  final bool shared;
+  final bool requestClientCertificate;
+  final Duration? idleTimeout;
+  final int maxBodySize;
+  final TrustedProxies trustedProxies;
+  final bool exposeErrorDetails;
+  final String? serverHeader;
+  final EngineErrorLogger? onError;
+  final DartIoUpgradeHandler? onUpgrade;
+
+  io.HttpServer? _server;
+  Timer? _dateCacheTimer;
+  bool _draining = false;
+  int _inFlightRequests = 0;
+  Completer<void>? _drainCompleter;
+  StreamSubscription<io.HttpRequest>? _subscription;
+
+  DartIoHttpEngine({
+    Object? host,
+    int port = 3000,
+    this.securityContext,
+    this.backlog = 0,
+    this.v6Only = false,
+    this.shared = false,
+    this.requestClientCertificate = false,
+    this.idleTimeout,
+    this.maxBodySize = RequestBody.defaultMaxBytes,
+    this.trustedProxies = TrustedProxies.none,
+    this.exposeErrorDetails = false,
+    this.serverHeader,
+    this.onError,
+    this.onUpgrade,
+  }) : bindAddress = host ?? io.InternetAddress.loopbackIPv4,
+       bindPort = port;
+
+  @override
+  bool get isRunning => _server != null && !_draining;
+
+  @override
+  String get host => _server?.address.address ?? bindAddress.toString();
+
+  @override
+  int get port => _server?.port ?? bindPort;
+
+  /// Number of HTTP requests currently being processed by this engine.
+  int get inFlightRequests => _inFlightRequests;
+
+  @override
+  Future<void> start(EngineHandler handler) async {
+    if (_server != null) {
+      throw StateError('DartIoHttpEngine is already running on $host:$port');
+    }
+    _draining = false;
+    _drainCompleter = null;
+
+    final server = securityContext != null
+        ? await io.HttpServer.bindSecure(
+            bindAddress,
+            bindPort,
+            securityContext!,
+            backlog: backlog,
+            v6Only: v6Only,
+            shared: shared,
+            requestClientCertificate: requestClientCertificate,
+          )
+        : await io.HttpServer.bind(
+            bindAddress,
+            bindPort,
+            backlog: backlog,
+            v6Only: v6Only,
+            shared: shared,
+          );
+
+    // Disable dart:io's blind gzip autoCompress so standards-compliant
+    // compression middleware controls Vary, MIME filtering, and SSE exclusion.
+    server.autoCompress = false;
+    server.defaultResponseHeaders.clear();
+    server.defaultResponseHeaders.set(
+      HeaderNames.date,
+      HttpDateCodec.format(DateTime.now()),
+    );
+    if (serverHeader != null) {
+      server.defaultResponseHeaders.set('server', serverHeader!);
+    }
+    if (idleTimeout != null) {
+      server.idleTimeout = idleTimeout;
+    }
+
+    _server = server;
+    _dateCacheTimer?.cancel();
+    _dateCacheTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _server?.defaultResponseHeaders.set(
+        HeaderNames.date,
+        HttpDateCodec.format(DateTime.now()),
+      );
+    });
+
+    _subscription = server.listen(
+      (ioReq) => _handleIoRequest(ioReq, handler),
+      onError: (Object error, StackTrace st) {
+        onError?.call(error, st, null);
+      },
+      cancelOnError: false,
+    );
+  }
+
+  /// Synchronous-first request entry point: avoids allocating an `async` state
+  /// machine when [handler] returns a synchronous [Response].
+  void _handleIoRequest(io.HttpRequest ioReq, EngineHandler handler) {
+    _inFlightRequests++;
+    Request? request;
+    try {
+      final method = HttpMethod.tryParse(ioReq.method);
+      if (method == null) {
+        _finishResponse(
+          ioReq,
+          null,
+          Response.fromException(
+            BadRequestException('Invalid HTTP method: "${ioReq.method}"'),
+            instance: ioReq.uri.path,
+          ),
+        );
+        return;
+      }
+
+      final ioHeaders = ioReq.headers;
+      Map<String, List<String>>? materializedHeaders;
+      final headers = Headers.lazy(
+        lookup: (lowerName) => ioHeaders[lowerName],
+        materialize: () => materializedHeaders ??= _extractHeadersMap(ioHeaders),
+      );
+
+      final isSecure = securityContext != null;
+      request = Request.lazy(
+        method: method,
+        uri: ioReq.uri,
+        headers: headers,
+        protocolVersion: ioReq.protocolVersion,
+        trustedProxies: trustedProxies,
+        bodyLoader: () => RequestBody.stream(
+          ioReq,
+          headers: headers,
+          maxBytes: maxBodySize,
+        ),
+        connectionInfoLoader: () => ConnectionInfo(
+          remoteAddress: ioReq.connectionInfo?.remoteAddress.address,
+          remotePort: ioReq.connectionInfo?.remotePort,
+          localPort: ioReq.connectionInfo?.localPort,
+          isSecure: isSecure,
+        ),
+      );
+
+      if (onUpgrade != null) {
+        unawaited(_handleWithUpgrade(ioReq, request, handler));
+        return;
+      }
+
+      final result = handler(request);
+      if (result is Future<Response>) {
+        unawaited(_handleAsyncResult(ioReq, request, result));
+        return;
+      }
+
+      _finishResponse(ioReq, request, result);
+    } on HttpException catch (e) {
+      _finishResponse(
+        ioReq,
+        request,
+        Response.fromException(e, instance: request?.rawPath ?? ioReq.uri.path),
+      );
+    } catch (e, st) {
+      onError?.call(e, st, request);
+      _finishResponse(
+        ioReq,
+        request,
+        Response.problem(
+          ProblemDetails(
+            status: StatusCode.internalServerError,
+            detail: exposeErrorDetails
+                ? e.toString()
+                : 'An unexpected internal error occurred.',
+            instance: request?.rawPath ?? ioReq.uri.path,
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleWithUpgrade(
+    io.HttpRequest ioReq,
+    Request request,
+    EngineHandler handler,
+  ) async {
+    try {
+      final hijacked = await onUpgrade!(request, ioReq);
+      if (hijacked) {
+        _completeInFlight();
+        return;
+      }
+      final response = await handler(request);
+      _finishResponse(ioReq, request, response);
+    } on HttpException catch (e) {
+      _finishResponse(
+        ioReq,
+        request,
+        Response.fromException(e, instance: request.rawPath),
+      );
+    } catch (e, st) {
+      onError?.call(e, st, request);
+      _finishResponse(
+        ioReq,
+        request,
+        Response.problem(
+          ProblemDetails(
+            status: StatusCode.internalServerError,
+            detail: exposeErrorDetails
+                ? e.toString()
+                : 'An unexpected internal error occurred.',
+            instance: request.rawPath,
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleAsyncResult(
+    io.HttpRequest ioReq,
+    Request request,
+    Future<Response> future,
+  ) async {
+    try {
+      final response = await future;
+      _finishResponse(ioReq, request, response);
+    } on HttpException catch (e) {
+      _finishResponse(
+        ioReq,
+        request,
+        Response.fromException(e, instance: request.rawPath),
+      );
+    } catch (e, st) {
+      onError?.call(e, st, request);
+      _finishResponse(
+        ioReq,
+        request,
+        Response.problem(
+          ProblemDetails(
+            status: StatusCode.internalServerError,
+            detail: exposeErrorDetails
+                ? e.toString()
+                : 'An unexpected internal error occurred.',
+            instance: request.rawPath,
+          ),
+        ),
+      );
+    }
+  }
+
+  void _finishResponse(
+    io.HttpRequest ioReq,
+    Request? request,
+    Response response,
+  ) {
+    final ioRes = ioReq.response;
+    final isHead = request?.method == HttpMethod.head;
+    final effective = isHead
+        ? response.forHeadRequest()
+        : (response.status.forbidsBody
+            ? response.copyWith(body: ResponseBody.empty)
+            : response);
+
+    final code = effective.status.code;
+    if (code != 200) {
+      ioRes.statusCode = code;
+    }
+
+    var hasContentLength = false;
+    final resHeaders = effective.headers;
+
+    // Zero-loop fast paths for pre-allocated constant header sets
+    if (identical(resHeaders, Headers.defaultJson)) {
+      ioRes.headers.contentType = _ioJson;
+    } else if (identical(resHeaders, Headers.defaultTextPlain)) {
+      ioRes.headers.contentType = _ioTextPlain;
+    } else if (identical(resHeaders, Headers.defaultTextHtml)) {
+      ioRes.headers.contentType = _ioTextHtml;
+    } else if (identical(resHeaders, Headers.defaultOctetStream)) {
+      ioRes.headers.contentType = _ioOctetStream;
+    } else if (identical(resHeaders, Headers.defaultProblemJson)) {
+      ioRes.headers.contentType = _ioProblemJson;
+    } else if (!identical(resHeaders, Headers.empty)) {
+      for (final entry in resHeaders.entries) {
+        final name = entry.key;
+        if (name == HeaderNames.contentLength) hasContentLength = true;
+        for (final value in entry.value) {
+          ioRes.headers.add(name, value, preserveHeaderCase: false);
+        }
+      }
+    }
+
+    if (_draining) {
+      ioRes.headers.set(HeaderNames.connection, 'close');
+    }
+
+    final body = effective.body;
+    switch (body) {
+      case EmptyBody():
+        if (!effective.status.forbidsBody && !isHead && !hasContentLength) {
+          ioRes.contentLength = 0;
+        }
+        _closeAndComplete(ioRes);
+      case BytesBody(bytes: final bytes):
+        if (!hasContentLength) {
+          ioRes.contentLength = bytes.length;
+        }
+        ioRes.add(bytes);
+        _closeAndComplete(ioRes);
+      case StreamBody():
+        unawaited(_writeStreamAndComplete(ioRes, body, hasContentLength));
+    }
+  }
+
+  void _closeAndComplete(io.HttpResponse ioRes) {
+    unawaited(
+      ioRes.close().then<void>(
+        (_) => _completeInFlight(),
+        onError: (Object _) => _completeInFlight(),
+      ),
+    );
+  }
+
+  Future<void> _writeStreamAndComplete(
+    io.HttpResponse ioRes,
+    StreamBody body,
+    bool hasContentLength,
+  ) async {
+    try {
+      if (body.contentLength != null && !hasContentLength) {
+        ioRes.contentLength = body.contentLength!;
+      } else if (body.contentLength == null) {
+        ioRes.headers.chunkedTransferEncoding = true;
+      }
+      if (body.flushEachChunk) {
+        ioRes.bufferOutput = false;
+        await for (final chunk in body.stream) {
+          ioRes.add(chunk);
+          await ioRes.flush();
+        }
+      } else {
+        await ioRes.addStream(body.stream);
+      }
+      await ioRes.close();
+    } on io.SocketException {
+      // Client disconnected mid-stream.
+    } on io.HttpException {
+      // Connection closed.
+    } finally {
+      _completeInFlight();
+    }
+  }
+
+  void _completeInFlight() {
+    _inFlightRequests--;
+    if (_draining &&
+        _inFlightRequests == 0 &&
+        _drainCompleter != null &&
+        !_drainCompleter!.isCompleted) {
+      _drainCompleter!.complete();
+    }
+  }
+
+  static Map<String, List<String>> _extractHeadersMap(io.HttpHeaders raw) {
+    final map = <String, List<String>>{};
+    raw.forEach((name, values) {
+      if (values.isNotEmpty) {
+        map[name.toLowerCase()] = List<String>.unmodifiable(values);
+      }
+    });
+    return Map<String, List<String>>.unmodifiable(map);
+  }
+
+  @override
+  Future<void> close({
+    Duration drainTimeout = const Duration(seconds: 30),
+  }) async {
+    final server = _server;
+    if (server == null) return;
+
+    _draining = true;
+    await _subscription?.cancel();
+    _subscription = null;
+
+    if (_inFlightRequests > 0) {
+      _drainCompleter = Completer<void>();
+      try {
+        await _drainCompleter!.future.timeout(drainTimeout);
+      } on TimeoutException {
+        // Proceed to forced close once drainTimeout elapses.
+      }
+    }
+
+    _dateCacheTimer?.cancel();
+    _dateCacheTimer = null;
+    _server = null;
+    _draining = false;
+
+    await server.close(force: true);
+  }
+}

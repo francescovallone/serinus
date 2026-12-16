@@ -1,0 +1,637 @@
+import 'dart:convert';
+import 'dart:io' as io;
+import 'dart:typed_data';
+
+import 'package:serinus/serinus.dart';
+import 'package:test/test.dart';
+
+const _authUserKey = ContextKey<String>('auth.user');
+
+final class _CreateUserDto {
+  final String email;
+  final int age;
+
+  const _CreateUserDto({required this.email, required this.age});
+
+  factory _CreateUserDto.fromJson(Map<String, Object?> json) {
+    final email = json['email'];
+    final age = json['age'];
+    if (email is! String || age is! int) {
+      throw const BadRequestException('email (String) and age (int) are required');
+    }
+    return _CreateUserDto(email: email, age: age);
+  }
+}
+
+final class _AgeValidator implements InputValidator<_CreateUserDto> {
+  const _AgeValidator();
+
+  @override
+  void validate(RequestContext<Object?> ctx, _CreateUserDto value) {
+    if (value.age < 18) {
+      throw UnprocessableContentException(
+        issues: const [
+          ValidationIssue(
+            path: 'age',
+            code: 'min',
+            message: 'Must be at least 18',
+          ),
+        ],
+      );
+    }
+  }
+}
+
+final class _BearerAuthGuard extends Guard {
+  const _BearerAuthGuard();
+
+  @override
+  bool canActivate(RequestContext<Object?> ctx) {
+    final auth = ctx.header('authorization');
+    if (auth == 'Bearer valid-token') {
+      ctx.set(_authUserKey, 'alice');
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  HttpException onDenied(RequestContext<Object?> ctx) =>
+      UnauthorizedException('Missing or invalid bearer token', 'Bearer');
+}
+
+final class _CustomError implements Exception {
+  final String reason;
+  const _CustomError(this.reason);
+}
+
+final class _SubCustomError extends _CustomError {
+  const _SubCustomError(super.reason);
+}
+
+final class _PolymorphicFilter extends ExceptionFilter<_CustomError> {
+  const _PolymorphicFilter();
+
+  @override
+  Response onException(
+    RequestContext<Object?> ctx,
+    _CustomError exception,
+    StackTrace stackTrace,
+  ) {
+    return Response.json(
+      {'caught': exception.reason},
+      status: StatusCode.conflict,
+    );
+  }
+}
+
+final class _CompatHook extends Hook with OnRequest, OnAfterHandle, OnResponse {
+  const _CompatHook();
+
+  @override
+  Response? onRequest(RequestContext<Object?> ctx) {
+    if (ctx.header('x-short-circuit') == '1') {
+      return Response.text('short-circuited', status: StatusCode.accepted);
+    }
+    return null;
+  }
+
+  @override
+  Response afterHandle(RequestContext<Object?> ctx, Response response) =>
+      response.withHeader('x-after', 'ran');
+
+  @override
+  Response onResponse(RequestContext<Object?> ctx, Response response) =>
+      response.withHeader('x-on-response', 'always');
+}
+
+final class _GreetingService {
+  String hello(String name) => 'hello:$name';
+}
+
+final class _RequestResource implements Disposable {
+  static int active = 0;
+  static int totalDisposed = 0;
+
+  _RequestResource() {
+    active++;
+  }
+
+  String tag() => 'scoped-ok';
+
+  @override
+  void dispose() {
+    active--;
+    totalDisposed++;
+  }
+}
+
+final class _UsersController extends Controller {
+  // Real Controller constructor DI via `UsersController.new`!
+  final _GreetingService greeter = inject();
+
+  _UsersController() : super('/users') {
+    get(
+      '/me',
+      guards: const [_BearerAuthGuard()],
+      (ctx) => {'user': greeter.hello(ctx.require(_authUserKey))},
+    );
+
+    post(
+      '/',
+      guards: const [_BearerAuthGuard()],
+      body: .json(_CreateUserDto.fromJson),
+      validators: const [_AgeValidator()],
+      openApi: const RouteOpenApi(summary: 'Create user'),
+      (ctx) => {
+        'email': ctx.body.email,
+        'age': ctx.body.age,
+        'createdBy': ctx.require(_authUserKey),
+      },
+    );
+
+    get('/scoped', (ctx) => ctx.read<_RequestResource>().tag());
+
+    get(
+      '/poly-error',
+      exceptionFilters: const [_PolymorphicFilter()],
+      (_) => throw const _SubCustomError('subclass-matched'),
+    );
+  }
+
+  @override
+  List<String> get tags => const ['users'];
+}
+
+// Top-level sendable builder for multi-isolate serveCluster test!
+SerinusApplication _buildClusterApp(ClusterWorkerConfig<String> cfg) {
+  return serinus.createApplication(
+    entrypoint: Module(
+      controllers: [_ClusterPingController(cfg.workerId, cfg.data)],
+    ),
+    engine: cfg.createSharedEngine(),
+  );
+}
+
+final class _ClusterPingController extends Controller {
+  _ClusterPingController(int workerId, String env) : super('/') {
+    get('/ping', (_) => {'ok': true, 'worker': workerId, 'env': env});
+  }
+}
+
+final class _UserId {
+  final int value;
+  const _UserId(this.value);
+  factory _UserId.parse(String raw) => _UserId(int.parse(raw.replaceFirst('u_', '')));
+}
+
+final class _UserPayload with JsonEncodable {
+  final String email;
+  final int age;
+  const _UserPayload(this.email, this.age);
+
+  @override
+  Map<String, Object?> toJson() => {'email': email, 'age': age};
+}
+
+final class _AutoDecodeController extends Controller {
+  _AutoDecodeController() : super('/auto') {
+    post('/', _create);
+    post('/optional', _optional);
+    get('/:id', _byUserId);
+  }
+
+  _UserPayload _create(RequestContext<_CreateUserDto> ctx) {
+    ctx.res
+      ..header('x-auto', 'yes')
+      ..header('location', '/auto/${ctx.body.email}');
+    return _UserPayload(ctx.body.email, ctx.body.age);
+  }
+
+  String _optional(RequestContext<_CreateUserDto?> ctx) =>
+      ctx.body?.email ?? 'empty';
+
+  Map<String, Object?> _byUserId(HttpContext ctx) {
+    final _UserId uid = ctx.param('id'); // inferred custom valueCodec!
+    final int page = ctx.query<int?>('page') ?? 1;
+    final bool? active = ctx.query('active');
+    return {'uid': uid.value, 'page': page, 'active': active};
+  }
+}
+
+void main() {
+  group('SerinusApplication v3 — Controller DI, Onion Pipeline, Typed Inputs & Compat', () {
+    test('Controller DI, onion order, guard BEFORE body read, auto-encoding & outer headers on errors/404', () async {
+      final trace = <String>[];
+      var bodyWasRead = false;
+
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createApplication(
+        entrypoint: Module(
+          providers: [
+            provide(_GreetingService.new),
+            provideScoped(_RequestResource.new),
+          ],
+          controllers: [_UsersController.new],
+        ),
+        engine: engine,
+      );
+
+      app.useMiddleware((ctx, next) async {
+        trace.add('outer:before');
+        final res = await next(ctx);
+        trace.add('outer:after');
+        return res.withHeader('x-outer', 'present');
+      });
+      app.useHook(const _CompatHook());
+
+      await app.serve();
+
+      // 1. Guard rejects BEFORE body stream is consumed!
+      final unauthStream = Stream<Uint8List>.fromIterable([
+        utf8.encode('{"email":"a@b.com","age":20}'),
+      ]).map((chunk) {
+        bodyWasRead = true;
+        return chunk;
+      });
+      final unauthRes = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/users'),
+          headers: Headers.from({'content-type': 'application/json'}),
+          body: RequestBody.stream(
+            unauthStream,
+            headers: Headers.from({'content-type': 'application/json'}),
+          ),
+        ),
+      );
+      expect(unauthRes.status, StatusCode.unauthorized);
+      expect(unauthRes.headers['www-authenticate'], 'Bearer');
+      expect(unauthRes.headers['x-outer'], 'present');
+      expect(unauthRes.headers['x-on-response'], 'always');
+      expect(bodyWasRead, isFalse, reason: 'Guard MUST reject before reading body!');
+
+      // 2. Controller DI works!
+      final meRes = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/users/me'),
+          headers: Headers.from({'authorization': 'Bearer valid-token'}),
+        ),
+      );
+      expect(meRes.status, StatusCode.ok);
+      expect(meRes.bodyJson, {'user': 'hello:alice'});
+
+      // 3. Typed body decoding + native InputValidator -> 422 RFC 9457 ProblemDetails
+      final invalidAge = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/users'),
+          headers: Headers.from({
+            'content-type': 'application/json',
+            'authorization': 'Bearer valid-token',
+          }),
+          body: RequestBody.bytes(utf8.encode('{"email":"kid@ex.com","age":15}')),
+        ),
+      );
+      expect(invalidAge.status, StatusCode.unprocessableContent);
+      expect(invalidAge.headers.contentType?.mimeType, 'application/problem+json');
+      final prob = invalidAge.bodyJson as Map<String, Object?>;
+      expect((prob['errors'] as List<Object?>).length, 1);
+
+      // 4. Valid typed body succeeds with auto-encoded 201 Created JSON!
+      trace.clear();
+      final okCreate = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/users'),
+          headers: Headers.from({
+            'content-type': 'application/json',
+            'authorization': 'Bearer valid-token',
+          }),
+          body: RequestBody.bytes(utf8.encode('{"email":"a@b.com","age":25}')),
+        ),
+      );
+      expect(okCreate.status, StatusCode.created);
+      expect(okCreate.bodyJson, {
+        'email': 'a@b.com',
+        'age': 25,
+        'createdBy': 'alice',
+      });
+      expect(okCreate.headers['x-after'], 'ran');
+      expect(okCreate.headers['x-outer'], 'present');
+      expect(trace, ['outer:before', 'outer:after']);
+
+      // 5. Polymorphic ExceptionFilter catches subclass & outer headers still attach
+      final polyErr = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/users/poly-error')),
+      );
+      expect(polyErr.status, StatusCode.conflict);
+      expect(polyErr.bodyJson, {'caught': 'subclass-matched'});
+      expect(polyErr.headers['x-outer'], 'present');
+
+      // 6. v2 Hook OnRequest short-circuit still runs OnResponse & outer middleware
+      final sc = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/users/me'),
+          headers: Headers.from({'x-short-circuit': '1'}),
+        ),
+      );
+      expect(sc.status, StatusCode.accepted);
+      expect(sc.bodyText, 'short-circuited');
+      expect(sc.headers['x-on-response'], 'always');
+      expect(sc.headers['x-outer'], 'present');
+
+      // 7. Request-scoped provider automatically disposed after request completes
+      _RequestResource.active = 0;
+      _RequestResource.totalDisposed = 0;
+      final scoped = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/users/scoped')),
+      );
+      expect(scoped.bodyText, 'scoped-ok');
+      expect(_RequestResource.active, 0);
+      expect(_RequestResource.totalDisposed, 1);
+
+      // 8. Unmatched 404 still receives outer middleware headers!
+      final missing = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/nope')),
+      );
+      expect(missing.status, StatusCode.notFound);
+      expect(missing.headers['x-outer'], 'present');
+      expect(missing.headers['x-on-response'], 'always');
+
+      // 9. Introspectable OpenAPI route metadata captured cleanly at bootstrap
+      final postUsers = app.routes.firstWhere(
+        (r) => r.method == HttpMethod.post && r.fullPath == '/users',
+      );
+      expect(postUsers.bodyType, _CreateUserDto);
+      expect(postUsers.openApi?.summary, 'Create user');
+      expect(postUsers.openApi?.tags, ['users']);
+
+      await app.close();
+    });
+
+    test('auto-decoding from CodecRegistry + ctx.res mutator + automatic bodyType/responseType capture', () async {
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createApplication(
+        entrypoint: Module(
+          codecs: [
+            jsonCodec(_CreateUserDto.fromJson),
+            valueCodec<_UserId>(_UserId.parse),
+          ],
+          controllers: [_AutoDecodeController.new],
+        ),
+        engine: engine,
+      );
+      await app.serve();
+
+      final res = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/auto'),
+          headers: Headers.from({'content-type': 'application/json'}),
+          body: RequestBody.bytes(utf8.encode('{"email":"auto@serinus.app","age":30}')),
+        ),
+      );
+      expect(res.status, StatusCode.created);
+      expect(res.headers['x-auto'], 'yes');
+      expect(res.headers['location'], '/auto/auto@serinus.app');
+      expect(res.bodyJson, {'email': 'auto@serinus.app', 'age': 30});
+
+      // Nullable auto-decode accepts empty body cleanly via `null is TBody`!
+      final emptyOpt = await engine.dispatch(
+        Request(method: HttpMethod.post, uri: Uri.parse('/auto/optional')),
+      );
+      expect(emptyOpt.status, StatusCode.created);
+      expect(emptyOpt.bodyText, 'empty');
+
+      // Unified CodecRegistry for route params & query params (inferred + custom valueCodec!)
+      final paramOk = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/auto/u_42?page=3&active=true'),
+        ),
+      );
+      expect(paramOk.status, StatusCode.ok);
+      expect(paramOk.bodyJson, {'uid': 42, 'page': 3, 'active': true});
+
+      final paramBad = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/auto/u_42?page=notanumber'),
+        ),
+      );
+      expect(paramBad.status, StatusCode.badRequest);
+
+      final routeMeta = app.routes.firstWhere((r) => r.fullPath == '/auto');
+      expect(routeMeta.bodyType, _CreateUserDto);
+      expect(routeMeta.responseType, _UserPayload);
+
+      await app.close();
+    });
+
+    test('SerinusMinimalApplication supports route groups, guards, and auto-encoding', () async {
+      final engine = InMemoryHttpEngine();
+      final minimal = serinus.createMinimalApplication(engine: engine);
+
+      minimal.group(
+        '/api',
+        guards: const [_BearerAuthGuard()],
+        (g) {
+          g.get('/whoami', (ctx) => ctx.require(_authUserKey));
+        },
+      );
+
+      final app = await minimal.serve();
+
+      final denied = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/api/whoami')),
+      );
+      expect(denied.status, StatusCode.unauthorized);
+
+      final allowed = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/api/whoami'),
+          headers: Headers.from({'authorization': 'Bearer valid-token'}),
+        ),
+      );
+      expect(allowed.status, StatusCode.ok);
+      expect(allowed.bodyText, 'alice');
+
+      await app.close();
+    });
+
+    test('serveCluster spawns multiple shared-socket isolates with sendable config and drains cleanly', () async {
+      final cluster = await serveCluster<String>(
+        _buildClusterApp,
+        config: 'prod',
+        isolates: 2,
+        host: '127.0.0.1',
+        port: 0,
+      );
+      expect(cluster.workerCount, 2);
+      expect(cluster.port, greaterThan(0));
+
+      final client = io.HttpClient();
+      try {
+        final req = await client.get('127.0.0.1', cluster.port, '/ping');
+        final res = await req.close();
+        expect(res.statusCode, 200);
+        final body = jsonDecode(await utf8.decodeStream(res)) as Map<String, Object?>;
+        expect(body['ok'], isTrue);
+        expect(body['env'], 'prod');
+      } finally {
+        client.close(force: true);
+        await cluster.close(drainTimeout: const Duration(seconds: 5));
+        expect(cluster.isClosed, isTrue);
+      }
+    });
+
+    test(
+      'DownloadableFile supports disk (attachment/inline/Range/304/404), bytes, stream, ctx.res merge, and OpenAPI responseType capture',
+      () async {
+        final tempDir = await io.Directory.systemTemp.createTemp(
+          'serinus_downloadable_test_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+
+        final sampleFile = io.File('${tempDir.path}/hello.txt');
+        await sampleFile.writeAsString('Hello DownloadableFile!');
+
+        final engine = InMemoryHttpEngine();
+        final minimal = serinus.createMinimalApplication(engine: engine);
+
+        minimal.get<DownloadableFile>('/disk', (ctx) {
+          ctx.res.header('x-download', 'disk');
+          return DownloadableFile(sampleFile, filename: 'caffè.txt');
+        });
+        minimal.get<DownloadableFile>(
+          '/inline',
+          (_) => DownloadableFile.inline(sampleFile),
+        );
+        minimal.get<DownloadableFile>(
+          '/missing',
+          (_) => DownloadableFile(io.File('${tempDir.path}/nope.txt')),
+        );
+        minimal.get<DownloadableFile>(
+          '/csv',
+          (_) => DownloadableFile.bytes(
+            Uint8List.fromList(utf8.encode('id,name\n1,Ada\n')),
+            filename: 'users.csv',
+          ),
+        );
+        minimal.get<DownloadableFile>(
+          '/stream',
+          (_) => DownloadableFile.stream(
+            Stream<Uint8List>.fromIterable([
+              Uint8List.fromList(utf8.encode('chunk-1-')),
+              Uint8List.fromList(utf8.encode('chunk-2')),
+            ]),
+            filename: 'report.txt',
+            contentLength: 15,
+          ),
+        );
+
+        final app = await minimal.serve();
+        addTearDown(app.close);
+
+        // OpenAPI responseType capture
+        final diskRoute = app.routes.firstWhere((r) => r.fullPath == '/disk');
+        expect(diskRoute.responseType, DownloadableFile);
+
+        // 1. Disk attachment + RFC 5987 UTF-8 filename + ctx.res header merge
+        final diskRes = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/disk')),
+        );
+        expect(diskRes.status, StatusCode.ok);
+        expect(diskRes.bodyText, 'Hello DownloadableFile!');
+        expect(diskRes.headers['x-download'], 'disk');
+        expect(diskRes.headers['x-content-type-options'], 'nosniff');
+        expect(
+          diskRes.headers['content-disposition'],
+          contains("filename*=UTF-8''caff%C3%A8.txt"),
+        );
+        final etag = diskRes.headers['etag'];
+        expect(etag, isNotNull);
+
+        // 2. Conditional 304 Not Modified on disk file
+        final notMod = await engine.dispatch(
+          Request(
+            method: HttpMethod.get,
+            uri: Uri.parse('/disk'),
+            headers: Headers.from({'if-none-match': etag!}),
+          ),
+        );
+        expect(notMod.status, StatusCode.notModified);
+        expect(notMod.bodyBytes, isEmpty);
+
+        // 3. Partial Range 206 on disk file
+        final ranged = await engine.dispatch(
+          Request(
+            method: HttpMethod.get,
+            uri: Uri.parse('/disk'),
+            headers: Headers.from({'range': 'bytes=0-4'}),
+          ),
+        );
+        expect(ranged.status, StatusCode.partialContent);
+        expect(ranged.bodyText, 'Hello');
+        expect(ranged.headers['content-range'], 'bytes 0-4/23');
+
+        // 4. Inline disk file
+        final inlineRes = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/inline')),
+        );
+        expect(inlineRes.status, StatusCode.ok);
+        expect(inlineRes.headers['content-disposition'], 'inline');
+
+        // 5. Missing file -> 404 ProblemDetails
+        final missingRes = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/missing')),
+        );
+        expect(missingRes.status, StatusCode.notFound);
+
+        // 6. In-memory bytes + MIME detection + ETag 304 + HEAD
+        final csvRes = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/csv')),
+        );
+        expect(csvRes.status, StatusCode.ok);
+        expect(csvRes.bodyText, 'id,name\n1,Ada\n');
+        expect(csvRes.headers['content-type'], 'text/csv; charset=utf-8');
+        expect(
+          csvRes.headers['content-disposition'],
+          'attachment; filename="users.csv"',
+        );
+        final csvEtag = csvRes.headers['etag']!;
+        final csv304 = await engine.dispatch(
+          Request(
+            method: HttpMethod.get,
+            uri: Uri.parse('/csv'),
+            headers: Headers.from({'if-none-match': csvEtag}),
+          ),
+        );
+        expect(csv304.status, StatusCode.notModified);
+
+        final csvHead = await engine.dispatch(
+          Request(method: HttpMethod.head, uri: Uri.parse('/csv')),
+        );
+        expect(csvHead.status, StatusCode.ok);
+        expect(csvHead.headers['content-length'], '14');
+        expect(csvHead.bodyBytes, isEmpty);
+
+        // 7. Streamed file
+        final streamRes = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/stream')),
+        );
+        expect(streamRes.status, StatusCode.ok);
+        expect(streamRes.bodyText, 'chunk-1-chunk-2');
+        expect(streamRes.headers['content-length'], '15');
+        expect(
+          streamRes.headers['content-disposition'],
+          'attachment; filename="report.txt"',
+        );
+      },
+    );
+  });
+}

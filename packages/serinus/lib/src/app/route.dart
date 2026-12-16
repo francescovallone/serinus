@@ -1,0 +1,270 @@
+import 'package:meta/meta.dart';
+import '../../http.dart';
+
+import 'input.dart';
+import 'pipeline.dart';
+
+/// Declarative HTTP route descriptor.
+///
+/// Works seamlessly with Dart 3.13 dot shorthands and attaches middlewares,
+/// guards, hooks, exception filters, metadata, versions, and OpenAPI 3.1
+/// descriptors directly onto the route (single source of truth!).
+@immutable
+final class Route {
+  final HttpMethod method;
+  final String path;
+  final List<String>? versions;
+  final List<MiddlewareFn> middlewares;
+  final List<Guard> guards;
+  final List<Interceptor> interceptors;
+  final List<Hook> hooks;
+  final List<ExceptionFilter<Object>> exceptionFilters;
+  final Map<String, Object?> metadata;
+  final RouteOpenApi? openApi;
+
+  const Route({
+    required this.method,
+    required this.path,
+    this.versions,
+    this.middlewares = const [],
+    this.guards = const [],
+    this.interceptors = const [],
+    this.hooks = const [],
+    this.exceptionFilters = const [],
+    this.metadata = const {},
+    this.openApi,
+  });
+
+  const Route.get(
+    String path, {
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+  }) : this(
+         method: HttpMethod.get,
+         path: path,
+         versions: versions,
+         middlewares: middlewares,
+         guards: guards,
+         interceptors: interceptors,
+         hooks: hooks,
+         exceptionFilters: exceptionFilters,
+         metadata: metadata,
+         openApi: openApi,
+       );
+
+  const Route.post(
+    String path, {
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+  }) : this(
+         method: HttpMethod.post,
+         path: path,
+         versions: versions,
+         middlewares: middlewares,
+         guards: guards,
+         interceptors: interceptors,
+         hooks: hooks,
+         exceptionFilters: exceptionFilters,
+         metadata: metadata,
+         openApi: openApi,
+       );
+
+  const Route.put(
+    String path, {
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+  }) : this(
+         method: HttpMethod.put,
+         path: path,
+         versions: versions,
+         middlewares: middlewares,
+         guards: guards,
+         interceptors: interceptors,
+         hooks: hooks,
+         exceptionFilters: exceptionFilters,
+         metadata: metadata,
+         openApi: openApi,
+       );
+
+  const Route.patch(
+    String path, {
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+  }) : this(
+         method: HttpMethod.patch,
+         path: path,
+         versions: versions,
+         middlewares: middlewares,
+         guards: guards,
+         interceptors: interceptors,
+         hooks: hooks,
+         exceptionFilters: exceptionFilters,
+         metadata: metadata,
+         openApi: openApi,
+       );
+
+  const Route.delete(
+    String path, {
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+  }) : this(
+         method: HttpMethod.delete,
+         path: path,
+         versions: versions,
+         middlewares: middlewares,
+         guards: guards,
+         interceptors: interceptors,
+         hooks: hooks,
+         exceptionFilters: exceptionFilters,
+         metadata: metadata,
+         openApi: openApi,
+       );
+
+  const Route.head(
+    String path, {
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+  }) : this(
+         method: HttpMethod.head,
+         path: path,
+         versions: versions,
+         middlewares: middlewares,
+         guards: guards,
+         interceptors: interceptors,
+         hooks: hooks,
+         exceptionFilters: exceptionFilters,
+         metadata: metadata,
+         openApi: openApi,
+       );
+
+  const Route.options(
+    String path, {
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+  }) : this(
+         method: HttpMethod.options,
+         path: path,
+         versions: versions,
+         middlewares: middlewares,
+         guards: guards,
+         interceptors: interceptors,
+         hooks: hooks,
+         exceptionFilters: exceptionFilters,
+         metadata: metadata,
+         openApi: openApi,
+       );
+
+  /// Collects this route's middlewares, guards, interceptors, and hooks in
+  /// canonical onion order.
+  List<MiddlewareFn> collectInnerMiddlewares() {
+    if (middlewares.isEmpty &&
+        guards.isEmpty &&
+        interceptors.isEmpty &&
+        hooks.isEmpty) {
+      return const [];
+    }
+    return <MiddlewareFn>[
+      ...middlewares,
+      for (final g in guards) g.toMiddlewareFn(),
+      for (final i in interceptors) i.toMiddlewareFn(),
+      for (final h in hooks) h.toMiddlewareFn(),
+    ];
+  }
+}
+
+/// Internal entry pairing a [Route] with its compiled handler and typed
+/// input/OpenAPI metadata.
+final class RouteEntry {
+  final Route route;
+  final RouteHandler handler;
+  final Type? bodyType;
+  final Type? responseType;
+  final MediaType? bodyMediaType;
+  final OpenApiSchemaDescribable? bodySchema;
+  final bool isStatic;
+
+  const RouteEntry({
+    required this.route,
+    required this.handler,
+    this.bodyType,
+    this.responseType,
+    this.bodyMediaType,
+    this.bodySchema,
+    this.isStatic = false,
+  });
+}
+
+/// Post-bootstrap introspectable metadata for every registered route in a
+/// `SerinusApplication` — serves as the exact runtime source of truth for
+/// OpenAPI 3.1 generation (zero positional index matching, zero runtime
+/// `package:analyzer`!).
+@immutable
+final class RegisteredRoute {
+  final HttpMethod method;
+  final String fullPath;
+  final List<String> versions;
+  final Type? bodyType;
+  final Type? responseType;
+  final MediaType? bodyMediaType;
+  final OpenApiSchemaDescribable? bodySchema;
+  final Map<String, Object?> metadata;
+  final RouteOpenApi? openApi;
+  final String controllerName;
+  final String moduleName;
+
+  const RegisteredRoute({
+    required this.method,
+    required this.fullPath,
+    required this.versions,
+    required this.controllerName,
+    required this.moduleName,
+    this.bodyType,
+    this.responseType,
+    this.bodyMediaType,
+    this.bodySchema,
+    this.metadata = const {},
+    this.openApi,
+  });
+}
