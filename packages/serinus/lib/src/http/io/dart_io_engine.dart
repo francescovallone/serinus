@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' as io;
 
+import '../abort.dart';
 import '../body.dart';
 import '../engine.dart';
 import '../forwarded.dart';
@@ -79,6 +80,7 @@ final class DartIoHttpEngine implements HttpEngine {
   int _inFlightRequests = 0;
   Completer<void>? _drainCompleter;
   StreamSubscription<io.HttpRequest>? _subscription;
+  final Set<AbortController> _activeAbortControllers = {};
 
   DartIoHttpEngine({
     Object? host,
@@ -189,6 +191,29 @@ final class DartIoHttpEngine implements HttpEngine {
       }
 
       final ioHeaders = ioReq.headers;
+
+      // RFC 9112 §3.2: An HTTP/1.1 request MUST contain exactly one valid Host
+      // header field; otherwise the server MUST respond with 400 Bad Request.
+      if (ioReq.protocolVersion == '1.1') {
+        final hostValues = ioHeaders[HeaderNames.host];
+        if (hostValues == null ||
+            hostValues.length != 1 ||
+            (hostValues.first.isNotEmpty &&
+                HostHeader.tryParse(hostValues.first) == null)) {
+          _finishResponse(
+            ioReq,
+            null,
+            Response.fromException(
+              const BadRequestException(
+                'HTTP/1.1 request must include a single valid Host header',
+              ),
+              instance: ioReq.uri.path,
+            ),
+          );
+          return;
+        }
+      }
+
       Map<String, List<String>>? materializedHeaders;
       final headers = Headers.lazy(
         lookup: (lowerName) => ioHeaders[lowerName],
@@ -196,14 +221,45 @@ final class DartIoHttpEngine implements HttpEngine {
       );
 
       final isSecure = securityContext != null;
+      AbortController? abortController;
+      var finishingResponse = false;
+
+      AbortSignal loadSignal() {
+        final ctrl = abortController ??= AbortController();
+        _activeAbortControllers.add(ctrl);
+        unawaited(
+          ioReq.response.done.then<void>(
+            (_) {
+              if (!finishingResponse) {
+                ctrl.abort(const AbortException('Client disconnected'));
+              }
+            },
+            onError: (Object _) {
+              ctrl.abort(const AbortException('Client disconnected'));
+            },
+          ),
+        );
+        return ctrl.signal;
+      }
+
+      void finish(Response response) {
+        finishingResponse = true;
+        _finishResponse(ioReq, request, response, abortController);
+      }
+
       request = Request.lazy(
         method: method,
         uri: ioReq.uri,
         headers: headers,
         protocolVersion: ioReq.protocolVersion,
         trustedProxies: trustedProxies,
+        signalLoader: loadSignal,
         bodyLoader: () => RequestBody.stream(
-          ioReq,
+          ioReq.handleError((Object error, StackTrace _) {
+            abortController?.abort(
+              AbortException('Request stream aborted', error),
+            );
+          }),
           headers: headers,
           maxBytes: maxBodySize,
         ),
@@ -216,17 +272,25 @@ final class DartIoHttpEngine implements HttpEngine {
       );
 
       if (onUpgrade != null) {
-        unawaited(_handleWithUpgrade(ioReq, request, handler));
+        unawaited(
+          _handleWithUpgrade(ioReq, request, handler, () => abortController, () {
+            finishingResponse = true;
+          }),
+        );
         return;
       }
 
       final result = handler(request);
       if (result is Future<Response>) {
-        unawaited(_handleAsyncResult(ioReq, request, result));
+        unawaited(
+          _handleAsyncResult(ioReq, request, result, () => abortController, () {
+            finishingResponse = true;
+          }),
+        );
         return;
       }
 
-      _finishResponse(ioReq, request, result);
+      finish(result);
     } on HttpException catch (e) {
       _finishResponse(
         ioReq,
@@ -255,23 +319,29 @@ final class DartIoHttpEngine implements HttpEngine {
     io.HttpRequest ioReq,
     Request request,
     EngineHandler handler,
+    AbortController? Function() getAbort,
+    void Function() markFinishing,
   ) async {
     try {
       final hijacked = await onUpgrade!(request, ioReq);
       if (hijacked) {
-        _completeInFlight();
+        _completeInFlight(getAbort());
         return;
       }
       final response = await handler(request);
-      _finishResponse(ioReq, request, response);
+      markFinishing();
+      _finishResponse(ioReq, request, response, getAbort());
     } on HttpException catch (e) {
+      markFinishing();
       _finishResponse(
         ioReq,
         request,
         Response.fromException(e, instance: request.rawPath),
+        getAbort(),
       );
     } catch (e, st) {
       onError?.call(e, st, request);
+      markFinishing();
       _finishResponse(
         ioReq,
         request,
@@ -284,6 +354,7 @@ final class DartIoHttpEngine implements HttpEngine {
             instance: request.rawPath,
           ),
         ),
+        getAbort(),
       );
     }
   }
@@ -292,18 +363,24 @@ final class DartIoHttpEngine implements HttpEngine {
     io.HttpRequest ioReq,
     Request request,
     Future<Response> future,
+    AbortController? Function() getAbort,
+    void Function() markFinishing,
   ) async {
     try {
       final response = await future;
-      _finishResponse(ioReq, request, response);
+      markFinishing();
+      _finishResponse(ioReq, request, response, getAbort());
     } on HttpException catch (e) {
+      markFinishing();
       _finishResponse(
         ioReq,
         request,
         Response.fromException(e, instance: request.rawPath),
+        getAbort(),
       );
     } catch (e, st) {
       onError?.call(e, st, request);
+      markFinishing();
       _finishResponse(
         ioReq,
         request,
@@ -316,6 +393,7 @@ final class DartIoHttpEngine implements HttpEngine {
             instance: request.rawPath,
           ),
         ),
+        getAbort(),
       );
     }
   }
@@ -323,8 +401,9 @@ final class DartIoHttpEngine implements HttpEngine {
   void _finishResponse(
     io.HttpRequest ioReq,
     Request? request,
-    Response response,
-  ) {
+    Response response, [
+    AbortController? abortController,
+  ]) {
     final ioRes = ioReq.response;
     final isHead = request?.method == HttpMethod.head;
     final effective = isHead
@@ -372,23 +451,31 @@ final class DartIoHttpEngine implements HttpEngine {
         if (!effective.status.forbidsBody && !isHead && !hasContentLength) {
           ioRes.contentLength = 0;
         }
-        _closeAndComplete(ioRes);
+        _closeAndComplete(ioRes, abortController);
       case BytesBody(bytes: final bytes):
         if (!hasContentLength) {
           ioRes.contentLength = bytes.length;
         }
         ioRes.add(bytes);
-        _closeAndComplete(ioRes);
+        _closeAndComplete(ioRes, abortController);
       case StreamBody():
-        unawaited(_writeStreamAndComplete(ioRes, body, hasContentLength));
+        unawaited(
+          _writeStreamAndComplete(ioRes, body, hasContentLength, abortController),
+        );
     }
   }
 
-  void _closeAndComplete(io.HttpResponse ioRes) {
+  void _closeAndComplete(
+    io.HttpResponse ioRes, [
+    AbortController? abortController,
+  ]) {
     unawaited(
       ioRes.close().then<void>(
-        (_) => _completeInFlight(),
-        onError: (Object _) => _completeInFlight(),
+        (_) => _completeInFlight(abortController),
+        onError: (Object _) {
+          abortController?.abort(const AbortException('Client disconnected'));
+          _completeInFlight(abortController);
+        },
       ),
     );
   }
@@ -396,8 +483,9 @@ final class DartIoHttpEngine implements HttpEngine {
   Future<void> _writeStreamAndComplete(
     io.HttpResponse ioRes,
     StreamBody body,
-    bool hasContentLength,
-  ) async {
+    bool hasContentLength, [
+    AbortController? abortController,
+  ]) async {
     try {
       if (body.contentLength != null && !hasContentLength) {
         ioRes.contentLength = body.contentLength!;
@@ -415,15 +503,18 @@ final class DartIoHttpEngine implements HttpEngine {
       }
       await ioRes.close();
     } on io.SocketException {
-      // Client disconnected mid-stream.
+      abortController?.abort(const AbortException('Client disconnected'));
     } on io.HttpException {
-      // Connection closed.
+      abortController?.abort(const AbortException('Client disconnected'));
     } finally {
-      _completeInFlight();
+      _completeInFlight(abortController);
     }
   }
 
-  void _completeInFlight() {
+  void _completeInFlight([AbortController? abortController]) {
+    if (abortController != null) {
+      _activeAbortControllers.remove(abortController);
+    }
     _inFlightRequests--;
     if (_draining &&
         _inFlightRequests == 0 &&
@@ -460,6 +551,10 @@ final class DartIoHttpEngine implements HttpEngine {
         await _drainCompleter!.future.timeout(drainTimeout);
       } on TimeoutException {
         // Proceed to forced close once drainTimeout elapses.
+        for (final ctrl in List<AbortController>.of(_activeAbortControllers)) {
+          ctrl.abort(const AbortException('Server shutting down'));
+        }
+        _activeAbortControllers.clear();
       }
     }
 

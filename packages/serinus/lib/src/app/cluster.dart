@@ -5,8 +5,6 @@ import 'dart:isolate';
 import 'package:meta/meta.dart';
 import '../../io.dart';
 
-import 'application.dart';
-
 /// Configuration passed into each worker isolate spawned by [serveCluster].
 ///
 /// **Important Dart Isolate Semantics**:

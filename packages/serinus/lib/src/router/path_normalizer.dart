@@ -116,6 +116,9 @@ abstract final class PathNormalizer {
         if (nextSlash == len) resolvedTrailingSlash = true;
         continue;
       }
+      if (seg.contains('%') && decodeSegment(seg) == null) {
+        return const MalformedPath('Invalid UTF-8 percent-encoding in path');
+      }
       segments.add(seg);
     }
 

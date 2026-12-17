@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import '../../io.dart';
+import '../../http.dart';
 
 import 'input.dart';
 import 'pipeline.dart';

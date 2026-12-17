@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../../di.dart';
-import '../../io.dart';
+import '../../http.dart';
 import '../../router.dart';
 
 import 'codecs.dart';
@@ -211,6 +211,10 @@ final class RequestContext<TBody> {
       res: _res,
     );
   }
+
+  /// Cancellation signal for this request (Web Standards / WinterCG
+  /// `AbortSignal` equivalent).
+  AbortSignal get signal => request.signal;
 
   /// Decoded, statically typed request body.
   TBody get body => _body;

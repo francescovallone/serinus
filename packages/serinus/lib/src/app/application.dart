@@ -1,44 +1,29 @@
 import 'dart:async';
-import 'dart:io' as io;
 
 import '../../di.dart';
-import '../../io.dart';
+import '../../http.dart';
 import '../../router.dart';
 
 import 'codecs.dart';
-import 'controller.dart';
-import 'input.dart';
 import 'module.dart';
 import 'pipeline.dart';
+import 'platform_stub.dart' if (dart.library.io) 'platform_io.dart' as platform;
 import 'request_context.dart';
 import 'route.dart';
-
-/// Compiled per-route execution entry frozen at [SerinusApplication.initialize].
-final class _CompiledRoute {
-  final ModuleScope moduleScope;
-  final Map<String, Object?> metadata;
-  final RouteHandler pipeline;
-
-  const _CompiledRoute({
-    required this.moduleScope,
-    required this.metadata,
-    required this.pipeline,
-  });
-}
+import 'route_compiler.dart';
 
 /// Core Serinus v3 application runtime.
 ///
 /// Features:
 /// - **Zero global mutable state** (multiple apps & parallel tests coexist safely).
-/// - **Transport-agnostic [HttpEngine]**: defaults to [DartIoHttpEngine] over
-///   `dart:io`, or pass [InMemoryHttpEngine] for zero-socket testing.
+/// - **Transport-agnostic [HttpEngine]**: defaults to `DartIoHttpEngine` on
+///   `dart:io`, or pass [InMemoryHttpEngine] / an edge adapter on Web/Wasm.
 /// - **Precompiled monomorphic route pipelines**: frozen during [initialize]
-///   with zero `late final` race conditions and a synchronous `FutureOr<Response>`
-///   fast path when handlers/middlewares are synchronous.
+///   with a synchronous `FutureOr<Response>` fast path when handlers are sync.
 /// - **Consistent outer middlewares on 404/405/400/OPTIONS**: CORS, tracing,
-///   logging, and security headers never disappear on unmatched routes.
-/// - **Clean, leak-free shutdown hooks** cancelling all `ProcessSignal`
-///   subscriptions on [close].
+///   logging, and security headers apply uniformly on unmatched routes.
+/// - **Clean, leak-free shutdown hooks** cancelling all signal subscriptions on
+///   [close].
 final class SerinusApplication {
   final Module entrypoint;
   final HttpEngine engine;
@@ -56,11 +41,11 @@ final class SerinusApplication {
   final List<ExceptionFilter<Object>> _globalExceptionFilters = [];
 
   final List<RegisteredRoute> _registeredRoutes = [];
-  final List<StreamSubscription<io.ProcessSignal>> _signalSubscriptions = [];
+  final List<Future<void> Function()> _shutdownDisposers = [];
   final CodecRegistry _codecs = CodecRegistry();
 
   late final DiContainer _container;
-  late final VersionedRouter<_CompiledRoute> _router;
+  late final VersionedRouter<CompiledRoute> _router;
   ModuleScope? _rootScope;
   RouteHandler? _unmatchedWrapper;
 
@@ -77,7 +62,7 @@ final class SerinusApplication {
     this.autoOptions = true,
     this.overrides,
     List<ModelCodec> codecs = const [],
-  }) : engine = engine ?? DartIoHttpEngine(),
+  }) : engine = engine ?? platform.createDefaultHttpEngine(),
        _container = DiContainer(overrides: overrides) {
     _codecs.registerAll(codecs);
   }
@@ -191,7 +176,7 @@ final class SerinusApplication {
 
     _rootScope = await _container.initialize(entrypoint);
 
-    _router = VersionedRouter<_CompiledRoute>(
+    _router = VersionedRouter<CompiledRoute>(
       versioning: versioning,
       globalPrefix: globalPrefix,
       trailingSlashPolicy: trailingSlashPolicy,
@@ -208,8 +193,6 @@ final class SerinusApplication {
       for (final i in _globalInterceptors) i.toMiddlewareFn(),
     ];
 
-    // Precompile outer wrapper for 404/405/400/OPTIONS/Redirect responses so
-    // CORS, tracing, logging, and global exception filters apply uniformly!
     if (outerGlobal.isNotEmpty || _globalExceptionFilters.isNotEmpty) {
       _unmatchedWrapper = compileRoutePipeline(
         handler: (ctx) => throw const NotFoundException(),
@@ -218,96 +201,16 @@ final class SerinusApplication {
       );
     }
 
-    // Walk every registered ModuleScope and compile its controllers' routes.
-    for (final scope in _container.scopes) {
-      final mod = scope.module;
-      if (mod is! Module) continue;
-      if (mod.codecs.isNotEmpty) {
-        _codecs.registerAll(mod.codecs);
-      }
-
-      final modMiddlewares = mod.collectModuleMiddlewares();
-      for (final rawController in mod.controllers) {
-        final Controller controller;
-        if (rawController is Controller) {
-          controller = rawController;
-        } else if (rawController is ControllerFactory) {
-          // Instantiate controller inside its owning ModuleScope's DI Zone so
-          // `final MyService svc = inject();` works directly on controllers!
-          controller = scope.instantiate(rawController);
-        } else {
-          throw ArgumentError(
-            'Invalid controller entry "$rawController" in module '
-            '"${scope.debugName}". Expected a Controller or Controller.new.',
-          );
-        }
-
-        final ctrlMiddlewares = controller.collectControllerMiddlewares();
-
-        for (final entry in controller.routes) {
-          final route = entry.route;
-          final rawFullPath = _joinPaths(controller.path, route.path);
-          final versions = route.versions ?? controller.versions;
-
-          final mergedMetadata =
-              (controller.metadata.isEmpty && route.metadata.isEmpty)
-              ? const <String, Object?>{}
-              : Map<String, Object?>.unmodifiable(<String, Object?>{
-                  ...controller.metadata,
-                  ...route.metadata,
-                });
-
-          final innerChain = <MiddlewareFn>[
-            ...innerGlobal,
-            ...modMiddlewares,
-            ...ctrlMiddlewares,
-            ...route.collectInnerMiddlewares(),
-          ];
-
-          // Priority order: route filters -> controller filters -> module filters -> global filters
-          final filters = <ExceptionFilter<Object>>[
-            ...route.exceptionFilters,
-            ...controller.exceptionFilters,
-            ...mod.exceptionFilters,
-            ..._globalExceptionFilters,
-          ];
-
-          final compiledPipeline = compileRoutePipeline(
-            handler: entry.handler,
-            outerMiddlewares: outerGlobal,
-            innerMiddlewares: innerChain,
-            exceptionFilters: filters,
-          );
-
-          _router.add(
-            route.method,
-            rawFullPath,
-            _CompiledRoute(
-              moduleScope: scope,
-              metadata: mergedMetadata,
-              pipeline: compiledPipeline,
-            ),
-            versions: versions,
-          );
-
-          _registeredRoutes.add(
-            RegisteredRoute(
-              method: route.method,
-              fullPath: rawFullPath,
-              versions: versions ?? const [],
-              controllerName: '${controller.runtimeType}',
-              moduleName: scope.debugName,
-              bodyType: entry.bodyType,
-              responseType: entry.responseType,
-              bodyMediaType: entry.bodyMediaType,
-              bodySchema: entry.bodySchema,
-              metadata: mergedMetadata,
-              openApi: _mergeControllerTags(controller.tags, route.openApi),
-            ),
-          );
-        }
-      }
-    }
+    _registeredRoutes.addAll(
+      compileApplicationRoutes(
+        container: _container,
+        router: _router,
+        codecs: _codecs,
+        outerGlobal: outerGlobal,
+        innerGlobal: innerGlobal,
+        globalExceptionFilters: _globalExceptionFilters,
+      ),
+    );
 
     await _container.bootstrap();
     _initialized = true;
@@ -321,40 +224,19 @@ final class SerinusApplication {
     await engine.start(_dispatch);
   }
 
-  /// Registers clean `SIGINT` (and `SIGTERM` on POSIX) shutdown hooks that
-  /// gracefully drain requests and dispose DI singletons without leaking signal
-  /// subscriptions.
+  /// Registers clean `SIGINT` (and `SIGTERM` on POSIX) shutdown hooks on
+  /// `dart:io` platforms that gracefully drain requests and dispose DI
+  /// singletons without leaking signal subscriptions (no-op on Web/Wasm).
   void enableShutdownHooks({
     Duration drainTimeout = const Duration(seconds: 30),
     void Function(int exitCode)? onShutdownComplete,
   }) {
-    var shuttingDown = false;
-    Future<void> handleSignal(io.ProcessSignal _) async {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      var code = 0;
-      try {
-        await close(drainTimeout: drainTimeout);
-      } catch (_) {
-        code = 1;
-      }
-      if (onShutdownComplete != null) {
-        onShutdownComplete(code);
-      } else {
-        io.exit(code);
-      }
-    }
-
-    _signalSubscriptions.add(
-      io.ProcessSignal.sigint.watch().listen((s) => unawaited(handleSignal(s))),
+    _shutdownDisposers.add(
+      platform.registerShutdownHooks(
+        onShutdown: () => close(drainTimeout: drainTimeout),
+        onShutdownComplete: onShutdownComplete,
+      ),
     );
-    if (!io.Platform.isWindows) {
-      _signalSubscriptions.add(
-        io.ProcessSignal.sigterm.watch().listen(
-          (s) => unawaited(handleSignal(s)),
-        ),
-      );
-    }
   }
 
   /// Gracefully drains active HTTP connections, cancels shutdown signal
@@ -365,10 +247,10 @@ final class SerinusApplication {
     if (_closed) return;
     _closed = true;
 
-    for (final sub in _signalSubscriptions) {
-      await sub.cancel();
+    for (final dispose in _shutdownDisposers) {
+      await dispose();
     }
-    _signalSubscriptions.clear();
+    _shutdownDisposers.clear();
 
     await engine.close(drainTimeout: drainTimeout);
     await _container.dispose();
@@ -464,14 +346,14 @@ final class SerinusApplication {
     String normalizedPath,
     RouteHandler leaf,
   ) {
+    final ctx = RequestContext.untyped(
+      request: request,
+      params: RouteParams.empty,
+      normalizedPath: normalizedPath,
+      moduleScope: _rootScope!,
+      codecs: _codecs,
+    );
     if (_unmatchedWrapper == null) {
-      final ctx = RequestContext.untyped(
-        request: request,
-        params: RouteParams.empty,
-        normalizedPath: normalizedPath,
-        moduleScope: _rootScope!,
-        codecs: _codecs,
-      );
       return leaf(ctx);
     }
 
@@ -484,490 +366,6 @@ final class SerinusApplication {
       outerMiddlewares: outerGlobal,
       exceptionFilters: _globalExceptionFilters,
     );
-    final ctx = RequestContext.untyped(
-      request: request,
-      params: RouteParams.empty,
-      normalizedPath: normalizedPath,
-      moduleScope: _rootScope!,
-      codecs: _codecs,
-    );
     return _executeWithScopeCleanup(ctx, pipeline);
   }
-
-  static String _joinPaths(String base, String sub) {
-    final a = PathNormalizer.normalizePattern(
-      base,
-      trailingSlash: TrailingSlashPolicy.normalize,
-    );
-    final b = PathNormalizer.normalizePattern(
-      sub,
-      trailingSlash: TrailingSlashPolicy.strict,
-    );
-    if (a == '/') return b;
-    if (b == '/') return a;
-    return '$a$b';
-  }
-
-  static RouteOpenApi? _mergeControllerTags(
-    List<String> ctrlTags,
-    RouteOpenApi? routeOpenApi,
-  ) {
-    if (ctrlTags.isEmpty) return routeOpenApi;
-    if (routeOpenApi == null) return RouteOpenApi(tags: ctrlTags);
-    return RouteOpenApi(
-      operationId: routeOpenApi.operationId,
-      summary: routeOpenApi.summary,
-      description: routeOpenApi.description,
-      tags: [...ctrlTags, ...routeOpenApi.tags],
-      deprecated: routeOpenApi.deprecated,
-      securitySchemes: routeOpenApi.securitySchemes,
-      responses: routeOpenApi.responses,
-    );
-  }
 }
-
-// =============================================================================
-// Minimal Application API (Full v3 feature parity: groups, guards, typed bodies)
-// =============================================================================
-
-final class _MinimalController extends Controller {
-  final List<MiddlewareFn> _middlewares;
-  final List<Guard> _guards;
-
-  _MinimalController(
-    super.path, {
-    this._middlewares = const [],
-    this._guards = const [],
-  });
-
-  @override
-  List<MiddlewareFn> get middlewares => _middlewares;
-
-  @override
-  List<Guard> get guards => _guards;
-}
-
-/// Scoped route group for [SerinusMinimalApplication].
-final class RouteGroup {
-  final _MinimalController _controller;
-
-  RouteGroup._(this._controller);
-
-  void on<TBody, TResult>(
-    Route route,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-  }) => _controller.on<TBody, TResult>(
-    route,
-    handler,
-    body: body,
-    validators: validators,
-    validate: validate,
-  );
-
-  void get<TResult>(
-    String path,
-    FutureOr<TResult> Function(HttpContext ctx) handler, {
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) => _controller.get<TResult>(
-    path,
-    handler,
-    middlewares: middlewares,
-    guards: guards,
-    openApi: openApi,
-  );
-
-  void post<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) => _controller.post<TBody, TResult>(
-    path,
-    handler,
-    body: body,
-    validators: validators,
-    validate: validate,
-    middlewares: middlewares,
-    guards: guards,
-    openApi: openApi,
-  );
-
-  void put<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) => _controller.put<TBody, TResult>(
-    path,
-    handler,
-    body: body,
-    validators: validators,
-    validate: validate,
-    middlewares: middlewares,
-    guards: guards,
-    openApi: openApi,
-  );
-
-  void patch<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) => _controller.patch<TBody, TResult>(
-    path,
-    handler,
-    body: body,
-    validators: validators,
-    validate: validate,
-    middlewares: middlewares,
-    guards: guards,
-    openApi: openApi,
-  );
-
-  void delete<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) => _controller.delete<TBody, TResult>(
-    path,
-    handler,
-    body: body,
-    validators: validators,
-    validate: validate,
-    middlewares: middlewares,
-    guards: guards,
-    openApi: openApi,
-  );
-}
-
-/// Lightweight, expressive minimal application builder with full v3 parity
-/// (route groups, guards, onion middlewares, typed body decoders, DI modules).
-final class SerinusMinimalApplication {
-  final HttpEngine engine;
-  final VersioningStrategy? versioning;
-  final GlobalPrefix? globalPrefix;
-  final TrailingSlashPolicy trailingSlashPolicy;
-  final ContainerOverrides? overrides;
-
-  final List<DiModule> _imports = [];
-  final List<Object> _providers = [];
-  final List<Controller> _controllers = [];
-  final _MinimalController _rootController = _MinimalController('/');
-  final List<Object> _globalComponents = [];
-  final List<MiddlewareFn> _globalMiddlewares = [];
-
-  SerinusApplication? _app;
-
-  SerinusMinimalApplication({
-    HttpEngine? engine,
-    this.versioning,
-    this.globalPrefix,
-    this.trailingSlashPolicy = TrailingSlashPolicy.strict,
-    this.overrides,
-  }) : engine = engine ?? DartIoHttpEngine() {
-    _controllers.add(_rootController);
-  }
-
-  void _ensureNotBuilt() {
-    if (_app != null) {
-      throw StateError(
-        'Cannot register routes, providers, or middlewares after initialize()/serve().',
-      );
-    }
-  }
-
-  void import(DiModule module) {
-    _ensureNotBuilt();
-    _imports.add(module);
-  }
-
-  void provide(Object provider) {
-    _ensureNotBuilt();
-    _providers.add(provider);
-  }
-
-  void useMiddleware(MiddlewareFn middleware) {
-    _ensureNotBuilt();
-    _globalMiddlewares.add(middleware);
-  }
-
-  void use(Object component) {
-    _ensureNotBuilt();
-    _globalComponents.add(component);
-  }
-
-  void get<TResult>(
-    String path,
-    FutureOr<TResult> Function(HttpContext ctx) handler, {
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) {
-    _ensureNotBuilt();
-    _rootController.get<TResult>(
-      path,
-      handler,
-      middlewares: middlewares,
-      guards: guards,
-      openApi: openApi,
-    );
-  }
-
-  void post<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) {
-    _ensureNotBuilt();
-    _rootController.post<TBody, TResult>(
-      path,
-      handler,
-      body: body,
-      validators: validators,
-      validate: validate,
-      middlewares: middlewares,
-      guards: guards,
-      openApi: openApi,
-    );
-  }
-
-  void put<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) {
-    _ensureNotBuilt();
-    _rootController.put<TBody, TResult>(
-      path,
-      handler,
-      body: body,
-      validators: validators,
-      validate: validate,
-      middlewares: middlewares,
-      guards: guards,
-      openApi: openApi,
-    );
-  }
-
-  void patch<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) {
-    _ensureNotBuilt();
-    _rootController.patch<TBody, TResult>(
-      path,
-      handler,
-      body: body,
-      validators: validators,
-      validate: validate,
-      middlewares: middlewares,
-      guards: guards,
-      openApi: openApi,
-    );
-  }
-
-  void delete<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    RouteOpenApi? openApi,
-  }) {
-    _ensureNotBuilt();
-    _rootController.delete<TBody, TResult>(
-      path,
-      handler,
-      body: body,
-      validators: validators,
-      validate: validate,
-      middlewares: middlewares,
-      guards: guards,
-      openApi: openApi,
-    );
-  }
-
-  /// Creates a prefixed route group with optional group-scoped middlewares and
-  /// guards.
-  void group(
-    String prefix,
-    void Function(RouteGroup group) define, {
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-  }) {
-    _ensureNotBuilt();
-    final ctrl = _MinimalController(
-      prefix,
-      middlewares: middlewares,
-      guards: guards,
-    );
-    define(RouteGroup._(ctrl));
-    _controllers.add(ctrl);
-  }
-
-  /// Materializes the underlying [SerinusApplication] and initializes it.
-  Future<SerinusApplication> build() async {
-    if (_app != null) return _app!;
-    final app = SerinusApplication(
-      entrypoint: Module(
-        imports: _imports,
-        providers: _providers,
-        controllers: _controllers,
-      ),
-      engine: engine,
-      versioning: versioning,
-      globalPrefix: globalPrefix,
-      trailingSlashPolicy: trailingSlashPolicy,
-      overrides: overrides,
-    );
-    for (final mw in _globalMiddlewares) {
-      app.useMiddleware(mw);
-    }
-    for (final comp in _globalComponents) {
-      app.use(comp);
-    }
-    await app.initialize();
-    _app = app;
-    return app;
-  }
-
-  Future<SerinusApplication> serve() async {
-    final app = await build();
-    await app.serve();
-    return app;
-  }
-
-  Future<void> close({
-    Duration drainTimeout = const Duration(seconds: 30),
-  }) async {
-    await _app?.close(drainTimeout: drainTimeout);
-  }
-}
-
-/// Top-level factory namespace (`serinus.createApplication`,
-/// `serinus.createMinimalApplication`).
-final class SerinusFactory {
-  const SerinusFactory();
-
-  /// Creates a [SerinusApplication] synchronously (register middlewares,
-  /// guards, hooks, and shutdown hooks freely before calling `await app.serve()`).
-  SerinusApplication createApplication({
-    required Module entrypoint,
-    Object? host,
-    int port = 3000,
-    io.SecurityContext? securityContext,
-    bool shared = false,
-    int maxBodySize = RequestBody.defaultMaxBytes,
-    TrustedProxies trustedProxies = TrustedProxies.none,
-    bool exposeErrorDetails = false,
-    HttpEngine? engine,
-    VersioningStrategy? versioning,
-    GlobalPrefix? globalPrefix,
-    TrailingSlashPolicy trailingSlashPolicy = TrailingSlashPolicy.strict,
-    bool autoHead = true,
-    bool autoOptions = true,
-    ContainerOverrides? overrides,
-  }) {
-    final effectiveEngine =
-        engine ??
-        DartIoHttpEngine(
-          host: host ?? io.InternetAddress.loopbackIPv4,
-          port: port,
-          securityContext: securityContext,
-          shared: shared,
-          maxBodySize: maxBodySize,
-          trustedProxies: trustedProxies,
-          exposeErrorDetails: exposeErrorDetails,
-        );
-
-    return SerinusApplication(
-      entrypoint: entrypoint,
-      engine: effectiveEngine,
-      versioning: versioning,
-      globalPrefix: globalPrefix,
-      trailingSlashPolicy: trailingSlashPolicy,
-      autoHead: autoHead,
-      autoOptions: autoOptions,
-      overrides: overrides,
-    );
-  }
-
-  /// Creates a [SerinusMinimalApplication] builder.
-  SerinusMinimalApplication createMinimalApplication({
-    Object? host,
-    int port = 3000,
-    io.SecurityContext? securityContext,
-    bool shared = false,
-    int maxBodySize = RequestBody.defaultMaxBytes,
-    TrustedProxies trustedProxies = TrustedProxies.none,
-    bool exposeErrorDetails = false,
-    HttpEngine? engine,
-    VersioningStrategy? versioning,
-    GlobalPrefix? globalPrefix,
-    TrailingSlashPolicy trailingSlashPolicy = TrailingSlashPolicy.strict,
-    ContainerOverrides? overrides,
-  }) {
-    final effectiveEngine =
-        engine ??
-        DartIoHttpEngine(
-          host: host ?? io.InternetAddress.loopbackIPv4,
-          port: port,
-          securityContext: securityContext,
-          shared: shared,
-          maxBodySize: maxBodySize,
-          trustedProxies: trustedProxies,
-          exposeErrorDetails: exposeErrorDetails,
-        );
-
-    return SerinusMinimalApplication(
-      engine: effectiveEngine,
-      versioning: versioning,
-      globalPrefix: globalPrefix,
-      trailingSlashPolicy: trailingSlashPolicy,
-      overrides: overrides,
-    );
-  }
-}
-
-/// Global stateless factory entry point.
-const SerinusFactory serinus = SerinusFactory();

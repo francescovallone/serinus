@@ -4,10 +4,12 @@
 /// `DartIoHttpEngine`, `InMemoryHttpEngine`, and future custom HTTP/2/3 engines.
 library;
 
+export 'src/http/abort.dart';
 export 'src/http/body.dart';
 export 'src/http/conditional.dart';
 export 'src/http/content_disposition.dart';
 export 'src/http/cookies.dart';
+export 'src/http/downloadable_file.dart';
 export 'src/http/engine.dart';
 export 'src/http/forwarded.dart';
 export 'src/http/headers.dart';

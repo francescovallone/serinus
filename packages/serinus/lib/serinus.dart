@@ -1,18 +1,26 @@
-/// Serinus — transport-agnostic HTTP core, `dart:io` engine, Atlas
-/// radix router, type-safe DI container, unified onion pipeline, typed handler
-/// inputs, `Controller`, `Module`, `SerinusApplication`, and multi-isolate
-/// `serveCluster`.
+/// Serinus v3 — 100% transport-agnostic HTTP core, Web Standards `AbortSignal`,
+/// Atlas v3 radix router, type-safe DI container, unified onion pipeline,
+/// typed handler inputs, `Controller`, `Module`, `SerinusApplication`, and
+/// `SerinusMinimalApplication`.
+///
+/// Compiles cleanly on Dart VM, Native AOT, JS, and WebAssembly/Edge targets
+/// (zero unconditional `dart:io` imports). On Dart VM, `serinus.createApplication`
+/// automatically defaults to `DartIoHttpEngine` at runtime; import
+/// `package:serinus/io.dart` when referencing `DartIoHttpEngine`, `LocalFile`,
+/// `fileResponse`, or `serveCluster` directly.
 library;
 
 export 'di.dart';
-export 'io.dart';
+export 'http.dart';
 export 'router.dart';
 export 'src/app/application.dart';
-export 'src/app/cluster.dart';
 export 'src/app/codecs.dart';
 export 'src/app/controller.dart';
 export 'src/app/input.dart';
+export 'src/app/minimal_application.dart';
 export 'src/app/module.dart';
 export 'src/app/pipeline.dart';
 export 'src/app/request_context.dart';
 export 'src/app/route.dart';
+export 'src/app/route_group.dart' show RouteGroup;
+export 'src/app/serinus_factory.dart';

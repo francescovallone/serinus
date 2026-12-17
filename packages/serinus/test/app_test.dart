@@ -1,8 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
 import 'dart:typed_data';
 
-import 'package:serinus/serinus.dart';
+import 'package:serinus/io.dart';
 import 'package:test/test.dart';
 
 const _authUserKey = ContextKey<String>('auth.user');
@@ -505,15 +506,15 @@ void main() {
 
         minimal.get<DownloadableFile>('/disk', (ctx) {
           ctx.res.header('x-download', 'disk');
-          return DownloadableFile(sampleFile, filename: 'caffè.txt');
+          return LocalFile(sampleFile, filename: 'caffè.txt');
         });
         minimal.get<DownloadableFile>(
           '/inline',
-          (_) => DownloadableFile.inline(sampleFile),
+          (_) => LocalFile.inline(sampleFile),
         );
         minimal.get<DownloadableFile>(
           '/missing',
-          (_) => DownloadableFile(io.File('${tempDir.path}/nope.txt')),
+          (_) => LocalFile(io.File('${tempDir.path}/nope.txt')),
         );
         minimal.get<DownloadableFile>(
           '/csv',
@@ -633,5 +634,37 @@ void main() {
         );
       },
     );
+
+    test('RequestContext exposes request AbortSignal cleanly across handlers', () async {
+      final engine = InMemoryHttpEngine();
+      final minimal = serinus.createMinimalApplication(engine: engine);
+      final abortedInHandler = Completer<Object?>();
+
+      minimal.get<String>('/watch', (ctx) async {
+        ctx.signal.addListener((reason) {
+          if (!abortedInHandler.isCompleted) abortedInHandler.complete(reason);
+        });
+        await ctx.signal.onAbort;
+        return 'cancelled:${ctx.signal.reason}';
+      });
+
+      final app = await minimal.serve();
+      addTearDown(app.close);
+
+      final ctrl = AbortController();
+      final resFuture = engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/watch'),
+          signal: ctrl.signal,
+        ),
+      );
+      ctrl.abort('upstream-timeout');
+
+      final res = await resFuture;
+      expect(await abortedInHandler.future, 'upstream-timeout');
+      expect(res.status, StatusCode.ok);
+      expect(res.bodyText, 'cancelled:upstream-timeout');
+    });
   });
 }

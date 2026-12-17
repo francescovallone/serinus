@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'abort.dart';
 import 'body.dart';
 import 'conditional.dart';
 import 'forwarded.dart';
@@ -57,10 +58,19 @@ final class Request {
   RequestBody get body =>
       _body ??= _bodyLoader?.call() ?? RequestBody.empty(headers: headers);
 
+  /// Cancellation signal for this request (Web Standards / WinterCG
+  /// `AbortSignal` equivalent).
+  ///
+  /// Defaults to [AbortSignal.never] when no cancellation source is attached.
+  AbortSignal get signal =>
+      _signal ??= _signalLoader?.call() ?? AbortSignal.never;
+
   ConnectionInfo? _connectionInfo;
   final ConnectionInfo Function()? _connectionInfoLoader;
   RequestBody? _body;
   final RequestBody Function()? _bodyLoader;
+  AbortSignal? _signal;
+  final AbortSignal Function()? _signalLoader;
 
   /// Reverse-proxy trust policy used for [clientIp] and [scheme].
   final TrustedProxies trustedProxies;
@@ -76,23 +86,29 @@ final class Request {
     this.protocolVersion = '1.1',
     this._connectionInfo = const ConnectionInfo(),
     this.trustedProxies = TrustedProxies.none,
+    AbortSignal? signal,
     this.id,
-  }) : _bodyLoader = null,
-       _connectionInfoLoader = null;
+  }) : _signal = signal ?? AbortSignal.never,
+       _bodyLoader = null,
+       _connectionInfoLoader = null,
+       _signalLoader = null;
 
-  /// Zero-allocation transport constructor: [body] and [connectionInfo] are
-  /// instantiated only if actually accessed by a middleware or route handler.
+  /// Zero-allocation transport constructor: [body], [connectionInfo], and
+  /// [signal] are instantiated only if actually accessed by a middleware or
+  /// route handler.
   Request.lazy({
     required this.method,
     required this.uri,
     required this.headers,
     required this._bodyLoader,
     required this._connectionInfoLoader,
+    this._signalLoader,
     this.protocolVersion = '1.1',
     this.trustedProxies = TrustedProxies.none,
     this.id,
   }) : _body = null,
-       _connectionInfo = null;
+       _connectionInfo = null,
+       _signal = null;
 
   /// Raw percent-encoded URI path (e.g. `/users/john%20doe`).
   String get rawPath => uri.path;

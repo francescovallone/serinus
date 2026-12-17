@@ -12,7 +12,9 @@ final class HostHeader {
 
   const HostHeader(this.host, [this.port]);
 
-  /// Parses a raw `Host` header value without mangling IPv6 literals.
+  /// Parses a raw RFC 9110 §7.2 `Host` header value without mangling IPv6
+  /// literals, rejecting whitespace, commas, paths, userinfo (`@`), and
+  /// control characters.
   static HostHeader? tryParse(String raw) {
     final s = raw.trim();
     if (s.isEmpty) return null;
@@ -20,20 +22,67 @@ final class HostHeader {
       final close = s.indexOf(']');
       if (close <= 1) return null;
       final ipv6 = s.substring(1, close);
+      if (!_isValidIpv6Literal(ipv6)) return null;
       if (close == s.length - 1) return HostHeader(ipv6);
       if (s.codeUnitAt(close + 1) != 0x3A) return null;
-      final port = int.tryParse(s.substring(close + 2));
-      if (port == null || port < 0 || port > 65535) return null;
+      final port = _parsePort(s.substring(close + 2));
+      if (port == null) return null;
       return HostHeader(ipv6, port);
     }
     final colon = s.lastIndexOf(':');
-    if (colon == -1) return HostHeader(s);
+    if (colon == -1) {
+      return _isValidRegName(s) ? HostHeader(s) : null;
+    }
     // Multiple colons without brackets -> raw IPv6 without port
-    if (s.indexOf(':') != colon) return HostHeader(s);
+    if (s.indexOf(':') != colon) {
+      return _isValidIpv6Literal(s) ? HostHeader(s) : null;
+    }
     final host = s.substring(0, colon);
-    final port = int.tryParse(s.substring(colon + 1));
-    if (host.isEmpty || port == null || port < 0 || port > 65535) return null;
+    final port = _parsePort(s.substring(colon + 1));
+    if (host.isEmpty || !_isValidRegName(host) || port == null) return null;
     return HostHeader(host, port);
+  }
+
+  static int? _parsePort(String raw) {
+    if (raw.isEmpty) return null;
+    for (var i = 0; i < raw.length; i++) {
+      final c = raw.codeUnitAt(i);
+      if (c < 0x30 || c > 0x39) return null;
+    }
+    final port = int.tryParse(raw);
+    if (port == null || port < 0 || port > 65535) return null;
+    return port;
+  }
+
+  static bool _isValidRegName(String host) {
+    for (var i = 0; i < host.length; i++) {
+      final c = host.codeUnitAt(i);
+      final ok =
+          (c >= 0x41 && c <= 0x5A) || // A-Z
+          (c >= 0x61 && c <= 0x7A) || // a-z
+          (c >= 0x30 && c <= 0x39) || // 0-9
+          c == 0x2D || // -
+          c == 0x2E || // .
+          c == 0x5F || // _
+          c == 0x7E || // ~
+          c == 0x25; // % (percent-encoded reg-name)
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  static bool _isValidIpv6Literal(String ip) {
+    for (var i = 0; i < ip.length; i++) {
+      final c = ip.codeUnitAt(i);
+      final ok =
+          (c >= 0x30 && c <= 0x39) || // 0-9
+          (c >= 0x41 && c <= 0x46) || // A-F
+          (c >= 0x61 && c <= 0x66) || // a-f
+          c == 0x3A || // :
+          c == 0x2E; // . (IPv4-mapped)
+      if (!ok) return false;
+    }
+    return true;
   }
 
   @override

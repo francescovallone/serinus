@@ -474,4 +474,84 @@ void main() {
       }
     });
   });
+
+  group('AbortController & AbortSignal (WinterCG / Web Standards)', () {
+    test('controller aborts once, notifies listeners/onAbort, supports disposer and throwIfAborted', () async {
+      final controller = AbortController();
+      final signal = controller.signal;
+
+      expect(signal.isAborted, isFalse);
+      expect(signal.reason, isNull);
+      signal.throwIfAborted(); // no-op
+
+      final received = <Object?>[];
+      final disposeRemoved = signal.addListener((r) => received.add('removed:$r'));
+      signal.addListener((r) => received.add(r));
+      disposeRemoved();
+
+      controller.abort('client-cancelled');
+      controller.abort('ignored-second-abort');
+
+      expect(controller.isAborted, isTrue);
+      expect(signal.isAborted, isTrue);
+      expect(signal.reason, 'client-cancelled');
+      expect(await signal.onAbort, 'client-cancelled');
+      expect(received, ['client-cancelled']);
+
+      // Late listener fires immediately
+      var lateFired = false;
+      signal.addListener((r) {
+        lateFired = r == 'client-cancelled';
+      });
+      expect(lateFired, isTrue);
+
+      expect(signal.throwIfAborted, throwsA(isA<AbortException>()));
+    });
+
+    test('AbortSignal.aborted, AbortSignal.timeout, and AbortSignal.any compose cleanly', () async {
+      final preAborted = AbortSignal.aborted(const TimeoutAbortException(Duration(seconds: 1)));
+      expect(preAborted.isAborted, isTrue);
+      expect(preAborted.throwIfAborted, throwsA(isA<TimeoutAbortException>()));
+
+      final timed = AbortSignal.timeout(const Duration(milliseconds: 25));
+      final reason = await timed.onAbort;
+      expect(reason, isA<TimeoutAbortException>());
+      expect(timed.isAborted, isTrue);
+
+      final c1 = AbortController();
+      final c2 = AbortController();
+      final combined = AbortSignal.any([AbortSignal.never, c1.signal, c2.signal]);
+      expect(combined.isAborted, isFalse);
+
+      c2.abort('second-won');
+      c1.abort('first-too-late');
+      expect(combined.isAborted, isTrue);
+      expect(combined.reason, 'second-won');
+    });
+
+    test('DartIoHttpEngine aborts ctx.signal when forced shutdown cancels in-flight request', () async {
+      final started = Completer<void>();
+      final signalAborted = Completer<Object?>();
+
+      final engine = DartIoHttpEngine(host: '127.0.0.1', port: 0);
+      await engine.start((req) async {
+        req.signal.addListener((reason) {
+          if (!signalAborted.isCompleted) signalAborted.complete(reason);
+        });
+        if (!started.isCompleted) started.complete();
+        await req.signal.onAbort;
+        return Response.text('aborted');
+      });
+
+      final socket = await io.Socket.connect('127.0.0.1', engine.port);
+      socket.add(ascii.encode('GET /hang HTTP/1.1\r\nHost: localhost\r\n\r\n'));
+      await socket.flush();
+      await started.future;
+
+      await engine.close(drainTimeout: const Duration(milliseconds: 30));
+      final reason = await signalAborted.future.timeout(const Duration(seconds: 2));
+      expect(reason, isA<AbortException>());
+      await socket.close();
+    });
+  });
 }

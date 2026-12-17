@@ -1,0 +1,28 @@
+# Build from the repository root:
+#   docker build -f packages/serinus/tool/Dockerfile.conformance -t serinus-conformance .
+#
+# Run in default conformance mode (REDbot / curl / RFC endpoints on :8080):
+#   docker run --rm -p 8080:8080 serinus-conformance
+#
+# Run as an HTTP Garden origin server (Base64 JSON echo on :80):
+#   docker run --rm -p 8080:80 serinus-conformance --host=0.0.0.0 --port=80 --mode=http-garden
+
+FROM dart:stable AS build
+
+WORKDIR /workspace
+
+COPY pubspec.yaml pubspec.lock ./
+COPY packages/serinus/pubspec.yaml ./packages/serinus/pubspec.yaml
+RUN dart pub get
+
+COPY packages/serinus ./packages/serinus
+RUN dart compile exe packages/serinus/tool/conformance_server.dart -o /app/conformance_server
+
+FROM scratch
+COPY --from=build /runtime/ /
+COPY --from=build /app/conformance_server /app/conformance_server
+
+EXPOSE 80 8080
+
+ENTRYPOINT ["/app/conformance_server"]
+CMD ["--host=0.0.0.0", "--port=8080", "--mode=conformance"]
