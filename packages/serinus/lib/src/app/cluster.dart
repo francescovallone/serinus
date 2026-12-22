@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' as io;
 import 'dart:isolate';
 
@@ -40,6 +41,7 @@ final class ClusterWorkerConfig<TConfig> {
     int maxBodySize = RequestBody.defaultMaxBytes,
     TrustedProxies trustedProxies = TrustedProxies.none,
     bool exposeErrorDetails = false,
+    Codec<Object?, List<int>>? jsonCodec,
   }) => DartIoHttpEngine(
     host: host,
     port: port,
@@ -48,6 +50,7 @@ final class ClusterWorkerConfig<TConfig> {
     maxBodySize: maxBodySize,
     trustedProxies: trustedProxies,
     exposeErrorDetails: exposeErrorDetails,
+    jsonCodec: jsonCodec,
   );
 }
 

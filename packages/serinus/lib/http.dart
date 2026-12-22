@@ -20,4 +20,5 @@ export 'src/http/multipart.dart';
 export 'src/http/problem_details.dart';
 export 'src/http/request.dart';
 export 'src/http/response.dart';
+export 'src/http/sse.dart';
 export 'src/http/status_code.dart';

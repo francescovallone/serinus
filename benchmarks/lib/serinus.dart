@@ -10,7 +10,7 @@ class TestModule extends Module {
 
 class TestController extends Controller {
   TestController() : super('/') {
-    on(Route.get('/'), (context) async => {
+    get('/', (context) => {
       'message': 'Hello, World!',
       'dateTime': DateTime.now().toIso8601String(),
     });
@@ -24,8 +24,7 @@ class SerinusAppBenchmark extends SerinusBenchmark {
 
   @override
   Future<void> setup() async {
-    app = await serinus.createApplication(
-        entrypoint: TestModule(), logLevels: {LogLevel.none}, enableCompression: false);
+    app = serinus.createApplication(entrypoint: TestModule());
     await app!.serve();
   }
 

@@ -666,5 +666,265 @@ void main() {
       expect(res.status, StatusCode.ok);
       expect(res.bodyText, 'cancelled:upstream-timeout');
     });
+
+    test(
+      'pluggable jsonCodec intercepts decode and encode across typed bodies, BodyDecoder, auto-encoding, and DartIoHttpEngine',
+      () async {
+        final spy = _SpyJsonCodec();
+        final engine = InMemoryHttpEngine();
+        final minimal = serinus.createMinimalApplication(
+          engine: engine,
+          jsonCodec: spy,
+        );
+
+        minimal.post<Map<String, Object?>, Map<String, Object?>>(
+          '/auto',
+          (ctx) => {'echo': ctx.body['msg']},
+        );
+        minimal.post<Map<String, Object?>, Map<String, Object?>>(
+          '/decoder',
+          (ctx) => {'echo': ctx.body['msg']},
+          body: BodyDecoder.jsonMap(),
+        );
+        minimal.get<Map<String, Object?>>('/get', (_) => {'ok': true});
+
+        final app = await minimal.serve();
+        addTearDown(app.close);
+
+        // 1. Auto-decoded Map body + auto-encoded Map response
+        final autoRes = await engine.dispatch(
+          Request(
+            method: HttpMethod.post,
+            uri: Uri.parse('/auto'),
+            headers: Headers.defaultJson,
+            body: RequestBody.bytes(
+              Uint8List.fromList(utf8.encode('{"msg":"hi"}')),
+              headers: Headers.defaultJson,
+            ),
+          ),
+        );
+        expect(autoRes.status, StatusCode.created);
+        expect(autoRes.bodyJson, {'echo': 'hi'});
+        expect(spy.decodeCalls, 1);
+        expect(spy.encodeCalls, 1);
+
+        // 2. Explicit BodyDecoder.jsonMap
+        final decRes = await engine.dispatch(
+          Request(
+            method: HttpMethod.post,
+            uri: Uri.parse('/decoder'),
+            headers: Headers.defaultJson,
+            body: RequestBody.bytes(
+              Uint8List.fromList(utf8.encode('{"msg":"ok"}')),
+              headers: Headers.defaultJson,
+            ),
+          ),
+        );
+        expect(decRes.status, StatusCode.created);
+        expect(decRes.bodyJson, {'echo': 'ok'});
+        expect(spy.decodeCalls, 2);
+        expect(spy.encodeCalls, 2);
+
+        // 3. Invalid JSON through custom codec still maps FormatException -> 400
+        final badRes = await engine.dispatch(
+          Request(
+            method: HttpMethod.post,
+            uri: Uri.parse('/auto'),
+            headers: Headers.defaultJson,
+            body: RequestBody.bytes(
+              Uint8List.fromList(utf8.encode('{bad')),
+              headers: Headers.defaultJson,
+            ),
+          ),
+        );
+        expect(badRes.status, StatusCode.badRequest);
+        expect(spy.decodeCalls, 3);
+
+        // 4. GET auto-encoded JSON uses custom encoder only
+        final getRes = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/get')),
+        );
+        expect(getRes.status, StatusCode.ok);
+        expect(getRes.bodyJson, {'ok': true});
+        expect(spy.decodeCalls, 3);
+        expect(spy.encodeCalls, 3);
+
+        // 5. DartIoHttpEngine forwards jsonCodec to direct ctx.request.body.json()
+        final ioSpy = _SpyJsonCodec();
+        final ioMinimal = serinus.createMinimalApplication(
+          host: '127.0.0.1',
+          port: 0,
+          jsonCodec: ioSpy,
+        );
+        ioMinimal.post<Object?, Map<String, Object?>>('/raw', (ctx) async {
+          final raw = await ctx.request.body.json() as Map<String, Object?>;
+          return {'got': raw['v']};
+        });
+        final ioApp = await ioMinimal.serve();
+        addTearDown(ioApp.close);
+
+        final client = io.HttpClient();
+        addTearDown(() => client.close(force: true));
+        final req = await client.post('127.0.0.1', ioApp.port, '/raw');
+        req.headers.contentType = io.ContentType.json;
+        req.add(utf8.encode('{"v":42}'));
+        final res = await req.close();
+        final body = jsonDecode(await utf8.decodeStream(res));
+        expect(res.statusCode, 201);
+        expect(body, {'got': 42});
+        expect(ioSpy.decodeCalls, 1);
+        expect(ioSpy.encodeCalls, 1);
+        // Zero global state: first app's spy untouched
+        expect(spy.decodeCalls, 3);
+        expect(spy.encodeCalls, 3);
+      },
+    );
+
+    test(
+      'pluggable jsonCodec flows into SessionMiddleware, InMemoryHttpEngine errors, ServerEvent.json, ConsoleLogger, and WebSocketGateway',
+      () async {
+        // 1. SessionMiddleware inherits ctx.codecs.jsonCodec + InMemoryHttpEngine errors
+        final sessionSpy = _SpyJsonCodec();
+        final engine = InMemoryHttpEngine(jsonCodec: sessionSpy);
+        final minimal = serinus.createMinimalApplication(
+          engine: engine,
+          jsonCodec: sessionSpy,
+        );
+        minimal.use(
+          SessionMiddleware(
+            secrets: const ['super-secret-signing-key-32-chars!!'],
+          ),
+        );
+        minimal.get<String>('/set', (ctx) {
+          ctx.session.set('user', 'ada');
+          return 'ok';
+        });
+        minimal.get<String>('/get', (ctx) => ctx.session.get<String>('user') ?? 'none');
+        final app = await minimal.serve();
+        addTearDown(app.close);
+
+        final setRes = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/set')),
+        );
+        expect(setRes.status, StatusCode.ok);
+        expect(sessionSpy.encodeCalls, 1);
+
+        final cookiePair = setRes.headers['set-cookie']!.split(';').first;
+        final getRes = await engine.dispatch(
+          Request(
+            method: HttpMethod.get,
+            uri: Uri.parse('/get'),
+            headers: Headers.from({'cookie': cookiePair}),
+          ),
+        );
+        expect(getRes.bodyText, 'ada');
+        expect(sessionSpy.decodeCalls, 1);
+
+        // 404 problem+json + InMemoryResponse.bodyJson use engine.jsonCodec
+        final notFound = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/missing')),
+        );
+        expect(notFound.status, StatusCode.notFound);
+        expect(sessionSpy.encodeCalls, 2);
+        expect((notFound.bodyJson as Map<String, Object?>)['status'], 404);
+        expect(sessionSpy.decodeCalls, 2);
+
+        // 2. ServerEvent.json
+        final sseSpy = _SpyJsonCodec();
+        final ev = ServerEvent.json({'n': 7}, codec: sseSpy);
+        expect(ev.data, '{"n":7}');
+        expect(sseSpy.encodeCalls, 1);
+
+        // 3. ConsoleLogger + child()
+        final logSpy = _SpyJsonCodec();
+        final lines = <String>[];
+        final logger = ConsoleLogger(
+          json: true,
+          jsonCodec: logSpy,
+          sink: lines.add,
+        );
+        logger.info('root', fields: const {'a': 1});
+        logger.child('sub').info('child');
+        expect(lines, hasLength(2));
+        expect(logSpy.encodeCalls, 2);
+
+        // 4. WebSocketGateway inherits app jsonCodec for sendJson & broadcastJson
+        final wsSpy = _SpyJsonCodec();
+        final wsGateway = _SpyWsGateway();
+        final wsApp = serinus.createApplication(
+          entrypoint: Module(providers: [wsGateway]),
+          host: '127.0.0.1',
+          port: 0,
+          jsonCodec: wsSpy,
+        );
+        await wsApp.serve();
+        addTearDown(wsApp.close);
+
+        final client = await io.WebSocket.connect(
+          'ws://127.0.0.1:${wsApp.port}/ws-codec',
+        );
+        addTearDown(client.close);
+
+        final received = <Object?>[];
+        final done = Completer<void>();
+        client.listen((msg) {
+          received.add(msg);
+          if (received.length == 2 && !done.isCompleted) done.complete();
+        });
+        await done.future.timeout(const Duration(seconds: 5));
+        expect(received[0], '{"from":"sendJson"}');
+        expect(received[1], '{"from":"broadcastJson"}');
+        expect(wsSpy.encodeCalls, 2);
+      },
+    );
   });
+}
+
+final class _SpyWsGateway extends WebSocketGateway {
+  _SpyWsGateway() : super('/ws-codec');
+
+  @override
+  void onConnect(WebSocketConnection socket) {
+    socket.sendJson({'from': 'sendJson'});
+    registry.broadcastJson({'from': 'broadcastJson'});
+  }
+
+  @override
+  void onMessage(WebSocketConnection socket, Object? data) {}
+}
+
+final class _SpyJsonCodec extends Codec<Object?, List<int>> {
+  int decodeCalls = 0;
+  int encodeCalls = 0;
+  final Converter<List<int>, Object?> _innerDecoder =
+      utf8.decoder.fuse(json.decoder);
+  final JsonUtf8Encoder _innerEncoder = JsonUtf8Encoder();
+
+  @override
+  Converter<List<int>, Object?> get decoder => _SpyDecoder(this);
+
+  @override
+  Converter<Object?, List<int>> get encoder => _SpyEncoder(this);
+}
+
+final class _SpyDecoder extends Converter<List<int>, Object?> {
+  final _SpyJsonCodec _owner;
+  _SpyDecoder(this._owner);
+
+  @override
+  Object? convert(List<int> input) {
+    _owner.decodeCalls++;
+    return _owner._innerDecoder.convert(input);
+  }
+}
+
+final class _SpyEncoder extends Converter<Object?, List<int>> {
+  final _SpyJsonCodec _owner;
+  _SpyEncoder(this._owner);
+
+  @override
+  List<int> convert(Object? input) {
+    _owner.encodeCalls++;
+    return _owner._innerEncoder.convert(input);
+  }
 }

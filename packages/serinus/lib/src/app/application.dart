@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../../di.dart';
 import '../../http.dart';
 import '../../router.dart';
 
+import '../logging/logger.dart';
 import 'codecs.dart';
 import 'module.dart';
 import 'pipeline.dart';
@@ -25,6 +27,15 @@ import 'route_compiler.dart';
 /// - **Clean, leak-free shutdown hooks** cancelling all signal subscriptions on
 ///   [close].
 final class SerinusApplication {
+  static final Response _upgradeRequiredResponse = Response.text(
+    'Upgrade Required',
+    status: StatusCode.upgradeRequired,
+    headers: Headers.from(const {
+      HeaderNames.upgrade: 'websocket',
+      HeaderNames.connection: 'Upgrade',
+    }),
+  );
+
   final Module entrypoint;
   final HttpEngine engine;
   final VersioningStrategy? versioning;
@@ -33,6 +44,7 @@ final class SerinusApplication {
   final bool autoHead;
   final bool autoOptions;
   final ContainerOverrides? overrides;
+  final Logger logger;
 
   final List<MiddlewareFn> _globalMiddlewares = [];
   final List<Guard> _globalGuards = [];
@@ -42,7 +54,7 @@ final class SerinusApplication {
 
   final List<RegisteredRoute> _registeredRoutes = [];
   final List<Future<void> Function()> _shutdownDisposers = [];
-  final CodecRegistry _codecs = CodecRegistry();
+  final CodecRegistry _codecs;
 
   late final DiContainer _container;
   late final VersionedRouter<CompiledRoute> _router;
@@ -62,10 +74,12 @@ final class SerinusApplication {
     this.autoOptions = true,
     this.overrides,
     List<ModelCodec> codecs = const [],
-  }) : engine = engine ?? platform.createDefaultHttpEngine(),
-       _container = DiContainer(overrides: overrides) {
-    _codecs.registerAll(codecs);
-  }
+    Codec<Object?, List<int>>? jsonCodec,
+    Logger? logger,
+  }) : engine = engine ?? platform.createDefaultHttpEngine(jsonCodec: jsonCodec),
+       logger = logger ?? const NoopLogger(),
+       _container = DiContainer(overrides: overrides),
+       _codecs = CodecRegistry(codecs, jsonCodec);
 
   /// Codec registry for automatic body decoding and model encoding.
   CodecRegistry get codecs => _codecs;
@@ -212,16 +226,37 @@ final class SerinusApplication {
       ),
     );
 
+    for (final (scope, route) in platform.mountWebSocketGateways(
+      container: _container,
+      engine: engine,
+      globalPrefix: globalPrefix,
+      trailingSlashPolicy: trailingSlashPolicy,
+      jsonCodec: _codecs.jsonCodec,
+    )) {
+      _router.add(
+        route.method,
+        route.fullPath,
+        CompiledRoute(
+          moduleScope: scope,
+          metadata: route.metadata,
+          pipeline: (_) => _upgradeRequiredResponse,
+        ),
+      );
+      _registeredRoutes.add(route);
+    }
+
     await _container.bootstrap();
     _initialized = true;
   }
 
-  /// Initializes (if needed) and begins accepting HTTP requests on [engine].
+  /// Initializes (if needed) and begins accepting HTTP requests on [engine],
+  /// then invokes [OnApplicationReady] hooks across all modules and singletons.
   Future<void> serve() async {
     if (!_initialized) {
       await initialize();
     }
     await engine.start(_dispatch);
+    await _container.notifyReady();
   }
 
   /// Registers clean `SIGINT` (and `SIGTERM` on POSIX) shutdown hooks on

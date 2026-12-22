@@ -20,7 +20,7 @@ class ShelfAppBenchmark extends SerinusBenchmark {
   @override
   Future<void> setup() async {
     var handler = const Pipeline().addHandler(_echoRequest);
-    server = await serve(handler, 'localhost', 3000);
+    server = await serve(handler, '127.0.0.1', 3000);
   }
 
   @override

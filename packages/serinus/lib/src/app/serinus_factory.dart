@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../../di.dart';
 import '../../http.dart';
 import '../../router.dart';
@@ -30,6 +32,7 @@ final class SerinusFactory {
     bool autoHead = true,
     bool autoOptions = true,
     ContainerOverrides? overrides,
+    Codec<Object?, List<int>>? jsonCodec,
   }) {
     final effectiveEngine =
         engine ??
@@ -41,6 +44,7 @@ final class SerinusFactory {
           maxBodySize: maxBodySize,
           trustedProxies: trustedProxies,
           exposeErrorDetails: exposeErrorDetails,
+          jsonCodec: jsonCodec,
         );
 
     return SerinusApplication(
@@ -52,6 +56,7 @@ final class SerinusFactory {
       autoHead: autoHead,
       autoOptions: autoOptions,
       overrides: overrides,
+      jsonCodec: jsonCodec,
     );
   }
 
@@ -69,6 +74,7 @@ final class SerinusFactory {
     GlobalPrefix? globalPrefix,
     TrailingSlashPolicy trailingSlashPolicy = TrailingSlashPolicy.strict,
     ContainerOverrides? overrides,
+    Codec<Object?, List<int>>? jsonCodec,
   }) {
     final effectiveEngine =
         engine ??
@@ -80,6 +86,7 @@ final class SerinusFactory {
           maxBodySize: maxBodySize,
           trustedProxies: trustedProxies,
           exposeErrorDetails: exposeErrorDetails,
+          jsonCodec: jsonCodec,
         );
 
     return SerinusMinimalApplication(
@@ -88,6 +95,7 @@ final class SerinusFactory {
       globalPrefix: globalPrefix,
       trailingSlashPolicy: trailingSlashPolicy,
       overrides: overrides,
+      jsonCodec: jsonCodec,
     );
   }
 }

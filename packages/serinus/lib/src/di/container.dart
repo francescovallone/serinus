@@ -128,6 +128,12 @@ final class ModuleScope implements DependencyRef {
   List<ModuleScope> get importedScopes =>
       List<ModuleScope>.unmodifiable(_importedScopes);
 
+  /// Keys of bindings declared directly by this module.
+  Iterable<InjectionKey<Object?>> get ownKeys => _ownBindings.keys;
+
+  /// Keys of bindings exported by this module.
+  Iterable<InjectionKey<Object?>> get exportedKeys => _exportedBindings.keys;
+
   /// Whether [key] is visible in this module scope.
   bool canResolveKey(InjectionKey<Object?> key) =>
       _visibleBindings.containsKey(key);
@@ -431,6 +437,13 @@ final class DiContainer {
   bool get isDisposed => _disposed;
   List<ModuleScope> get scopes => List<ModuleScope>.unmodifiable(_orderedScopes);
 
+  /// Owning [ModuleScope] and instance for every initialized singleton provider.
+  Iterable<(ModuleScope, Object)> get singletons sync* {
+    for (final (entry, instance) in _initializedSingletons) {
+      if (instance != null) yield (entry.owner, instance);
+    }
+  }
+
   /// Returns the [ModuleScope] for a registered [module], or `null`.
   ModuleScope? scopeOf(DiModule module) {
     final byInst = _scopesByInstance[module];
@@ -520,6 +533,21 @@ final class DiContainer {
     for (final scope in _orderedScopes) {
       if (scope.module is OnApplicationBootstrap) {
         await (scope.module as OnApplicationBootstrap).onApplicationBootstrap();
+      }
+    }
+  }
+
+  /// Invokes [OnApplicationReady] hooks across all modules and singletons after
+  /// the transport engine has started accepting requests.
+  Future<void> notifyReady() async {
+    for (final (_, instance) in _initializedSingletons) {
+      if (instance is OnApplicationReady) {
+        await instance.onApplicationReady();
+      }
+    }
+    for (final scope in _orderedScopes) {
+      if (scope.module is OnApplicationReady) {
+        await (scope.module as OnApplicationReady).onApplicationReady();
       }
     }
   }

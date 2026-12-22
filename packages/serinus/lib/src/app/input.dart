@@ -84,7 +84,10 @@ final class BodyDecoder<T> {
   }) {
     return BodyDecoder<T>._(
       (ctx) async {
-        final raw = await ctx.request.body.json(limit: maxBytes);
+        final raw = await ctx.request.body.json(
+          limit: maxBytes,
+          codec: ctx.codecs.jsonCodec,
+        );
         if (raw is! Map<String, Object?>) {
           throw const BadRequestException(
             'Expected a JSON object in request body',
@@ -110,7 +113,10 @@ final class BodyDecoder<T> {
   }) {
     return BodyDecoder<Map<String, Object?>>._(
       (ctx) async {
-        final raw = await ctx.request.body.json(limit: maxBytes);
+        final raw = await ctx.request.body.json(
+          limit: maxBytes,
+          codec: ctx.codecs.jsonCodec,
+        );
         if (raw is! Map<String, Object?>) {
           throw const BadRequestException(
             'Expected a JSON object in request body',
@@ -131,7 +137,10 @@ final class BodyDecoder<T> {
   }) {
     return BodyDecoder<List<E>>._(
       (ctx) async {
-        final raw = await ctx.request.body.json(limit: maxBytes);
+        final raw = await ctx.request.body.json(
+          limit: maxBytes,
+          codec: ctx.codecs.jsonCodec,
+        );
         if (raw is! List<Object?>) {
           throw const BadRequestException(
             'Expected a JSON array in request body',
@@ -163,7 +172,10 @@ final class BodyDecoder<T> {
   /// Decodes any valid JSON value (`Map`, `List`, `String`, `num`, `bool`, `null`).
   static BodyDecoder<Object?> jsonAny({int? maxBytes}) {
     return BodyDecoder<Object?>._(
-      (ctx) => ctx.request.body.json(limit: maxBytes),
+      (ctx) => ctx.request.body.json(
+        limit: maxBytes,
+        codec: ctx.codecs.jsonCodec,
+      ),
       mediaType: MediaType.json,
     );
   }

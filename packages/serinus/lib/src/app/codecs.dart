@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../http.dart';
 
 import 'request_context.dart';
+
 
 /// Non-generic marker interface implemented by [JsonCodec<T>] and
 /// [ValueCodec<T>] so `List<ModelCodec>` never forces downward `T = Object`
@@ -118,12 +120,16 @@ ValueCodec<T> valueCodec<T extends Object>(
 /// Instance-scoped registry of [JsonCodec]s and [ValueCodec]s keyed by real
 /// Dart [Type] objects (zero global static state, zero `type.toString()`!).
 final class CodecRegistry {
+  /// Optional pluggable UTF-8 JSON codec (e.g. `koch` or `json.fuse(utf8)`).
+  /// When `null`, Serinus uses `dart:convert`'s fused UTF-8 JSON codec.
+  final Codec<Object?, List<int>>? jsonCodec;
+
   final Map<Type, JsonCodec<Object>> _jsonByType = {};
   final Map<Type, JsonCodec<Object>> _jsonByNullableType = {};
   final Map<Type, ValueCodec<Object>> _valueByType = {};
   final Map<Type, ValueCodec<Object>> _valueByNullableType = {};
 
-  CodecRegistry([Iterable<ModelCodec> initial = const []]) {
+  CodecRegistry([Iterable<ModelCodec> initial = const [], this.jsonCodec]) {
     registerAll(initial);
   }
 
@@ -288,7 +294,7 @@ final class CodecRegistry {
         TBody == _typeOf<Map<String, dynamic>?>()) {
       final bytes = await rawReqBody.bytes(limit: maxBytes);
       if (bytes.isEmpty && isNullable) return null as TBody;
-      final parsed = await rawReqBody.json(limit: maxBytes);
+      final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
       if (parsed == null && isNullable) return null as TBody;
       if (parsed is! Map<String, Object?>) {
         throw const BadRequestException(
@@ -304,7 +310,7 @@ final class CodecRegistry {
         TBody == _typeOf<List<dynamic>?>()) {
       final bytes = await rawReqBody.bytes(limit: maxBytes);
       if (bytes.isEmpty && isNullable) return null as TBody;
-      final parsed = await rawReqBody.json(limit: maxBytes);
+      final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
       if (parsed == null && isNullable) return null as TBody;
       if (parsed is! List<Object?>) {
         throw const BadRequestException(
@@ -318,7 +324,7 @@ final class CodecRegistry {
     if (codec != null) {
       final bytes = await rawReqBody.bytes(limit: maxBytes);
       if (bytes.isEmpty && isNullable) return null as TBody;
-      final parsed = await rawReqBody.json(limit: maxBytes);
+      final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
       if (parsed == null && isNullable) return null as TBody;
       if (parsed is! Map<String, Object?>) {
         throw BadRequestException(

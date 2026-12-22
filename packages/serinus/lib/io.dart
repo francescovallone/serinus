@@ -10,3 +10,4 @@ export 'src/app/cluster.dart';
 export 'src/http/io/dart_io_engine.dart';
 export 'src/http/io/downloadable_file.dart';
 export 'src/http/io/file_response.dart';
+export 'src/http/io/websocket.dart' hide upgradeWebSocketGateway;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' as io;
 
 import '../abort.dart';
@@ -71,8 +72,9 @@ final class DartIoHttpEngine implements HttpEngine {
   final TrustedProxies trustedProxies;
   final bool exposeErrorDetails;
   final String? serverHeader;
+  final Codec<Object?, List<int>>? jsonCodec;
   final EngineErrorLogger? onError;
-  final DartIoUpgradeHandler? onUpgrade;
+  DartIoUpgradeHandler? onUpgrade;
 
   io.HttpServer? _server;
   Timer? _dateCacheTimer;
@@ -95,6 +97,7 @@ final class DartIoHttpEngine implements HttpEngine {
     this.trustedProxies = TrustedProxies.none,
     this.exposeErrorDetails = false,
     this.serverHeader,
+    this.jsonCodec,
     this.onError,
     this.onUpgrade,
   }) : bindAddress = host ?? io.InternetAddress.loopbackIPv4,
@@ -185,6 +188,7 @@ final class DartIoHttpEngine implements HttpEngine {
           Response.fromException(
             BadRequestException('Invalid HTTP method: "${ioReq.method}"'),
             instance: ioReq.uri.path,
+            codec: jsonCodec,
           ),
         );
         return;
@@ -208,6 +212,7 @@ final class DartIoHttpEngine implements HttpEngine {
                 'HTTP/1.1 request must include a single valid Host header',
               ),
               instance: ioReq.uri.path,
+              codec: jsonCodec,
             ),
           );
           return;
@@ -262,6 +267,7 @@ final class DartIoHttpEngine implements HttpEngine {
           }),
           headers: headers,
           maxBytes: maxBodySize,
+          jsonCodec: jsonCodec,
         ),
         connectionInfoLoader: () => ConnectionInfo(
           remoteAddress: ioReq.connectionInfo?.remoteAddress.address,
@@ -271,9 +277,10 @@ final class DartIoHttpEngine implements HttpEngine {
         ),
       );
 
-      if (onUpgrade != null) {
+      final upgrade = onUpgrade;
+      if (upgrade != null) {
         unawaited(
-          _handleWithUpgrade(ioReq, request, handler, () => abortController, () {
+          _handleWithUpgrade(ioReq, request, upgrade, handler, () => abortController, () {
             finishingResponse = true;
           }),
         );
@@ -295,7 +302,11 @@ final class DartIoHttpEngine implements HttpEngine {
       _finishResponse(
         ioReq,
         request,
-        Response.fromException(e, instance: request?.rawPath ?? ioReq.uri.path),
+        Response.fromException(
+          e,
+          instance: request?.rawPath ?? ioReq.uri.path,
+          codec: jsonCodec,
+        ),
       );
     } catch (e, st) {
       onError?.call(e, st, request);
@@ -310,6 +321,7 @@ final class DartIoHttpEngine implements HttpEngine {
                 : 'An unexpected internal error occurred.',
             instance: request?.rawPath ?? ioReq.uri.path,
           ),
+          codec: jsonCodec,
         ),
       );
     }
@@ -318,12 +330,13 @@ final class DartIoHttpEngine implements HttpEngine {
   Future<void> _handleWithUpgrade(
     io.HttpRequest ioReq,
     Request request,
+    DartIoUpgradeHandler upgrade,
     EngineHandler handler,
     AbortController? Function() getAbort,
     void Function() markFinishing,
   ) async {
     try {
-      final hijacked = await onUpgrade!(request, ioReq);
+      final hijacked = await upgrade(request, ioReq);
       if (hijacked) {
         _completeInFlight(getAbort());
         return;
@@ -336,7 +349,11 @@ final class DartIoHttpEngine implements HttpEngine {
       _finishResponse(
         ioReq,
         request,
-        Response.fromException(e, instance: request.rawPath),
+        Response.fromException(
+          e,
+          instance: request.rawPath,
+          codec: jsonCodec,
+        ),
         getAbort(),
       );
     } catch (e, st) {
@@ -353,6 +370,7 @@ final class DartIoHttpEngine implements HttpEngine {
                 : 'An unexpected internal error occurred.',
             instance: request.rawPath,
           ),
+          codec: jsonCodec,
         ),
         getAbort(),
       );
@@ -375,7 +393,11 @@ final class DartIoHttpEngine implements HttpEngine {
       _finishResponse(
         ioReq,
         request,
-        Response.fromException(e, instance: request.rawPath),
+        Response.fromException(
+          e,
+          instance: request.rawPath,
+          codec: jsonCodec,
+        ),
         getAbort(),
       );
     } catch (e, st) {
@@ -392,6 +414,7 @@ final class DartIoHttpEngine implements HttpEngine {
                 : 'An unexpected internal error occurred.',
             instance: request.rawPath,
           ),
+          codec: jsonCodec,
         ),
         getAbort(),
       );

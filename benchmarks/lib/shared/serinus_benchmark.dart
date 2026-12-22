@@ -36,7 +36,7 @@ abstract class SerinusBenchmark {
       '-c$connections',
       '-d${duration.inSeconds}s',
       '--latency',
-      'http://localhost:3000/'
+      'http://127.0.0.1:3000/'
     ]);
     Result? result;
     process.stdout.transform(utf8.decoder).listen((message) {
@@ -98,7 +98,7 @@ abstract class SerinusBenchmark {
       '$connections',
       '-d',
       '${duration.inSeconds}s',
-      'http://localhost:3000/',
+      'http://127.0.0.1:3000/',
     ]);
     Result? result;
     final resultMessage = StringBuffer();

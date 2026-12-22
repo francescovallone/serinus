@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../../di.dart';
 import '../../http.dart';
@@ -21,6 +22,7 @@ final class SerinusMinimalApplication {
   final GlobalPrefix? globalPrefix;
   final TrailingSlashPolicy trailingSlashPolicy;
   final ContainerOverrides? overrides;
+  final Codec<Object?, List<int>>? jsonCodec;
 
   final List<DiModule> _imports = [];
   final List<Object> _providers = [];
@@ -37,7 +39,8 @@ final class SerinusMinimalApplication {
     this.globalPrefix,
     this.trailingSlashPolicy = TrailingSlashPolicy.strict,
     this.overrides,
-  }) : engine = engine ?? platform.createDefaultHttpEngine() {
+    this.jsonCodec,
+  }) : engine = engine ?? platform.createDefaultHttpEngine(jsonCodec: jsonCodec) {
     _controllers.add(_rootController);
   }
 
@@ -210,6 +213,7 @@ final class SerinusMinimalApplication {
       globalPrefix: globalPrefix,
       trailingSlashPolicy: trailingSlashPolicy,
       overrides: overrides,
+      jsonCodec: jsonCodec,
     );
     for (final mw in _globalMiddlewares) {
       app.useMiddleware(mw);

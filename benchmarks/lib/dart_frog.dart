@@ -14,7 +14,7 @@ class DartFrogAppBenchmark extends SerinusBenchmark {
           'message': 'Hello, World!',
           'dateTime': DateTime.now().toIso8601String(),
         }));
-    app = await serve(handler, 'localhost', 3000);
+    app = await serve(handler, '127.0.0.1', 3000);
   }
 
   @override

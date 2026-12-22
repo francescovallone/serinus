@@ -148,7 +148,11 @@ abstract class Hook {
         }
       } on HttpException catch (e) {
         if (resHook == null) rethrow;
-        final errRes = Response.fromException(e, instance: ctx.normalizedPath);
+        final errRes = Response.fromException(
+          e,
+          instance: ctx.normalizedPath,
+          codec: ctx.codecs.jsonCodec,
+        );
         return await resHook.onResponse(ctx, errRes);
       }
 

@@ -48,18 +48,21 @@ final class InMemoryResponse {
   final StatusCode status;
   final Headers headers;
   final Uint8List bodyBytes;
+  final Codec<Object?, List<int>>? jsonCodec;
 
   const InMemoryResponse({
     required this.status,
     required this.headers,
     required this.bodyBytes,
+    this.jsonCodec,
   });
 
   /// Decodes [bodyBytes] as UTF-8 text.
   String get bodyText => utf8.decode(bodyBytes);
 
-  /// Decodes [bodyBytes] as JSON.
-  Object? get bodyJson => jsonDecode(bodyText);
+  /// Decodes [bodyBytes] as JSON using the configured [jsonCodec] or
+  /// `dart:convert`'s fused UTF-8 JSON decoder.
+  Object? get bodyJson => decodeJsonUtf8(bodyBytes, codec: jsonCodec);
 }
 
 /// True zero-socket [HttpEngine] executing the exact same [Request] /
@@ -69,6 +72,7 @@ final class InMemoryResponse {
 final class InMemoryHttpEngine implements HttpEngine {
   final int maxBodySize;
   final bool exposeErrorDetails;
+  final Codec<Object?, List<int>>? jsonCodec;
   final EngineErrorLogger? onError;
 
   EngineHandler? _handler;
@@ -77,6 +81,7 @@ final class InMemoryHttpEngine implements HttpEngine {
   InMemoryHttpEngine({
     this.maxBodySize = RequestBody.defaultMaxBytes,
     this.exposeErrorDetails = false,
+    this.jsonCodec,
     this.onError,
   });
 
@@ -115,7 +120,11 @@ final class InMemoryHttpEngine implements HttpEngine {
     try {
       response = await handler(request);
     } on HttpException catch (e) {
-      response = Response.fromException(e, instance: request.rawPath);
+      response = Response.fromException(
+        e,
+        instance: request.rawPath,
+        codec: jsonCodec,
+      );
     } catch (e, st) {
       onError?.call(e, st, request);
       response = Response.problem(
@@ -126,6 +135,7 @@ final class InMemoryHttpEngine implements HttpEngine {
               : 'An unexpected internal error occurred.',
           instance: request.rawPath,
         ),
+        codec: jsonCodec,
       );
     }
 
@@ -162,6 +172,7 @@ final class InMemoryHttpEngine implements HttpEngine {
       status: response.status,
       headers: finalHeaders.toImmutable(),
       bodyBytes: bytes,
+      jsonCodec: jsonCodec,
     );
   }
 }

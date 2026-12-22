@@ -12,6 +12,12 @@ abstract mixin class OnApplicationBootstrap {
   FutureOr<void> onApplicationBootstrap();
 }
 
+/// Optional lifecycle hook invoked right AFTER the server engine starts
+/// listening and accepting requests.
+abstract mixin class OnApplicationReady {
+  FutureOr<void> onApplicationReady();
+}
+
 /// Optional lifecycle hook invoked during graceful application shutdown (in
 /// reverse initialization order).
 abstract mixin class OnApplicationShutdown {

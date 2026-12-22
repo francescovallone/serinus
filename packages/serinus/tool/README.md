@@ -18,6 +18,8 @@ dart run tool/conformance_server.dart --host=127.0.0.1 --port=8080
 
 ### Run REDbot locally (recommended — zero proxy/tunnel interference)
 
+> On Windows, `redbot` requires WSL, Docker, or Linux (its `thor` dependency is POSIX-only); otherwise use `https://redbot.org` with a tunnel below.
+
 ```bash
 pip install redbot
 redbot http://127.0.0.1:8080/cache

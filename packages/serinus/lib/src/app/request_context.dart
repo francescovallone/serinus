@@ -85,15 +85,20 @@ Response encodeHandlerResult(
   CodecRegistry? codecs,
   ResponseMutator? mutator,
 }) {
+  final jsonCodec = codecs?.jsonCodec;
   Response response;
   if (result is Response) {
     response = result;
   } else if (result == null) {
     response = Response.noContent();
   } else if (result is Map || result is List) {
-    response = Response.json(result, status: defaultStatus);
+    response = Response.json(result, status: defaultStatus, codec: jsonCodec);
   } else if (result is JsonEncodable) {
-    response = Response.json(result.toJson(), status: defaultStatus);
+    response = Response.json(
+      result.toJson(),
+      status: defaultStatus,
+      codec: jsonCodec,
+    );
   } else if (result is String) {
     response = Response.text(result, status: defaultStatus);
   } else if (result is Uint8List) {
@@ -101,10 +106,18 @@ Response encodeHandlerResult(
   } else if (result is num || result is bool) {
     response = Response.text('$result', status: defaultStatus);
   } else if (result is Iterable) {
-    response = Response.json(result.toList(), status: defaultStatus);
+    response = Response.json(
+      result.toList(),
+      status: defaultStatus,
+      codec: jsonCodec,
+    );
   } else {
     final encoded = codecs?.tryEncode(result);
-    response = Response.json(encoded ?? result, status: defaultStatus);
+    response = Response.json(
+      encoded ?? result,
+      status: defaultStatus,
+      codec: jsonCodec,
+    );
   }
   return mutator != null ? mutator.applyTo(response) : response;
 }
@@ -127,6 +140,10 @@ FutureOr<Response> encodeHandlerResultForRequest(
       return encoded.then(mutator.applyTo);
     }
     return mutator.applyTo(encoded);
+  }
+  if (result is Stream<ServerEvent>) {
+    final sse = sseResponse(result, signal: request.signal);
+    return mutator != null ? mutator.applyTo(sse) : sse;
   }
   return encodeHandlerResult(
     result,

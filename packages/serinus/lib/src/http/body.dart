@@ -14,10 +14,29 @@ final Converter<List<int>, Object?> _utf8JsonDecoder =
 final JsonUtf8Encoder _jsonUtf8Encoder = JsonUtf8Encoder();
 
 /// Encodes [value] directly to UTF-8 JSON bytes in a single fused pass.
-Uint8List encodeJsonUtf8(Object? value) {
-  final encoded = _jsonUtf8Encoder.convert(value);
+///
+/// When [codec] is provided (e.g. `koch` or any `Codec<Object?, List<int>>`),
+/// encoding delegates to [codec.encode] instead of `dart:convert`'s default
+/// [JsonUtf8Encoder].
+Uint8List encodeJsonUtf8(
+  Object? value, {
+  Codec<Object?, List<int>>? codec,
+}) {
+  final encoded = codec != null
+      ? codec.encode(value)
+      : _jsonUtf8Encoder.convert(value);
   return encoded is Uint8List ? encoded : Uint8List.fromList(encoded);
 }
+
+/// Decodes UTF-8 JSON [bytes] in a single fused pass.
+///
+/// When [codec] is provided (e.g. `koch` or any `Codec<Object?, List<int>>`),
+/// decoding delegates to [codec.decode] instead of `dart:convert`'s default
+/// fused UTF-8 JSON decoder.
+Object? decodeJsonUtf8(
+  List<int> bytes, {
+  Codec<Object?, List<int>>? codec,
+}) => codec != null ? codec.decode(bytes) : _utf8JsonDecoder.convert(bytes);
 
 /// Lazy, bounded, zero-copy HTTP request body.
 ///
@@ -32,6 +51,7 @@ final class RequestBody {
   final Uint8List? _prebuffered;
   final Headers headers;
   final int maxBytes;
+  final Codec<Object?, List<int>>? jsonCodec;
 
   bool _streamTaken = false;
   Future<Uint8List>? _bytesFuture;
@@ -41,6 +61,7 @@ final class RequestBody {
     Stream<Uint8List> stream, {
     required this.headers,
     this.maxBytes = defaultMaxBytes,
+    this.jsonCodec,
   }) : _rawStream = stream,
        _prebuffered = null;
 
@@ -49,6 +70,7 @@ final class RequestBody {
     Uint8List bytes, {
     this.headers = Headers.empty,
     this.maxBytes = defaultMaxBytes,
+    this.jsonCodec,
   }) : _rawStream = null,
        _prebuffered = bytes;
 
@@ -56,6 +78,7 @@ final class RequestBody {
   RequestBody.empty({
     this.headers = Headers.empty,
     this.maxBytes = defaultMaxBytes,
+    this.jsonCodec,
   }) : _rawStream = null,
        _prebuffered = _emptyBytes;
 
@@ -178,21 +201,22 @@ final class RequestBody {
     }
   }
 
-  /// Decodes the body as JSON using fused UTF-8 -> JSON decoding.
-  ///
-  /// Unlike Serinus v2:
-  /// - Invalid JSON ALWAYS throws [BadRequestException] (`400`), never silently
-  ///   falling back to a raw `String`.
-  /// - Valid JSON `null` returns `null` cleanly.
-  Future<Object?> json({int? limit}) async {
-    final data = await bytes(limit: limit);
+  /// Decodes already-buffered [data] bytes as JSON using [codec] / [jsonCodec]
+  /// (or the default fused UTF-8 JSON decoder), honoring `Content-Type` charset
+  /// and converting [FormatException] into `400 Bad Request`.
+  Object? decodeJsonBytes(
+    Uint8List data, {
+    Codec<Object?, List<int>>? codec,
+  }) {
     if (data.isEmpty) {
-      throw const BadRequestException('Expected JSON request body, got empty body');
+      throw const BadRequestException(
+        'Expected JSON request body, got empty body',
+      );
     }
     final charset = headers.contentType?.charset;
     try {
       if (charset == null || charset == 'utf-8' || charset == 'utf8') {
-        return _utf8JsonDecoder.convert(data);
+        return decodeJsonUtf8(data, codec: codec ?? jsonCodec);
       }
       final encoding = _resolveEncoding(charset);
       return jsonDecode(encoding.decode(data));
@@ -200,6 +224,18 @@ final class RequestBody {
       throw BadRequestException('Invalid JSON request body: ${e.message}', e);
     }
   }
+
+  /// Decodes the body as JSON using fused UTF-8 -> JSON decoding, or [codec] /
+  /// [jsonCodec] when provided.
+  ///
+  /// Unlike Serinus v2:
+  /// - Invalid JSON ALWAYS throws [BadRequestException] (`400`), never silently
+  ///   falling back to a raw `String`.
+  /// - Valid JSON `null` returns `null` cleanly.
+  Future<Object?> json({
+    int? limit,
+    Codec<Object?, List<int>>? codec,
+  }) async => decodeJsonBytes(await bytes(limit: limit), codec: codec);
 
   /// Parses an `application/x-www-form-urlencoded` body preserving multi-value
   /// keys (e.g. `tag=a&tag=b` -> `{'tag': ['a', 'b']}`).
@@ -322,9 +358,11 @@ sealed class ResponseBody {
     return BytesBody(utf8.encode(text));
   }
 
-  /// Fused JSON + UTF-8 encoded body.
-  factory ResponseBody.json(Object? value) =>
-      BytesBody(encodeJsonUtf8(value));
+  /// Fused JSON + UTF-8 encoded body (uses [codec] when provided).
+  factory ResponseBody.json(
+    Object? value, {
+    Codec<Object?, List<int>>? codec,
+  }) => BytesBody(encodeJsonUtf8(value, codec: codec));
 
   /// Streaming response body with optional known [contentLength].
   factory ResponseBody.stream(

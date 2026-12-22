@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import 'abort.dart';
 import 'body.dart';
 import 'conditional.dart';
 import 'cookies.dart';
@@ -10,6 +12,7 @@ import 'http_date.dart';
 import 'http_method.dart';
 import 'media_type.dart';
 import 'problem_details.dart';
+import 'sse.dart';
 import 'status_code.dart';
 
 /// Immutable, transport-agnostic, Web-Standards-compliant HTTP response.
@@ -56,6 +59,7 @@ final class Response {
     Object? data, {
     StatusCode status = StatusCode.ok,
     Headers headers = Headers.empty,
+    Codec<Object?, List<int>>? codec,
   }) {
     final effectiveHeaders = identical(headers, Headers.empty)
         ? Headers.defaultJson
@@ -65,7 +69,7 @@ final class Response {
     return Response(
       status: status,
       headers: effectiveHeaders,
-      body: ResponseBody.json(data),
+      body: ResponseBody.json(data, codec: codec),
     );
   }
 
@@ -74,6 +78,7 @@ final class Response {
     Object? data, {
     String? location,
     Headers headers = Headers.empty,
+    Codec<Object?, List<int>>? codec,
   }) {
     final mutable = headers.toMutable();
     mutable.setIfAbsent(HeaderNames.contentType, MediaType.json.toHeaderValue());
@@ -83,7 +88,9 @@ final class Response {
     return Response(
       status: StatusCode.created,
       headers: mutable.toImmutable(),
-      body: data == null ? ResponseBody.empty : ResponseBody.json(data),
+      body: data == null
+          ? ResponseBody.empty
+          : ResponseBody.json(data, codec: codec),
     );
   }
 
@@ -175,6 +182,21 @@ final class Response {
     body: ResponseBody.empty,
   );
 
+  /// Server-Sent Events (`text/event-stream`) streaming response.
+  factory Response.sse(
+    Stream<ServerEvent> events, {
+    Duration? keepAlive,
+    String keepAliveComment = 'keep-alive',
+    AbortSignal? signal,
+    Headers headers = Headers.empty,
+  }) => sseResponse(
+    events,
+    keepAlive: keepAlive,
+    keepAliveComment: keepAliveComment,
+    signal: signal,
+    headers: headers,
+  );
+
   /// `304 Not Modified` response preserving validator headers (`ETag`,
   /// `Last-Modified`, `Cache-Control`, `Vary`, `Expires`).
   factory Response.notModified({
@@ -224,6 +246,7 @@ final class Response {
   factory Response.problem(
     ProblemDetails problem, {
     Headers headers = Headers.empty,
+    Codec<Object?, List<int>>? codec,
   }) {
     final effectiveHeaders = identical(headers, Headers.empty)
         ? Headers.defaultProblemJson
@@ -233,7 +256,7 @@ final class Response {
     return Response(
       status: problem.status,
       headers: effectiveHeaders,
-      body: ResponseBody.json(problem.toJson()),
+      body: ResponseBody.json(problem.toJson(), codec: codec),
     );
   }
 
@@ -244,12 +267,14 @@ final class Response {
     HttpException exception, {
     String? instance,
     Headers headers = Headers.empty,
+    Codec<Object?, List<int>>? codec,
   }) {
     final mutable = headers.toMutable();
     exception.headers.forEach(mutable.add);
     return Response.problem(
       exception.toProblemDetails(instance: instance),
       headers: mutable.toImmutable(),
+      codec: codec,
     );
   }
 
