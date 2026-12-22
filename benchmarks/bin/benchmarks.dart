@@ -188,6 +188,7 @@ _Config _parseArgs(List<String> args) {
 
 final _scenarios = <_Scenario>[
   _Scenario('serinus', () => benchmarks.SerinusAppBenchmark().report()),
+  _Scenario('serinus_koch', () => benchmarks.SerinusKochAppBenchmark().report()),
   _Scenario('shelf', () => benchmarks.ShelfAppBenchmark().report()),
   _Scenario('dart_frog', () => benchmarks.DartFrogAppBenchmark().report()),
   _Scenario('relic', () => benchmarks.RelicAppBenchmark().report()),

@@ -1,6 +1,7 @@
 library benchmark;
 
 export 'serinus.dart';
+export 'serinus_koch.dart';
 export 'shelf.dart';
 export 'vania.dart';
 // export 'pharaoh.dart';

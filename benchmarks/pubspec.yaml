@@ -11,6 +11,9 @@ environment:
 dependencies:
   dart_frog: ^1.2.6
   http: ^1.2.1
+  koch:
+    git:
+      url: https://github.com/francescovallone/koch.git
   serinus: ^2.1.1
   shelf: ^1.4.2
   relic: ^1.0.0
