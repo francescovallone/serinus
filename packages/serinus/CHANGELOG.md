@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.0-dev.1
+
+- refactor!: Reimplemented the whole DI system to allow for better flexibility and performance. The new implementation allows for more advanced features such as scoped providers, provider inheritance, and improved provider resolution. This refactor also improves the performance of the DI system by reducing the overhead of provider resolution and improving the caching of providers.
+- refactor!: Reimplemented the whole request handling system to be less chunky and more performant while also giving a better developer experience.
+- refactor!: Reimplemented the ViewEngine system to be less naive and more aligned with standard practices.
+- feat: Implemented a OpenTelemetry compliant tracing system to allow for better observability and monitoring of the application. This implementation allows for the collection of traces and metrics from the application, which can be used to analyze the performance and behavior of the application in production environments.
+
 ## 2.1.12
 
 **Released on:** 17-05-2026
