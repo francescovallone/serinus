@@ -1,0 +1,259 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import '../../di.dart';
+import '../../http.dart';
+
+/// Active Server-Sent Events client tracked by an [SseRegistry].
+final class SseClient {
+  static final Random _random = Random.secure();
+
+  /// Unique client identifier.
+  final String id;
+
+  /// Originating HTTP request, when connected via [SseRegistry.connect].
+  final Request? request;
+
+  final StreamController<ServerEvent> _controller;
+  final Codec<Object?, List<int>>? _jsonCodec;
+  final Completer<void> _done = Completer<void>();
+
+  SseClient._({
+    required this.id,
+    required this._controller,
+    this.request,
+    this._jsonCodec,
+  });
+
+  static String _generateId() {
+    final bytes = List<int>.generate(12, (_) => _random.nextInt(256));
+    return base64Url.encode(bytes).replaceAll('=', '');
+  }
+
+  /// Whether this client stream has closed.
+  bool get isClosed => _controller.isClosed;
+
+  /// Completes when the client disconnects or is closed by the server.
+  Future<void> get done => _done.future;
+
+  /// Pushes a [ServerEvent] to this client (no-op if already closed).
+  void send(ServerEvent event) {
+    if (!_controller.isClosed) {
+      _controller.add(event);
+    }
+  }
+
+  /// Convenience helper to send a plain text data event.
+  void sendData(
+    String data, {
+    String? id,
+    String? event,
+    Duration? retry,
+  }) => send(ServerEvent(data: data, id: id, event: event, retry: retry));
+
+  /// Convenience helper to send a JSON-encoded event.
+  void sendJson(
+    Object? value, {
+    String? id,
+    String? event,
+    Duration? retry,
+    Codec<Object?, List<int>>? codec,
+  }) => send(
+    ServerEvent.json(
+      value,
+      id: id,
+      event: event,
+      retry: retry,
+      codec: codec ?? _jsonCodec,
+    ),
+  );
+
+  /// Closes this client stream cleanly.
+  Future<void> close() async {
+    if (!_controller.isClosed) {
+      await _controller.close();
+    }
+    _markDone();
+  }
+
+  void _markDone() {
+    if (!_done.isCompleted) {
+      _done.complete();
+    }
+  }
+}
+
+/// DI-managed hub tracking active SSE clients and named rooms for targeted
+/// emission and broadcasting (portable SSE counterpart to `WebSocketRegistry`).
+///
+/// Register via `provide(SseRegistry.new)` (or `SseRegistry()`) in a `Module`;
+/// implements [OnApplicationShutdown] so all open streams close cleanly on
+/// server shutdown.
+final class SseRegistry extends Provider with OnApplicationShutdown {
+  final Map<String, SseClient> _clients = {};
+  final Map<String, Set<String>> _rooms = {};
+
+  /// Optional UTF-8 JSON codec used by [broadcastJson] / [SseClient.sendJson].
+  Codec<Object?, List<int>>? jsonCodec;
+
+  SseRegistry({this.jsonCodec});
+
+  int get length => _clients.length;
+  Iterable<SseClient> get clients => _clients.values;
+  Iterable<String> get clientIds => _clients.keys;
+
+  SseClient? getById(String id) => _clients[id];
+
+  /// Creates and registers an [SseClient] tied to [request] (automatically
+  /// cleaned up on client disconnect or `request.signal` abort) and returns
+  /// the streaming `text/event-stream` [Response].
+  Response connect(
+    Request request, {
+    String? id,
+    Iterable<String> rooms = const [],
+    Duration? keepAlive,
+    String keepAliveComment = 'keep-alive',
+    Headers headers = Headers.empty,
+    void Function(SseClient client)? onConnect,
+    void Function(SseClient client)? onDisconnect,
+  }) {
+    final clientId = id ?? SseClient._generateId();
+    late final SseClient client;
+    // Closed by `SseClient.close()` / `SseRegistry.closeAll()` or client cancel.
+    // ignore: close_sinks
+    late final StreamController<ServerEvent> controller;
+    var cleanedUp = false;
+
+    void cleanup() {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      remove(clientId);
+      client._markDone();
+      onDisconnect?.call(client);
+    }
+
+    controller = StreamController<ServerEvent>(onCancel: cleanup);
+    client = SseClient._(
+      id: clientId,
+      controller: controller,
+      request: request,
+      jsonCodec: jsonCodec,
+    );
+
+    // Replace any stale connection sharing the same explicit ID.
+    final previous = _clients[clientId];
+    if (previous != null) {
+      unawaited(previous.close());
+    }
+    _clients[clientId] = client;
+    for (final room in rooms) {
+      join(room, clientId);
+    }
+
+    onConnect?.call(client);
+
+    return sseResponse(
+      controller.stream,
+      keepAlive: keepAlive,
+      keepAliveComment: keepAliveComment,
+      signal: request.signal,
+      headers: headers,
+    );
+  }
+
+  /// Removes [clientId] and clears its room memberships.
+  void remove(String clientId) {
+    _clients.remove(clientId);
+    _rooms.removeWhere((_, members) {
+      members.remove(clientId);
+      return members.isEmpty;
+    });
+  }
+
+  /// Adds an active [clientId] to [room].
+  void join(String room, String clientId) {
+    if (!_clients.containsKey(clientId)) return;
+    (_rooms[room] ??= <String>{}).add(clientId);
+  }
+
+  /// Removes [clientId] from [room].
+  void leave(String room, String clientId) {
+    final members = _rooms[room];
+    if (members == null) return;
+    members.remove(clientId);
+    if (members.isEmpty) _rooms.remove(room);
+  }
+
+  /// Active clients currently subscribed to [room].
+  Iterable<SseClient> roomMembers(String room) sync* {
+    final members = _rooms[room];
+    if (members == null) return;
+    for (final id in members) {
+      final client = _clients[id];
+      if (client != null) yield client;
+    }
+  }
+
+  /// Sends [event] to a single client [clientId]. Returns `true` if found.
+  bool send(String clientId, ServerEvent event) {
+    final client = _clients[clientId];
+    if (client == null) return false;
+    client.send(event);
+    return true;
+  }
+
+  /// Broadcasts [event] to all connected clients (or a specific [room]).
+  void broadcast(ServerEvent event, {String? room, String? excludeId}) {
+    final targets = room != null ? roomMembers(room) : _clients.values;
+    for (final client in targets) {
+      if (client.id != excludeId) client.send(event);
+    }
+  }
+
+  /// Broadcasts a text data event to all clients (or [room]).
+  void broadcastData(
+    String data, {
+    String? id,
+    String? event,
+    Duration? retry,
+    String? room,
+    String? excludeId,
+  }) => broadcast(
+    ServerEvent(data: data, id: id, event: event, retry: retry),
+    room: room,
+    excludeId: excludeId,
+  );
+
+  /// Broadcasts a JSON-encoded event to all clients (or [room]).
+  void broadcastJson(
+    Object? value, {
+    String? id,
+    String? event,
+    Duration? retry,
+    String? room,
+    String? excludeId,
+    Codec<Object?, List<int>>? codec,
+  }) => broadcast(
+    ServerEvent.json(
+      value,
+      id: id,
+      event: event,
+      retry: retry,
+      codec: codec ?? jsonCodec,
+    ),
+    room: room,
+    excludeId: excludeId,
+  );
+
+  /// Closes every active SSE stream cleanly.
+  Future<void> closeAll() async {
+    final snapshot = List<SseClient>.of(_clients.values);
+    _clients.clear();
+    _rooms.clear();
+    await Future.wait(snapshot.map((c) => c.close()));
+  }
+
+  @override
+  Future<void> onApplicationShutdown() => closeAll();
+}

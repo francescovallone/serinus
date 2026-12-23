@@ -4,6 +4,7 @@ import '../../router.dart';
 import 'codecs.dart';
 import 'controller.dart';
 import 'input.dart';
+import 'middleware_consumer.dart';
 import 'module.dart';
 import 'pipeline.dart';
 import 'route.dart';
@@ -11,20 +12,35 @@ import 'route.dart';
 /// Compiled per-route execution entry frozen during application initialization.
 final class CompiledRoute {
   final ModuleScope moduleScope;
+  final String routePattern;
   final Map<String, Object?> metadata;
   final RouteHandler pipeline;
 
   const CompiledRoute({
     required this.moduleScope,
+    required this.routePattern,
     required this.metadata,
     required this.pipeline,
   });
 }
 
+/// Output of bootstrap route & controller compilation.
+final class RouteCompilationResult {
+  final List<RegisteredRoute> routes;
+  final List<(ModuleScope, Controller)> controllers;
+
+  const RouteCompilationResult({
+    required this.routes,
+    required this.controllers,
+  });
+}
+
 /// Walks every [ModuleScope] in [container], instantiates controllers inside
-/// their owning DI scope, registers module codecs, compiles monomorphic route
-/// pipelines into [router], and returns metadata for OpenAPI / introspection.
-List<RegisteredRoute> compileApplicationRoutes({
+/// their owning DI scope, registers module codecs, evaluates
+/// [Module.configure] path-scoped middlewares, compiles monomorphic route
+/// pipelines into [router], and returns metadata for OpenAPI / introspection
+/// plus instantiated controllers for microservice RPC binding.
+RouteCompilationResult compileApplicationRoutes({
   required DiContainer container,
   required VersionedRouter<CompiledRoute> router,
   required CodecRegistry codecs,
@@ -33,6 +49,11 @@ List<RegisteredRoute> compileApplicationRoutes({
   required List<ExceptionFilter<Object>> globalExceptionFilters,
 }) {
   final registered = <RegisteredRoute>[];
+  final controllers = <(ModuleScope, Controller)>[];
+
+  // Pass 1: register codecs, instantiate controllers, collect MiddlewareConsumer bindings.
+  final consumerBindings = <MiddlewareBinding>[];
+  final moduleControllers = <(ModuleScope, Module, List<Controller>)>[];
 
   for (final scope in container.scopes) {
     final mod = scope.module;
@@ -41,15 +62,41 @@ List<RegisteredRoute> compileApplicationRoutes({
       codecs.registerAll(mod.codecs);
     }
 
-    final modMiddlewares = mod.collectModuleMiddlewares();
+    final consumer = MiddlewareConsumer();
+    mod.configure(consumer);
+    if (consumer.bindings.isNotEmpty) {
+      consumerBindings.addAll(consumer.bindings);
+    }
+
+    final resolved = <Controller>[];
     for (final rawController in mod.controllers) {
       final controller = _resolveController(scope, rawController);
+      resolved.add(controller);
+      controllers.add((scope, controller));
+    }
+    moduleControllers.add((scope, mod, resolved));
+  }
+
+  // Pass 2: compile route pipelines with matched consumer middlewares baked in.
+  for (final (scope, mod, resolvedControllers) in moduleControllers) {
+    final modMiddlewares = mod.collectModuleMiddlewares();
+    for (final controller in resolvedControllers) {
       final ctrlMiddlewares = controller.collectControllerMiddlewares();
 
       for (final entry in controller.routes) {
         final route = entry.route;
         final rawFullPath = _joinPaths(controller.path, route.path);
         final versions = route.versions ?? controller.versions;
+
+        final matchedConsumerMiddlewares = <MiddlewareFn>[
+          for (final binding in consumerBindings)
+            if (binding.matches(
+              controllerType: controller.runtimeType,
+              fullPath: rawFullPath,
+              method: route.method,
+            ))
+              ...binding.middlewares,
+        ];
 
         final mergedMetadata =
             (controller.metadata.isEmpty && route.metadata.isEmpty)
@@ -62,6 +109,7 @@ List<RegisteredRoute> compileApplicationRoutes({
         final innerChain = <MiddlewareFn>[
           ...innerGlobal,
           ...modMiddlewares,
+          ...matchedConsumerMiddlewares,
           ...ctrlMiddlewares,
           ...route.collectInnerMiddlewares(),
         ];
@@ -86,6 +134,7 @@ List<RegisteredRoute> compileApplicationRoutes({
           rawFullPath,
           CompiledRoute(
             moduleScope: scope,
+            routePattern: rawFullPath,
             metadata: mergedMetadata,
             pipeline: compiledPipeline,
           ),
@@ -111,7 +160,10 @@ List<RegisteredRoute> compileApplicationRoutes({
     }
   }
 
-  return registered;
+  return RouteCompilationResult(
+    routes: registered,
+    controllers: controllers,
+  );
 }
 
 Controller _resolveController(ModuleScope scope, Object rawController) {

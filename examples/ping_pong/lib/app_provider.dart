@@ -1,9 +1,5 @@
-import 'package:serinus/serinus.dart';
+final class AppProvider {
+  const AppProvider();
 
-class AppProvider extends Provider {
-  AppProvider();
-
-  String sendHelloWorld() {
-    return 'Hello world!';
-  }
+  String sendHelloWorld() => 'Hello, World!';
 }

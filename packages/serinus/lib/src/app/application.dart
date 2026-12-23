@@ -6,13 +6,17 @@ import '../../http.dart';
 import '../../router.dart';
 
 import '../logging/logger.dart';
+import '../logging/tracing.dart';
 import 'codecs.dart';
+import 'microservices.dart';
 import 'module.dart';
 import 'pipeline.dart';
 import 'platform_stub.dart' if (dart.library.io) 'platform_io.dart' as platform;
 import 'request_context.dart';
 import 'route.dart';
 import 'route_compiler.dart';
+import 'sse_registry.dart';
+import 'view_engine.dart';
 
 /// Core Serinus v3 application runtime.
 ///
@@ -24,8 +28,8 @@ import 'route_compiler.dart';
 ///   with a synchronous `FutureOr<Response>` fast path when handlers are sync.
 /// - **Consistent outer middlewares on 404/405/400/OPTIONS**: CORS, tracing,
 ///   logging, and security headers apply uniformly on unmatched routes.
-/// - **Clean, leak-free shutdown hooks** cancelling all signal subscriptions on
-///   [close].
+/// - **Hybrid microservices, ViewEngine, OpenTelemetry tracing, and clean
+///   leak-free shutdown hooks**.
 final class SerinusApplication {
   static final Response _upgradeRequiredResponse = Response.text(
     'Upgrade Required',
@@ -51,17 +55,24 @@ final class SerinusApplication {
   final List<Interceptor> _globalInterceptors = [];
   final List<Hook> _globalHooks = [];
   final List<ExceptionFilter<Object>> _globalExceptionFilters = [];
+  final List<TransportAdapter> _microservices = [];
 
   final List<RegisteredRoute> _registeredRoutes = [];
   final List<Future<void> Function()> _shutdownDisposers = [];
   final CodecRegistry _codecs;
 
+  ViewEngine? _viewEngine;
+  Tracer? _tracer;
+
   late final DiContainer _container;
   late final VersionedRouter<CompiledRoute> _router;
   ModuleScope? _rootScope;
   RouteHandler? _unmatchedWrapper;
+  MicroserviceDispatcher? _microserviceDispatcher;
+  platform.WebSocketMountHandle _wsHandle = const platform.WebSocketMountHandle();
 
   bool _initialized = false;
+  bool _microservicesStarted = false;
   bool _closed = false;
 
   SerinusApplication({
@@ -76,13 +87,27 @@ final class SerinusApplication {
     List<ModelCodec> codecs = const [],
     Codec<Object?, List<int>>? jsonCodec,
     Logger? logger,
+    this._viewEngine,
+    this._tracer,
   }) : engine = engine ?? platform.createDefaultHttpEngine(jsonCodec: jsonCodec),
-       logger = logger ?? const NoopLogger(),
+       logger = logger ?? ConsoleLogger(),
        _container = DiContainer(overrides: overrides),
        _codecs = CodecRegistry(codecs, jsonCodec);
 
   /// Codec registry for automatic body decoding and model encoding.
   CodecRegistry get codecs => _codecs;
+
+  /// Configured [ViewEngine] for rendering [View] results, if any.
+  ViewEngine? get viewEngine => _viewEngine;
+
+  /// Sets the [ViewEngine] before [initialize] / [serve].
+  set viewEngine(ViewEngine? value) {
+    _ensureMutable();
+    _viewEngine = value;
+  }
+
+  /// Configured OpenTelemetry-compatible [Tracer], if any.
+  Tracer? get tracer => _tracer;
 
   /// The application's DI container (valid after [initialize]).
   DiContainer get container => _container;
@@ -96,6 +121,15 @@ final class SerinusApplication {
     return scope;
   }
 
+  /// Compiled microservice RPC/event dispatcher (valid after [initialize]).
+  MicroserviceDispatcher get microservices {
+    final d = _microserviceDispatcher;
+    if (d == null) {
+      throw StateError('Application has not been initialized yet.');
+    }
+    return d;
+  }
+
   /// Unmodifiable list of every registered route for OpenAPI 3.1 / tooling
   /// introspection (valid after [initialize]).
   List<RegisteredRoute> get routes =>
@@ -106,6 +140,14 @@ final class SerinusApplication {
   String get host => engine.host;
   int get port => engine.port;
 
+  /// Base URL of the bound HTTP server (e.g. `http://127.0.0.1:3000`).
+  String get url {
+    final formattedHost = host.contains(':') && !host.startsWith('[')
+        ? '[$host]'
+        : host;
+    return '${engine.isSecure ? 'https' : 'http'}://$formattedHost:$port';
+  }
+
   // ---------------------------------------------------------------------------
   // Global pipeline configuration (must be called before initialize/serve)
   // ---------------------------------------------------------------------------
@@ -113,8 +155,8 @@ final class SerinusApplication {
   void _ensureMutable() {
     if (_initialized) {
       throw StateError(
-        'Cannot register middlewares, guards, hooks, or filters after '
-        'initialize() has been called.',
+        'Cannot register middlewares, guards, hooks, filters, tracer, or '
+        'viewEngine after initialize() has been called.',
       );
     }
   }
@@ -173,6 +215,24 @@ final class SerinusApplication {
     _globalExceptionFilters.add(filter);
   }
 
+  /// Attaches an OpenTelemetry-compatible [Tracer] for request and RPC spans.
+  void useTracer(Tracer tracer) {
+    _ensureMutable();
+    _tracer = tracer;
+  }
+
+  /// Connects a microservice [TransportAdapter] to create a hybrid HTTP +
+  /// microservice application. Started automatically by [serve] or explicitly
+  /// via [startAllMicroservices].
+  void connectMicroservice(TransportAdapter transport) {
+    if (_microservicesStarted) {
+      throw StateError(
+        'Cannot connect microservices after startAllMicroservices()/serve().',
+      );
+    }
+    _microservices.add(transport);
+  }
+
   /// Resolves a singleton provider from the root module scope (after [initialize]).
   T read<T extends Object>() => rootScope.read<T>();
 
@@ -189,6 +249,12 @@ final class SerinusApplication {
     if (_initialized) return;
 
     _rootScope = await _container.initialize(entrypoint);
+
+    for (final (_, instance) in _container.singletons) {
+      if (instance is SseRegistry) {
+        instance.jsonCodec ??= _codecs.jsonCodec;
+      }
+    }
 
     _router = VersionedRouter<CompiledRoute>(
       versioning: versioning,
@@ -215,29 +281,38 @@ final class SerinusApplication {
       );
     }
 
-    _registeredRoutes.addAll(
-      compileApplicationRoutes(
-        container: _container,
-        router: _router,
-        codecs: _codecs,
-        outerGlobal: outerGlobal,
-        innerGlobal: innerGlobal,
-        globalExceptionFilters: _globalExceptionFilters,
-      ),
+    final compiled = compileApplicationRoutes(
+      container: _container,
+      router: _router,
+      codecs: _codecs,
+      outerGlobal: outerGlobal,
+      innerGlobal: innerGlobal,
+      globalExceptionFilters: _globalExceptionFilters,
+    );
+    _registeredRoutes.addAll(compiled.routes);
+
+    _microserviceDispatcher = MicroserviceDispatcher.fromControllers(
+      controllers: compiled.controllers,
+      codecs: _codecs,
+      tracer: _tracer,
     );
 
-    for (final (scope, route) in platform.mountWebSocketGateways(
+    _wsHandle = platform.mountWebSocketGateways(
       container: _container,
       engine: engine,
+      codecs: _codecs,
       globalPrefix: globalPrefix,
       trailingSlashPolicy: trailingSlashPolicy,
       jsonCodec: _codecs.jsonCodec,
-    )) {
+    );
+
+    for (final (scope, route) in _wsHandle.routes) {
       _router.add(
         route.method,
         route.fullPath,
         CompiledRoute(
           moduleScope: scope,
+          routePattern: route.fullPath,
           metadata: route.metadata,
           pipeline: (_) => _upgradeRequiredResponse,
         ),
@@ -249,13 +324,33 @@ final class SerinusApplication {
     _initialized = true;
   }
 
-  /// Initializes (if needed) and begins accepting HTTP requests on [engine],
-  /// then invokes [OnApplicationReady] hooks across all modules and singletons.
+  /// Starts all connected microservice [TransportAdapter]s (initializing the
+  /// application first if needed). Idempotent if already started.
+  Future<void> startAllMicroservices() async {
+    if (!_initialized) {
+      await initialize();
+    }
+    if (_microservicesStarted) return;
+    _microservicesStarted = true;
+    for (final transport in _microservices) {
+      await transport.start(_microserviceDispatcher!);
+      logger.info('Microservice transport "${transport.name}" started');
+    }
+  }
+
+  /// Initializes (if needed), starts any connected microservices and dedicated
+  /// WebSocket servers, begins accepting HTTP requests on [engine], logs the
+  /// bound [url], and invokes [OnApplicationReady] hooks.
   Future<void> serve() async {
     if (!_initialized) {
       await initialize();
     }
+    if (_microservices.isNotEmpty && !_microservicesStarted) {
+      await startAllMicroservices();
+    }
+    await _wsHandle.startDedicatedServers();
     await engine.start(_dispatch);
+    logger.info('Server listening on $url');
     await _container.notifyReady();
   }
 
@@ -274,7 +369,8 @@ final class SerinusApplication {
     );
   }
 
-  /// Gracefully drains active HTTP connections, cancels shutdown signal
+  /// Gracefully drains active HTTP connections, closes dedicated WebSocket
+  /// servers and microservice transports, cancels shutdown signal
   /// subscriptions, and disposes DI singletons in reverse order.
   Future<void> close({
     Duration drainTimeout = const Duration(seconds: 30),
@@ -286,6 +382,14 @@ final class SerinusApplication {
       await dispose();
     }
     _shutdownDisposers.clear();
+
+    await _wsHandle.closeDedicatedServers();
+    if (_microservicesStarted) {
+      for (final transport in _microservices) {
+        await transport.close();
+      }
+      _microservicesStarted = false;
+    }
 
     await engine.close(drainTimeout: drainTimeout);
     await _container.dispose();
@@ -309,9 +413,15 @@ final class SerinusApplication {
           normalizedPath: path,
           moduleScope: compiled.moduleScope,
           codecs: _codecs,
+          viewEngine: _viewEngine,
+          tracer: _tracer,
           metadata: compiled.metadata,
         );
-        return _executeWithScopeCleanup(ctx, compiled.pipeline);
+        return _executeWithScopeCleanup(
+          ctx,
+          compiled.pipeline,
+          routePattern: compiled.routePattern,
+        );
 
       case OptionsRoute(allowedMethods: final allowed):
         return _dispatchUnmatched(
@@ -355,25 +465,117 @@ final class SerinusApplication {
 
   FutureOr<Response> _executeWithScopeCleanup(
     RequestContext<Object?> ctx,
-    RouteHandler pipeline,
-  ) {
+    RouteHandler pipeline, {
+    String? routePattern,
+  }) {
+    final tracer = _tracer;
+    if (tracer == null) {
+      try {
+        final result = pipeline(ctx);
+        if (result is Future<Response>) {
+          return result.whenComplete(ctx.dispose);
+        }
+        final cleanup = ctx.dispose();
+        if (cleanup is Future<void>) {
+          return cleanup.then((_) => result);
+        }
+        return result;
+      } catch (_) {
+        final cleanup = ctx.dispose();
+        if (cleanup is Future<void>) {
+          unawaited(cleanup);
+        }
+        rethrow;
+      }
+    }
+
+    final span = _startRequestSpan(tracer, ctx, routePattern);
+    ctx.set(activeSpanKey, span);
+
     try {
       final result = pipeline(ctx);
       if (result is Future<Response>) {
-        return result.whenComplete(ctx.dispose);
+        return result.then(
+          (res) {
+            _finishSpanSuccess(span, res);
+            return res;
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            _finishSpanError(span, error, stackTrace);
+            Error.throwWithStackTrace(error, stackTrace);
+          },
+        ).whenComplete(ctx.dispose);
       }
+      _finishSpanSuccess(span, result);
       final cleanup = ctx.dispose();
       if (cleanup is Future<void>) {
         return cleanup.then((_) => result);
       }
       return result;
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _finishSpanError(span, error, stackTrace);
       final cleanup = ctx.dispose();
       if (cleanup is Future<void>) {
         unawaited(cleanup);
       }
       rethrow;
     }
+  }
+
+  static Span _startRequestSpan(
+    Tracer tracer,
+    RequestContext<Object?> ctx,
+    String? routePattern,
+  ) {
+    final req = ctx.request;
+    final method = req.method.value;
+    final traceHeaders = <String, String>{};
+    final tp = req.headers.first('traceparent');
+    if (tp != null) traceHeaders['traceparent'] = tp;
+    final ts = req.headers.first('tracestate');
+    if (ts != null) traceHeaders['tracestate'] = ts;
+    final bg = req.headers.first('baggage');
+    if (bg != null) traceHeaders['baggage'] = bg;
+
+    return tracer.startSpan(
+      routePattern != null ? '$method $routePattern' : method,
+      kind: SpanKind.server,
+      attributes: {
+        'http.request.method': method,
+        'url.path': ctx.normalizedPath,
+        'http.route': ?routePattern,
+      },
+      headers: traceHeaders,
+    );
+  }
+
+  static void _finishSpanSuccess(Span span, Response response) {
+    final code = response.status.code;
+    span.setAttribute('http.response.status_code', code);
+    if (code >= 500) {
+      span.setStatus(SpanStatusCode.error, response.status.reasonPhrase);
+    } else {
+      span.setStatus(SpanStatusCode.ok);
+    }
+    span.end();
+  }
+
+  static void _finishSpanError(Span span, Object error, StackTrace stackTrace) {
+    if (error is HttpException) {
+      final code = error.status.code;
+      span.setAttribute('http.response.status_code', code);
+      if (code >= 500) {
+        span.recordException(error, stackTrace);
+        span.setStatus(SpanStatusCode.error, error.message);
+      } else {
+        span.setStatus(SpanStatusCode.unset);
+      }
+    } else {
+      span.setAttribute('http.response.status_code', 500);
+      span.recordException(error, stackTrace);
+      span.setStatus(SpanStatusCode.error, error.toString());
+    }
+    span.end();
   }
 
   FutureOr<Response> _dispatchUnmatched(
@@ -387,9 +589,11 @@ final class SerinusApplication {
       normalizedPath: normalizedPath,
       moduleScope: _rootScope!,
       codecs: _codecs,
+      viewEngine: _viewEngine,
+      tracer: _tracer,
     );
     if (_unmatchedWrapper == null) {
-      return leaf(ctx);
+      return _executeWithScopeCleanup(ctx, leaf);
     }
 
     final outerGlobal = <MiddlewareFn>[

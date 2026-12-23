@@ -1,12 +1,13 @@
 import 'package:serinus/serinus.dart';
 
-class AppController extends Controller {
+import 'app_provider.dart';
 
-  AppController(): super('/') {
-    on(Route.get('/'), _handleHelloWorld);
+final class AppController extends Controller {
+  final AppProvider _appProvider = inject();
+
+  AppController() : super('/') {
+    get<String>('/', _handleHelloWorld);
   }
 
-  Future<String> _handleHelloWorld(RequestContext context) async {
-    return 'Hello, World!';
-  }
+  String _handleHelloWorld(HttpContext ctx) => _appProvider.sendHelloWorld();
 }

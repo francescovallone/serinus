@@ -6,12 +6,14 @@ import 'package:benchmarks/benchmarks.dart' as benchmarks;
 import 'package:benchmarks/shared/serinus_benchmark.dart';
 
 const _defaultRuns = 5;
+const _defaultWarmupSeconds = 3;
 const _defaultOutputDir = 'benchmarks/results';
 
 class _Config {
   _Config({
     required this.tag,
     required this.runs,
+    required this.warmupSeconds,
     required this.outputDir,
     required this.runId,
     required this.only,
@@ -19,16 +21,17 @@ class _Config {
 
   final String tag;
   final int runs;
+  final int warmupSeconds;
   final String outputDir;
   final String runId;
   final List<String> only;
 }
 
 class _Scenario {
-  _Scenario(this.name, this.runner);
+  _Scenario(this.name, this.factory);
 
   final String name;
-  final Future<Result?> Function() runner;
+  final SerinusBenchmark Function() factory;
 }
 
 Future<void> main(List<String> arguments) async {
@@ -46,11 +49,16 @@ Future<void> main(List<String> arguments) async {
 
   final results = <String, List<Result>>{};
   for (final scenario in selected) {
+    if (config.warmupSeconds > 0) {
+      await scenario.factory().warmup(
+        duration: Duration(seconds: config.warmupSeconds),
+      );
+    }
     stdout.writeln(
         'Running scenario ${scenario.name} for tag ${config.tag} (${config.runs} runs)...');
     final samples = <Result>[];
     for (var i = 0; i < config.runs; i++) {
-      final result = await scenario.runner();
+      final result = await scenario.factory().report();
       if (result != null) {
         samples.add(result);
       }
@@ -158,6 +166,7 @@ extension on double {
 
 _Config _parseArgs(List<String> args) {
   var runs = _defaultRuns;
+  var warmupSeconds = _defaultWarmupSeconds;
   var tag = 'dev';
   var outputDir = _defaultOutputDir;
   var runId = DateTime.now().toUtc().toIso8601String();
@@ -166,6 +175,12 @@ _Config _parseArgs(List<String> args) {
   for (final arg in args) {
     if (arg.startsWith('--runs=')) {
       runs = int.tryParse(arg.substring('--runs='.length)) ?? _defaultRuns;
+    } else if (arg.startsWith('--warmup=')) {
+      warmupSeconds =
+          int.tryParse(arg.substring('--warmup='.length)) ??
+          _defaultWarmupSeconds;
+    } else if (arg == '--no-warmup') {
+      warmupSeconds = 0;
     } else if (arg.startsWith('--tag=')) {
       tag = arg.substring('--tag='.length);
     } else if (arg.startsWith('--output-dir=')) {
@@ -180,6 +195,7 @@ _Config _parseArgs(List<String> args) {
   return _Config(
     tag: tag,
     runs: runs,
+    warmupSeconds: warmupSeconds,
     outputDir: outputDir,
     runId: runId,
     only: only,
@@ -187,10 +203,12 @@ _Config _parseArgs(List<String> args) {
 }
 
 final _scenarios = <_Scenario>[
-  _Scenario('serinus', () => benchmarks.SerinusAppBenchmark().report()),
-  _Scenario('serinus_koch', () => benchmarks.SerinusKochAppBenchmark().report()),
-  _Scenario('shelf', () => benchmarks.ShelfAppBenchmark().report()),
-  _Scenario('dart_frog', () => benchmarks.DartFrogAppBenchmark().report()),
-  _Scenario('relic', () => benchmarks.RelicAppBenchmark().report()),
-  _Scenario('dart_http', () => benchmarks.DartHttpAppBenchmark().report()),
+  _Scenario('serinus', benchmarks.SerinusAppBenchmark.new),
+  _Scenario('serinus_koch', benchmarks.SerinusKochAppBenchmark.new),
+  _Scenario('shelf', benchmarks.ShelfAppBenchmark.new),
+  _Scenario('dart_frog', benchmarks.DartFrogAppBenchmark.new),
+  _Scenario('relic', benchmarks.RelicAppBenchmark.new),
+  _Scenario('vania', benchmarks.VaniaAppBenchmark.new),
+  _Scenario('dox', benchmarks.DoxAppBenchmark.new),
+  _Scenario('dart_http', benchmarks.DartHttpAppBenchmark.new),
 ];

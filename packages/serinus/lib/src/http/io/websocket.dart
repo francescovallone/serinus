@@ -4,11 +4,29 @@ import 'dart:io' as io;
 import 'dart:math';
 
 import '../../../di.dart';
+import '../../app/codecs.dart';
+import '../../app/pipeline.dart';
+import '../../app/request_context.dart';
+import '../../router/atlas.dart';
 import '../body.dart';
 import '../problem_details.dart';
 import '../request.dart';
+import '../response.dart';
+
+/// Serializes outbound WebSocket payloads into `String` or `List<int>` frames.
+abstract interface class MessageSerializer<T> {
+  Object serialize(T data);
+}
+
+/// Deserializes inbound WebSocket frame data (`String` or `List<int>`).
+abstract interface class MessageDeserializer<T> {
+  T deserialize(Object? data);
+}
 
 /// Typed wrapper around an upgraded `dart:io` [io.WebSocket] connection.
+///
+/// Carries a lazy per-connection DI [RequestScope] (automatically disposed on
+/// disconnect) and a typed [ContextKey] attribute bag.
 final class WebSocketConnection {
   static final Random _random = Random.secure();
 
@@ -19,14 +37,27 @@ final class WebSocketConnection {
   final Request request;
 
   final io.WebSocket _socket;
+  final CodecRegistry? _codecs;
   final Codec<Object?, List<int>>? _jsonCodec;
+  final MessageSerializer<Object?>? _serializer;
+  final ModuleScope? _moduleScope;
+  RequestScope? _requestScope;
+  Map<ContextKey<Object?>, Object?>? _values;
 
   WebSocketConnection._({
     required this.id,
     required this.request,
     required this._socket,
-    this._jsonCodec,
-  });
+    CodecRegistry? codecs,
+    Codec<Object?, List<int>>? jsonCodec,
+    this._serializer,
+    this._moduleScope,
+    this._requestScope,
+    this._values,
+  }) : _codecs = codecs,
+       _jsonCodec = jsonCodec ?? codecs?.jsonCodec {
+    _requestScope?.bindLocal<WebSocketConnection>(this);
+  }
 
   static String _generateId() {
     final bytes = List<int>.generate(12, (_) => _random.nextInt(256));
@@ -53,6 +84,131 @@ final class WebSocketConnection {
   /// Close reason string once closed, if available.
   String? get closeReason => _socket.closeReason;
 
+  // ---------------------------------------------------------------------------
+  // Per-connection DI & typed ContextKey bag
+  // ---------------------------------------------------------------------------
+
+  ModuleScope? get moduleScope => _moduleScope;
+
+  RequestScope get requestScope {
+    final scope = _moduleScope;
+    if (scope == null) {
+      throw StateError(
+        'No ModuleScope attached to this WebSocketConnection.',
+      );
+    }
+    return _requestScope ??= scope.createRequestScope(
+      locals: {
+        TypeToken<Request>(): request,
+        TypeToken<WebSocketConnection>(): this,
+      },
+    );
+  }
+
+  T read<T extends Object>() => readKey<T>(TypeToken<T>());
+  T use<T extends Object>() => read<T>();
+
+  T readKey<T>(InjectionKey<T> key) {
+    final scope = _moduleScope;
+    if (scope == null) {
+      throw StateError(
+        'No ModuleScope attached to this WebSocketConnection.',
+      );
+    }
+    final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
+    if (hit) return value as T;
+    return requestScope.readKey<T>(key);
+  }
+
+  T? tryRead<T extends Object>() => tryReadKey<T>(TypeToken<T>());
+
+  T? tryReadKey<T>(InjectionKey<T> key) {
+    final scope = _moduleScope;
+    if (scope == null) return null;
+    final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
+    if (hit) return value;
+    return requestScope.tryReadKey<T>(key);
+  }
+
+  Future<T> readAsync<T extends Object>() => readKeyAsync<T>(TypeToken<T>());
+  Future<T> useAsync<T extends Object>() => readAsync<T>();
+
+  Future<T> readKeyAsync<T>(InjectionKey<T> key) {
+    final scope = _moduleScope;
+    if (scope == null) {
+      throw StateError(
+        'No ModuleScope attached to this WebSocketConnection.',
+      );
+    }
+    final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
+    if (hit) return Future<T>.value(value as T);
+    return requestScope.readKeyAsync<T>(key);
+  }
+
+  Future<T?> tryReadAsync<T extends Object>() =>
+      tryReadKeyAsync<T>(TypeToken<T>());
+
+  Future<T?> tryReadKeyAsync<T>(InjectionKey<T> key) {
+    final scope = _moduleScope;
+    if (scope == null) return Future<T?>.value();
+    final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
+    if (hit) return Future<T?>.value(value);
+    return requestScope.tryReadKeyAsync<T>(key);
+  }
+
+  void set<T>(ContextKey<T> key, T value) {
+    (_values ??= <ContextKey<Object?>, Object?>{})[key] = value;
+  }
+
+  T? get<T>(ContextKey<T> key) {
+    final map = _values;
+    if (map == null || !map.containsKey(key)) return null;
+    return map[key] as T;
+  }
+
+  T require<T>(ContextKey<T> key) {
+    final map = _values;
+    if (map == null || !map.containsKey(key)) {
+      throw StateError('Required ContextKey ${key.name} ($T) was not set.');
+    }
+    return map[key] as T;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sending frames
+  // ---------------------------------------------------------------------------
+
+  /// Sends [data] applying the gateway's [MessageSerializer] (if set) or
+  /// falling back to `String` / `List<int>` / `JsonEncodable` / `CodecRegistry`
+  /// JSON encoding.
+  void send(Object? data) {
+    if (isClosed) return;
+    final ser = _serializer;
+    if (ser != null) {
+      final encoded = ser.serialize(data);
+      if (encoded is String) {
+        sendText(encoded);
+      } else if (encoded is List<int>) {
+        sendBytes(encoded);
+      } else {
+        throw ArgumentError(
+          'MessageSerializer must return String or List<int>, got ${encoded.runtimeType}.',
+        );
+      }
+      return;
+    }
+    if (data is String) {
+      sendText(data);
+    } else if (data is List<int>) {
+      sendBytes(data);
+    } else if (data is JsonEncodable) {
+      sendJson(data.toJson());
+    } else {
+      final encoded = data != null ? _codecs?.tryEncode(data) : null;
+      sendJson(encoded ?? data);
+    }
+  }
+
   /// Sends a UTF-8 text frame.
   void sendText(String text) {
     if (!isClosed) _socket.add(text);
@@ -76,6 +232,13 @@ final class WebSocketConnection {
   /// Gracefully closes the WebSocket connection.
   Future<void> close([int? code, String? reason]) =>
       _socket.close(code, reason).then<void>((_) {});
+
+  Future<void> _disposeScope() async {
+    final scope = _requestScope;
+    if (scope != null && scope.hasInstances) {
+      await scope.dispose();
+    }
+  }
 }
 
 /// Tracks active [WebSocketConnection]s and named rooms for broadcasting.
@@ -166,6 +329,14 @@ final class WebSocketRegistry {
     }
   }
 
+  /// Sends [data] using each connection's serializer/codec encoding.
+  void broadcast(Object? data, {String? room, String? excludeId}) {
+    final targets = room != null ? roomMembers(room) : _connections.values;
+    for (final conn in targets) {
+      if (conn.id != excludeId) conn.send(data);
+    }
+  }
+
   /// Closes every active connection gracefully.
   Future<void> closeAll([int? code, String? reason]) async {
     final snapshot = List<WebSocketConnection>.of(_connections.values);
@@ -181,16 +352,44 @@ final class WebSocketRegistry {
 /// instance directly) and inject it from any route via `ctx.read<ChatGateway>()`
 /// or `ctx.use<ChatGateway>()`. Plain HTTP `GET` requests to [path] receive
 /// `426 Upgrade Required`, and active sockets close on shutdown.
+///
+/// Set [port] to bind this gateway on a dedicated listening socket separate
+/// from the main HTTP server (pass `port: 0` for an OS-assigned port, then read
+/// [boundPort] after `serve()`).
 abstract class WebSocketGateway extends Provider with OnApplicationShutdown {
   final String path;
+  final int? port;
+  final Object? host;
   final Duration? pingInterval;
   final WebSocketRegistry registry;
+  final MessageSerializer<Object?>? serializer;
+  final MessageDeserializer<Object?>? deserializer;
+
+  int? _boundPort;
 
   WebSocketGateway(
     this.path, {
+    this.port,
+    this.host,
     this.pingInterval,
+    this.serializer,
+    this.deserializer,
     WebSocketRegistry? registry,
   }) : registry = registry ?? WebSocketRegistry();
+
+  /// Actual bound port when running on a dedicated [port] (populated after
+  /// `serve()`, useful when `port: 0`).
+  int? get boundPort => _boundPort;
+
+  /// Internal setter used by `platform_io.dart` once a dedicated server binds.
+  void attachBoundPort(int? value) => _boundPort = value;
+
+  /// Upgrade-phase guards evaluated BEFORE [canUpgrade] and WebSocket upgrade.
+  List<Guard> get guards => const [];
+
+  /// Upgrade-phase exception filters handling errors thrown by [guards] or
+  /// [canUpgrade].
+  List<ExceptionFilter<Object>> get exceptionFilters => const [];
 
   /// Evaluated before upgrading. Return `false` for `403 Forbidden`, or throw
   /// any [HttpException] to reject with a custom status without upgrading.
@@ -208,6 +407,21 @@ abstract class WebSocketGateway extends Provider with OnApplicationShutdown {
     StackTrace stackTrace,
   ) {}
 
+  /// Sends [data] (applying [serializer] / `CodecRegistry`) to a specific
+  /// [clientId], a [room], or all connected clients.
+  void send(
+    Object? data, {
+    String? clientId,
+    String? room,
+    String? excludeId,
+  }) {
+    if (clientId != null) {
+      registry.getById(clientId)?.send(data);
+      return;
+    }
+    registry.broadcast(data, room: room, excludeId: excludeId);
+  }
+
   @override
   Future<void> onApplicationShutdown() =>
       registry.closeAll(io.WebSocketStatus.goingAway, 'Server shutting down');
@@ -218,11 +432,41 @@ Future<void> upgradeWebSocketGateway(
   WebSocketGateway gateway,
   Request request,
   io.HttpRequest rawRequest, {
+  required ModuleScope moduleScope,
+  required CodecRegistry codecs,
   Codec<Object?, List<int>>? jsonCodec,
 }) async {
-  // Let DartIoHttpEngine._handleWithUpgrade serialize HttpException / errors.
-  if (!await gateway.canUpgrade(request)) {
-    throw const ForbiddenException('WebSocket upgrade forbidden');
+  final upgradeCtx = RequestContext.untyped(
+    request: request,
+    params: RouteParams.empty,
+    normalizedPath: request.rawPath,
+    moduleScope: moduleScope,
+    codecs: codecs,
+  );
+
+  try {
+    for (final guard in gateway.guards) {
+      final allowed = await guard.canActivate(upgradeCtx);
+      if (!allowed) {
+        throw guard.onDenied(upgradeCtx);
+      }
+    }
+
+    if (!await gateway.canUpgrade(request)) {
+      throw const ForbiddenException('WebSocket upgrade forbidden');
+    }
+  } catch (error, stackTrace) {
+    final filters = gateway.exceptionFilters;
+    for (var i = 0; i < filters.length; i++) {
+      final handled = await filters[i].tryHandle(upgradeCtx, error, stackTrace);
+      if (handled != null) {
+        await upgradeCtx.dispose();
+        await _writeRawResponse(rawRequest.response, handled);
+        return;
+      }
+    }
+    await upgradeCtx.dispose();
+    rethrow;
   }
 
   // Ownership transfers to `WebSocketConnection` (closed by client/registry).
@@ -239,10 +483,35 @@ Future<void> upgradeWebSocketGateway(
     id: WebSocketConnection._generateId(),
     request: request,
     socket: upgraded,
+    codecs: codecs,
     jsonCodec: jsonCodec ?? gateway.registry.jsonCodec,
+    serializer: gateway.serializer,
+    moduleScope: moduleScope,
+    requestScope: upgradeCtx.existingRequestScope,
+    values: upgradeCtx.existingValues,
   );
   gateway.registry.add(connection);
   unawaited(_runGateway(gateway, connection));
+}
+
+Future<void> _writeRawResponse(io.HttpResponse ioRes, Response response) async {
+  ioRes.statusCode = response.status.code;
+  for (final entry in response.headers.entries) {
+    for (final value in entry.value) {
+      ioRes.headers.add(entry.key, value, preserveHeaderCase: false);
+    }
+  }
+  final body = response.body;
+  switch (body) {
+    case EmptyBody():
+      if (!response.status.forbidsBody) ioRes.contentLength = 0;
+    case BytesBody(bytes: final bytes):
+      ioRes.contentLength = bytes.length;
+      ioRes.add(bytes);
+    case StreamBody(stream: final stream):
+      await ioRes.addStream(stream);
+  }
+  await ioRes.close();
 }
 
 Future<void> _runGateway(
@@ -251,8 +520,10 @@ Future<void> _runGateway(
 ) async {
   try {
     await gateway.onConnect(socket);
+    final deserializer = gateway.deserializer;
     await for (final data in socket.messages) {
-      await gateway.onMessage(socket, data);
+      final decoded = deserializer != null ? deserializer.deserialize(data) : data;
+      await gateway.onMessage(socket, decoded);
     }
   } catch (error, st) {
     await gateway.onError(socket, error, st);
@@ -263,6 +534,10 @@ Future<void> _runGateway(
       );
     }
   } finally {
-    await gateway.onDisconnect(socket);
+    try {
+      await gateway.onDisconnect(socket);
+    } finally {
+      await socket._disposeScope();
+    }
   }
 }

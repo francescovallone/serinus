@@ -281,6 +281,7 @@ abstract class Controller {
                   defaultStatus: defaultStatus,
                   codecs: ctx.codecs,
                   mutator: ctx.existingResponseMutator,
+                  context: ctx,
                 ),
               );
             }
@@ -290,6 +291,7 @@ abstract class Controller {
               defaultStatus: defaultStatus,
               codecs: ctx.codecs,
               mutator: ctx.existingResponseMutator,
+              context: ctx,
             );
           },
         ),
@@ -315,6 +317,7 @@ abstract class Controller {
         defaultStatus: defaultStatus,
         codecs: ctx.codecs,
         mutator: typedCtx.existingResponseMutator ?? ctx.existingResponseMutator,
+        context: typedCtx,
       );
     }
 

@@ -3,7 +3,23 @@ import 'dart:convert';
 import '../../di.dart';
 import '../../http.dart';
 import '../../router.dart';
+import 'codecs.dart';
 import 'route.dart';
+
+/// Lifecycle handle for mounted WebSocket gateways (no-op on non-`dart:io`).
+final class WebSocketMountHandle {
+  final List<(ModuleScope, RegisteredRoute)> routes;
+  final Future<void> Function() startDedicatedServers;
+  final Future<void> Function() closeDedicatedServers;
+
+  const WebSocketMountHandle({
+    this.routes = const [],
+    this.startDedicatedServers = _noop,
+    this.closeDedicatedServers = _noop,
+  });
+
+  static Future<void> _noop() async {}
+}
 
 /// Creates the default [HttpEngine] when none is explicitly provided.
 HttpEngine createDefaultHttpEngine({
@@ -23,13 +39,14 @@ HttpEngine createDefaultHttpEngine({
 }
 
 /// No-op on non-`dart:io` platforms where `WebSocketGateway` is unavailable.
-List<(ModuleScope, RegisteredRoute)> mountWebSocketGateways({
+WebSocketMountHandle mountWebSocketGateways({
   required DiContainer container,
   required HttpEngine engine,
+  required CodecRegistry codecs,
   GlobalPrefix? globalPrefix,
   TrailingSlashPolicy trailingSlashPolicy = TrailingSlashPolicy.strict,
   Codec<Object?, List<int>>? jsonCodec,
-}) => const [];
+}) => const WebSocketMountHandle();
 
 /// Registers OS shutdown signal hooks when supported by the host runtime.
 ///

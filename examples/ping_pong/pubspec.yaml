@@ -1,11 +1,10 @@
 name: ping_pong
-description: example
+description: Serinus v3 ping_pong example
 publish_to: none
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
+  sdk: '>=3.13.0 <4.0.0'
 
 dependencies:
-  serinus: 
+  serinus:
     path: ../../packages/serinus
-  

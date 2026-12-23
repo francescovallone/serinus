@@ -38,6 +38,7 @@ abstract interface class HttpEngine {
   Future<void> close({Duration drainTimeout = const Duration(seconds: 30)});
 
   bool get isRunning;
+  bool get isSecure;
   String get host;
   int get port;
 }
@@ -87,6 +88,9 @@ final class InMemoryHttpEngine implements HttpEngine {
 
   @override
   bool get isRunning => _running;
+
+  @override
+  bool get isSecure => false;
 
   @override
   String get host => 'localhost';

@@ -56,6 +56,11 @@ sealed class ProviderBinding<T> {
     this.onDispose,
   });
 
+  /// Whether an [onDispose] callback was registered (safe to check from erased
+  /// `ProviderBinding<Object?>` call sites without triggering contravariant
+  /// `Disposer<T>` casts).
+  bool get hasDisposer => onDispose != null;
+
   /// Invokes [onDispose] in a type-safe manner from erased call sites.
   FutureOr<void> invokeDisposer(Object? instance) {
     final disposer = onDispose;
@@ -89,15 +94,18 @@ final class SyncFactoryBinding<T> extends ProviderBinding<T> {
   });
 }
 
-/// Binds an asynchronous singleton factory resolved during `initialize()`.
+/// Binds an asynchronous factory with configurable [lifetime] (`singleton`
+/// resolved during `initialize()`, `scoped` resolved per `RequestScope`, or
+/// `transient` resolved fresh on every `readAsync()`).
 final class AsyncFactoryBinding<T> extends ProviderBinding<T> {
   final Future<T> Function(DependencyRef ref) create;
 
   const AsyncFactoryBinding({
     required super.key,
     required this.create,
+    super.lifetime = ProviderLifetime.singleton,
     super.onDispose,
-  }) : super(lifetime: ProviderLifetime.singleton);
+  });
 }
 
 /// Binds an abstract interface or token [key] polymorphically to [targetKey],
@@ -172,14 +180,49 @@ abstract class Provider {
     onDispose: onDispose,
   );
 
+  /// Registers an asynchronous request-scoped provider (one instance per HTTP
+  /// request / connection via `readAsync()`, automatically disposed when the
+  /// request completes).
+  static ProviderBinding<T> asyncScoped<T>(
+    Future<T> Function(DependencyRef ref) create, {
+    Token<T>? token,
+    Disposer<T>? onDispose,
+  }) => AsyncFactoryBinding<T>(
+    key: token ?? TypeToken<T>(),
+    create: create,
+    lifetime: ProviderLifetime.scoped,
+    onDispose: onDispose,
+  );
+
   /// Registers a transient provider (fresh instance on every `read()`).
+  ///
+  /// When resolved inside a `RequestScope` and implementing `Disposable` or
+  /// providing [onDispose], instances are disposed when the request completes.
   static ProviderBinding<T> transient<T>(
     T Function(DependencyRef ref) create, {
     Token<T>? token,
+    Disposer<T>? onDispose,
   }) => SyncFactoryBinding<T>(
     key: token ?? TypeToken<T>(),
     create: create,
     lifetime: ProviderLifetime.transient,
+    onDispose: onDispose,
+  );
+
+  /// Registers an asynchronous transient provider (fresh instance on every
+  /// `readAsync()`).
+  ///
+  /// When resolved inside a `RequestScope` and implementing `Disposable` or
+  /// providing [onDispose], instances are disposed when the request completes.
+  static ProviderBinding<T> asyncTransient<T>(
+    Future<T> Function(DependencyRef ref) create, {
+    Token<T>? token,
+    Disposer<T>? onDispose,
+  }) => AsyncFactoryBinding<T>(
+    key: token ?? TypeToken<T>(),
+    create: create,
+    lifetime: ProviderLifetime.transient,
+    onDispose: onDispose,
   );
 
   /// Aliases interface/token [TBase] (or [token]) to another registered
@@ -250,13 +293,48 @@ ProviderBinding<T> provideScoped<T>(
   onDispose: onDispose,
 );
 
+/// Registers an async request-scoped dependency (1 per HTTP request via
+/// `ctx.readAsync<T>()`, automatically disposed when the request completes).
+///
+/// ```dart
+/// provideAsyncScoped<DbTransaction>((ref) async {
+///   final db = ref.read<Database>();
+///   return db.beginTransaction();
+/// }, onDispose: (tx) => tx.close())
+/// ```
+ProviderBinding<T> provideAsyncScoped<T>(
+  Future<T> Function(DependencyRef ref) factory, {
+  Token<T>? token,
+  Disposer<T>? onDispose,
+}) => Provider.asyncScoped<T>(
+  factory,
+  token: token,
+  onDispose: onDispose,
+);
+
 /// Registers a transient dependency (fresh instance per `inject()`/`read()`).
+///
+/// If resolved within a `RequestScope` and [onDispose] is provided or [T]
+/// implements `Disposable`, each created instance is disposed at request end.
 ProviderBinding<T> provideTransient<T>(
   T Function() factory, {
   Token<T>? token,
+  Disposer<T>? onDispose,
 }) => Provider.transient<T>(
   (_) => factory(),
   token: token,
+  onDispose: onDispose,
+);
+
+/// Registers an async transient dependency (fresh instance per `readAsync()`).
+ProviderBinding<T> provideAsyncTransient<T>(
+  Future<T> Function(DependencyRef ref) factory, {
+  Token<T>? token,
+  Disposer<T>? onDispose,
+}) => Provider.asyncTransient<T>(
+  factory,
+  token: token,
+  onDispose: onDispose,
 );
 
 /// Registers a pre-built value under a typed [token] or its [Type].

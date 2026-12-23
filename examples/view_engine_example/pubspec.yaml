@@ -1,14 +1,12 @@
 name: view_engine_example
-description: "A new Serinus application"
+description: "A Serinus v3 view engine example application"
 version: 1.0.0
 publish_to: 'none'
 
-
 environment:
-  sdk: '>=3.7.0 <4.0.0'
+  sdk: '>=3.13.0 <4.0.0'
 
 dependencies:
   mustachex: ^1.0.0
   serinus:
     path: ../../packages/serinus
-  

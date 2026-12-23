@@ -191,6 +191,11 @@ final class NotAcceptableException extends HttpException {
     : super(status: StatusCode.notAcceptable, message: message);
 }
 
+final class RequestTimeoutException extends HttpException {
+  const RequestTimeoutException([String message = 'Request Timeout'])
+    : super(status: StatusCode.requestTimeout, message: message);
+}
+
 final class ConflictException extends HttpException {
   const ConflictException([String message = 'Conflict'])
     : super(status: StatusCode.conflict, message: message);
@@ -296,7 +301,36 @@ final class NotImplementedException extends HttpException {
     : super(status: StatusCode.notImplemented, message: message);
 }
 
+final class BadGatewayException extends HttpException {
+  const BadGatewayException([String message = 'Bad Gateway'])
+    : super(status: StatusCode.badGateway, message: message);
+}
+
 final class ServiceUnavailableException extends HttpException {
   const ServiceUnavailableException([String message = 'Service Unavailable'])
     : super(status: StatusCode.serviceUnavailable, message: message);
 }
+
+final class GatewayTimeoutException extends HttpException {
+  const GatewayTimeoutException([String message = 'Gateway Timeout'])
+    : super(status: StatusCode.gatewayTimeout, message: message);
+}
+
+final class HttpVersionNotSupportedException extends HttpException {
+  const HttpVersionNotSupportedException([
+    String message = 'HTTP Version Not Supported',
+  ]) : super(status: StatusCode.httpVersionNotSupported, message: message);
+}
+
+// =============================================================================
+// v2 Migration Aliases
+// =============================================================================
+
+@Deprecated('Use HttpException instead.')
+typedef SerinusException = HttpException;
+
+@Deprecated('Use ContentTooLargeException instead.')
+typedef PayloadTooLargeException = ContentTooLargeException;
+
+@Deprecated('Use UnprocessableContentException instead.')
+typedef UnprocessableEntityException = UnprocessableContentException;

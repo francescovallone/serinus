@@ -1,11 +1,31 @@
 import 'package:serinus/serinus.dart';
 
-class AppController extends Controller {
+import 'app_provider.dart';
+
+final class GreetingPage implements Renderable {
+  final String greeting;
+  const GreetingPage(this.greeting);
+
+  @override
+  Response render(RequestContext<Object?> ctx) =>
+      Response.html('<h1>$greeting</h1>');
+}
+
+final class AppController extends Controller {
+  final AppProvider _appProvider = inject();
+
   AppController() : super('/') {
-    on(Route.get('/'), _handleHelloWorld);
+    get<View>('/', _handleHelloWorld);
+    get<View>('/negotiated', _handleNegotiated);
+    get<Renderable>('/typed', _handleTyped);
   }
 
-  Future<View> _handleHelloWorld(RequestContext context) async {
-    return View.template('index', {'string': 'Hello world'});
-  }
+  View _handleHelloWorld(HttpContext ctx) =>
+      View.template('index', {'string': _appProvider.sendHelloWorld()});
+
+  View _handleNegotiated(HttpContext ctx) =>
+      View.negotiated('index', {'string': _appProvider.sendHelloWorld()});
+
+  Renderable _handleTyped(HttpContext ctx) =>
+      GreetingPage(_appProvider.sendHelloWorld());
 }

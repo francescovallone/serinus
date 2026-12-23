@@ -5,6 +5,22 @@ import 'dart:io' as io;
 import '../../io.dart';
 import '../http/io/websocket.dart' show upgradeWebSocketGateway;
 
+/// Lifecycle handle for mounted WebSocket gateways (including any gateways
+/// configured on a dedicated `port`).
+final class WebSocketMountHandle {
+  final List<(ModuleScope, RegisteredRoute)> routes;
+  final Future<void> Function() startDedicatedServers;
+  final Future<void> Function() closeDedicatedServers;
+
+  const WebSocketMountHandle({
+    this.routes = const [],
+    this.startDedicatedServers = _noop,
+    this.closeDedicatedServers = _noop,
+  });
+
+  static Future<void> _noop() async {}
+}
+
 /// Creates the default `dart:io` [DartIoHttpEngine] on VM / Native platforms.
 HttpEngine createDefaultHttpEngine({
   Object? host,
@@ -36,33 +52,58 @@ HttpEngine createDefaultHttpEngine({
 }
 
 /// Discovers singleton [WebSocketGateway] providers in [container], attaches
-/// their upgrade handler when [engine] is a [DartIoHttpEngine], and returns
-/// route metadata to register on the application router.
-List<(ModuleScope, RegisteredRoute)> mountWebSocketGateways({
+/// shared-port gateways to [engine] (when `DartIoHttpEngine`), and prepares
+/// dedicated `io.HttpServer` listeners for gateways specifying a custom `port`.
+WebSocketMountHandle mountWebSocketGateways({
   required DiContainer container,
   required HttpEngine engine,
+  required CodecRegistry codecs,
   GlobalPrefix? globalPrefix,
   TrailingSlashPolicy trailingSlashPolicy = TrailingSlashPolicy.strict,
   Codec<Object?, List<int>>? jsonCodec,
 }) {
-  final gatewaysByPath = <String, WebSocketGateway>{};
+  final sharedByPath = <String, (ModuleScope, WebSocketGateway)>{};
+  final dedicatedByPort = <int, Map<String, (ModuleScope, WebSocketGateway)>>{};
+  final dedicatedHostByPort = <int, Object>{};
   final routes = <(ModuleScope, RegisteredRoute)>[];
 
   for (final (scope, instance) in container.singletons) {
     if (instance is! WebSocketGateway) continue;
+    instance.registry.jsonCodec ??= jsonCodec;
+
+    if (instance.port != null) {
+      final gwPort = instance.port!;
+      final normalized = PathNormalizer.normalizePattern(
+        instance.path,
+        trailingSlash: trailingSlashPolicy,
+      );
+      final portMap = dedicatedByPort.putIfAbsent(gwPort, () => {});
+      if (portMap.containsKey(normalized)) {
+        throw StateError(
+          'Duplicate WebSocketGateway path "$normalized" on port $gwPort '
+          '(${portMap[normalized]!.$2.runtimeType} and ${instance.runtimeType}).',
+        );
+      }
+      portMap[normalized] = (scope, instance);
+      dedicatedHostByPort.putIfAbsent(
+        gwPort,
+        () => instance.host ?? io.InternetAddress.loopbackIPv4,
+      );
+      continue;
+    }
+
     final normalized = PathNormalizer.normalizePattern(
       globalPrefix?.apply(instance.path) ?? instance.path,
       trailingSlash: trailingSlashPolicy,
     );
-    final existing = gatewaysByPath[normalized];
+    final existing = sharedByPath[normalized];
     if (existing != null) {
       throw StateError(
         'Duplicate WebSocketGateway path "$normalized" '
-        '(${existing.runtimeType} and ${instance.runtimeType}).',
+        '(${existing.$2.runtimeType} and ${instance.runtimeType}).',
       );
     }
-    gatewaysByPath[normalized] = instance;
-    instance.registry.jsonCodec ??= jsonCodec;
+    sharedByPath[normalized] = (scope, instance);
     routes.add((
       scope,
       RegisteredRoute(
@@ -76,11 +117,9 @@ List<(ModuleScope, RegisteredRoute)> mountWebSocketGateways({
     ));
   }
 
-  if (gatewaysByPath.isEmpty) return const [];
-
   // Skip attaching onUpgrade for non-dart:io engines (e.g. InMemoryHttpEngine)
   // so HTTP routes and GraphInspector stay testable without sockets.
-  if (engine is DartIoHttpEngine) {
+  if (sharedByPath.isNotEmpty && engine is DartIoHttpEngine) {
     Future<bool> gatewayHandler(Request request, io.HttpRequest raw) async {
       if (!io.WebSocketTransformer.isUpgradeRequest(raw)) return false;
       final parsed = PathNormalizer.normalize(
@@ -88,12 +127,15 @@ List<(ModuleScope, RegisteredRoute)> mountWebSocketGateways({
         trailingSlash: trailingSlashPolicy,
       );
       if (parsed is! NormalizedPath) return false;
-      final gateway = gatewaysByPath[parsed.path];
-      if (gateway == null) return false;
+      final match = sharedByPath[parsed.path];
+      if (match == null) return false;
+      final (scope, gateway) = match;
       await upgradeWebSocketGateway(
         gateway,
         request,
         raw,
+        moduleScope: scope,
+        codecs: codecs,
         jsonCodec: jsonCodec,
       );
       return true;
@@ -106,7 +148,110 @@ List<(ModuleScope, RegisteredRoute)> mountWebSocketGateways({
             await gatewayHandler(req, raw) || await previous(req, raw);
   }
 
-  return routes;
+  if (dedicatedByPort.isEmpty) {
+    return WebSocketMountHandle(routes: routes);
+  }
+
+  final activeServers = <io.HttpServer>[];
+
+  Future<void> startDedicated() async {
+    if (activeServers.isNotEmpty) return;
+    for (final entry in dedicatedByPort.entries) {
+      final port = entry.key;
+      final gateways = entry.value;
+      final bindHost = dedicatedHostByPort[port]!;
+      final server = await io.HttpServer.bind(bindHost, port);
+      activeServers.add(server);
+      for (final (_, gw) in gateways.values) {
+        gw.attachBoundPort(server.port);
+      }
+
+      unawaited(
+        server.forEach((raw) async {
+          final headers = _headersFromIo(raw.headers);
+          final method = HttpMethod.tryParse(raw.method) ?? HttpMethod.get;
+          final request = Request(
+            method: method,
+            uri: raw.uri,
+            headers: headers,
+            protocolVersion: raw.protocolVersion,
+          );
+          final parsed = PathNormalizer.normalize(
+            request.rawPath,
+            trailingSlash: trailingSlashPolicy,
+          );
+          final match = parsed is NormalizedPath ? gateways[parsed.path] : null;
+          if (match == null) {
+            raw.response.statusCode = StatusCode.notFound.code;
+            await raw.response.close();
+            return;
+          }
+          if (!io.WebSocketTransformer.isUpgradeRequest(raw)) {
+            raw.response.statusCode = StatusCode.upgradeRequired.code;
+            raw.response.headers.set(HeaderNames.upgrade, 'websocket');
+            raw.response.headers.set(HeaderNames.connection, 'Upgrade');
+            await raw.response.close();
+            return;
+          }
+          final (scope, gateway) = match;
+          try {
+            await upgradeWebSocketGateway(
+              gateway,
+              request,
+              raw,
+              moduleScope: scope,
+              codecs: codecs,
+              jsonCodec: jsonCodec,
+            );
+          } on HttpException catch (e) {
+            final errRes = Response.fromException(
+              e,
+              instance: request.rawPath,
+              codec: jsonCodec,
+            );
+            raw.response.statusCode = errRes.status.code;
+            for (final h in errRes.headers.entries) {
+              for (final v in h.value) {
+                raw.response.headers.add(h.key, v, preserveHeaderCase: false);
+              }
+            }
+            if (errRes.body case BytesBody(bytes: final bytes)) {
+              raw.response.contentLength = bytes.length;
+              raw.response.add(bytes);
+            }
+            await raw.response.close();
+          }
+        }),
+      );
+    }
+  }
+
+  Future<void> closeDedicated() async {
+    final snapshot = List<io.HttpServer>.of(activeServers);
+    activeServers.clear();
+    for (final entry in dedicatedByPort.values) {
+      for (final (_, gw) in entry.values) {
+        gw.attachBoundPort(null);
+      }
+    }
+    await Future.wait(snapshot.map((s) => s.close(force: true)));
+  }
+
+  return WebSocketMountHandle(
+    routes: routes,
+    startDedicatedServers: startDedicated,
+    closeDedicatedServers: closeDedicated,
+  );
+}
+
+Headers _headersFromIo(io.HttpHeaders raw) {
+  final map = <String, List<String>>{};
+  raw.forEach((name, values) {
+    if (values.isNotEmpty) {
+      map[name.toLowerCase()] = List<String>.unmodifiable(values);
+    }
+  });
+  return Headers.fromMulti(map);
 }
 
 /// Registers clean `SIGINT` (and `SIGTERM` on POSIX) shutdown signal hooks on

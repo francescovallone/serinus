@@ -8,22 +8,45 @@ import 'provider.dart';
 import 'token.dart';
 
 /// Per-request / per-connection scope holding [ProviderLifetime.scoped]
-/// instances lazily.
+/// instances, per-scope local bindings (e.g. `Request`, `RequestContext`), and
+/// disposable transient instances lazily.
 ///
-/// Zero map allocation occurs for requests that never read a scoped provider!
-/// Call [dispose] in `finally` when the request completes to cleanly release
-/// request-scoped resources (such as DB transactions) in reverse creation order.
+/// Zero map allocation occurs for requests that never read a scoped or
+/// disposable transient provider! Call [dispose] in `finally` when the request
+/// completes to cleanly release resources in reverse creation order.
 final class RequestScope implements DependencyRef {
   final ModuleScope moduleScope;
+  Map<InjectionKey<Object?>, Object?>? _locals;
   Map<InjectionKey<Object?>, Object?>? _scopedInstances;
+  Map<InjectionKey<Object?>, Future<Object?>>? _inFlightScoped;
   List<(_BoundEntry, Object?)>? _disposables;
   bool _disposed = false;
 
-  RequestScope(this.moduleScope);
+  RequestScope(
+    this.moduleScope, {
+    Map<InjectionKey<Object?>, Object?>? locals,
+  }) : _locals = locals == null ? null : Map<InjectionKey<Object?>, Object?>.of(locals);
 
-  /// Whether any scoped provider was actually instantiated in this request.
+  /// Binds a request-local value (such as the current `Request` or
+  /// `RequestContext`) visible to scoped and transient providers in this scope.
+  void bindLocal<T>(T value, {Token<T>? token}) {
+    if (_disposed) {
+      throw DiError('Cannot bind local value on a disposed RequestScope');
+    }
+    (_locals ??= <InjectionKey<Object?>, Object?>{})[token ?? TypeToken<T>()] =
+        value;
+  }
+
+  bool _hasLocal(InjectionKey<Object?> key) =>
+      _locals != null && _locals!.containsKey(key);
+
+  T _getLocal<T>(InjectionKey<T> key) => _locals![key] as T;
+
+  /// Whether any scoped or disposable transient provider was instantiated in
+  /// this scope.
   bool get hasInstances =>
-      _scopedInstances != null && _scopedInstances!.isNotEmpty;
+      (_scopedInstances != null && _scopedInstances!.isNotEmpty) ||
+      (_disposables != null && _disposables!.isNotEmpty);
 
   @override
   T read<T extends Object>() => readKey<T>(TypeToken<T>());
@@ -42,6 +65,7 @@ final class RequestScope implements DependencyRef {
   @override
   T? tryReadKey<T>(InjectionKey<T> key) {
     if (_disposed) return null;
+    if (_hasLocal(key)) return _getLocal<T>(key);
     if (!moduleScope.canResolveKey(key)) return null;
     return moduleScope._resolveSync<T>(key, requestScope: this);
   }
@@ -57,6 +81,26 @@ final class RequestScope implements DependencyRef {
     return moduleScope._resolveAsync<T>(key, requestScope: this);
   }
 
+  /// Asynchronously resolves [key], returning `null` if absent or disposed.
+  Future<T?> tryReadKeyAsync<T>(InjectionKey<T> key) async {
+    if (_disposed) return null;
+    if (_hasLocal(key)) return _getLocal<T>(key);
+    if (!moduleScope.canResolveKey(key)) return null;
+    return moduleScope._resolveAsync<T>(key, requestScope: this);
+  }
+
+  bool _hasScopedInstance(InjectionKey<Object?> key) =>
+      _scopedInstances != null && _scopedInstances!.containsKey(key);
+
+  Object? _getScopedInstance(InjectionKey<Object?> key) =>
+      _scopedInstances![key];
+
+  void _trackDisposable(_BoundEntry entry, Object? instance) {
+    if (entry.binding.hasDisposer || instance is Disposable) {
+      (_disposables ??= <(_BoundEntry, Object?)>[]).add((entry, instance));
+    }
+  }
+
   Object? _getOrCreateScoped(
     _BoundEntry entry,
     Object? Function() factory,
@@ -67,21 +111,47 @@ final class RequestScope implements DependencyRef {
     }
     final instance = factory();
     map[entry.binding.key] = instance;
-    if (entry.binding.onDispose != null || instance is Disposable) {
-      (_disposables ??= <(_BoundEntry, Object?)>[]).add((entry, instance));
-    }
+    _trackDisposable(entry, instance);
     return instance;
   }
 
-  /// Disposes all request-scoped instances created during this request in
-  /// reverse creation order.
+  Future<Object?> _getOrCreateScopedAsync(
+    _BoundEntry entry,
+    Future<Object?> Function() factory,
+  ) async {
+    final key = entry.binding.key;
+    final map = _scopedInstances ??= <InjectionKey<Object?>, Object?>{};
+    if (map.containsKey(key)) {
+      return map[key];
+    }
+    final inFlight = _inFlightScoped ??=
+        <InjectionKey<Object?>, Future<Object?>>{};
+    final existing = inFlight[key];
+    if (existing != null) return existing;
+
+    final future = factory();
+    inFlight[key] = future;
+    try {
+      final instance = await future;
+      map[key] = instance;
+      _trackDisposable(entry, instance);
+      return instance;
+    } finally {
+      unawaited(inFlight.remove(key));
+    }
+  }
+
+  /// Disposes all request-scoped and disposable transient instances created
+  /// during this request in reverse creation order.
   FutureOr<void> dispose() {
     if (_disposed) return null;
     _disposed = true;
     final list = _disposables;
-    if (list == null || list.isEmpty) return null;
     _disposables = null;
     _scopedInstances = null;
+    _inFlightScoped = null;
+    _locals = null;
+    if (list == null || list.isEmpty) return null;
     return _disposeList(list);
   }
 
@@ -153,8 +223,11 @@ final class ModuleScope implements DependencyRef {
     return (false, null);
   }
 
-  /// Creates a lightweight lazy [RequestScope] bound to this module.
-  RequestScope createRequestScope() => RequestScope(this);
+  /// Creates a lightweight lazy [RequestScope] bound to this module, with
+  /// optional request-local bindings (e.g. `Request`, `RequestContext`).
+  RequestScope createRequestScope({
+    Map<InjectionKey<Object?>, Object?>? locals,
+  }) => RequestScope(this, locals: locals);
 
   /// Instantiates a class/controller via [factory] inside this module's DI
   /// `Zone` so field initializers (`final UserRepo users = inject();`) resolve
@@ -187,6 +260,10 @@ final class ModuleScope implements DependencyRef {
     RequestScope? requestScope,
     List<InjectionKey<Object?>>? stack,
   }) {
+    if (requestScope != null && requestScope._hasLocal(key)) {
+      return requestScope._getLocal<T>(key);
+    }
+
     final entry = _visibleBindings[key];
     if (entry == null) {
       throw ProviderNotFoundError(key: key, scopeName: debugName);
@@ -224,6 +301,14 @@ final class ModuleScope implements DependencyRef {
           return target as T;
 
         case AsyncFactoryBinding():
+          if (binding.lifetime == ProviderLifetime.scoped) {
+            if (requestScope == null) {
+              throw ScopedProviderAccessError(key);
+            }
+            if (requestScope._hasScopedInstance(key)) {
+              return requestScope._getScopedInstance(key) as T;
+            }
+          }
           throw AsyncProviderAccessError(key);
 
         case SyncFactoryBinding():
@@ -253,7 +338,12 @@ final class ModuleScope implements DependencyRef {
               return instance as T;
 
             case ProviderLifetime.transient:
-              return runWithDependencyRef(ref, () => binding.create(ref)) as T;
+              final instance = runWithDependencyRef(
+                ref,
+                () => binding.create(ref),
+              );
+              requestScope?._trackDisposable(entry, instance);
+              return instance as T;
           }
       }
     } finally {
@@ -266,6 +356,10 @@ final class ModuleScope implements DependencyRef {
     RequestScope? requestScope,
     List<InjectionKey<Object?>>? stack,
   }) async {
+    if (requestScope != null && requestScope._hasLocal(key)) {
+      return requestScope._getLocal<T>(key);
+    }
+
     final entry = _visibleBindings[key];
     if (entry == null) {
       throw ProviderNotFoundError(key: key, scopeName: debugName);
@@ -301,23 +395,41 @@ final class ModuleScope implements DependencyRef {
           return target as T;
 
         case AsyncFactoryBinding():
-          if (entry.inFlightAsync != null) {
-            return (await entry.inFlightAsync!) as T;
-          }
           final ref = _ScopedDependencyRef(
             scope: entry.owner,
             requestScope: requestScope,
             stack: activeStack,
           );
-          final future = binding.create(ref);
-          entry.inFlightAsync = future;
-          try {
-            final instance = await future;
-            entry.setSingletonValue(instance);
-            container._recordInitialized(entry, instance);
-            return instance as T;
-          } finally {
-            entry.inFlightAsync = null;
+          switch (binding.lifetime) {
+            case ProviderLifetime.singleton:
+              if (entry.inFlightAsync != null) {
+                return (await entry.inFlightAsync!) as T;
+              }
+              final future = binding.create(ref);
+              entry.inFlightAsync = future;
+              try {
+                final instance = await future;
+                entry.setSingletonValue(instance);
+                container._recordInitialized(entry, instance);
+                return instance as T;
+              } finally {
+                entry.inFlightAsync = null;
+              }
+
+            case ProviderLifetime.scoped:
+              if (requestScope == null) {
+                throw ScopedProviderAccessError(key);
+              }
+              final instance = await requestScope._getOrCreateScopedAsync(
+                entry,
+                () => binding.create(ref),
+              );
+              return instance as T;
+
+            case ProviderLifetime.transient:
+              final instance = await binding.create(ref);
+              requestScope?._trackDisposable(entry, instance);
+              return instance as T;
           }
 
         case SyncFactoryBinding():
@@ -345,7 +457,12 @@ final class ModuleScope implements DependencyRef {
               );
               return instance as T;
             case ProviderLifetime.transient:
-              return runWithDependencyRef(ref, () => binding.create(ref)) as T;
+              final instance = runWithDependencyRef(
+                ref,
+                () => binding.create(ref),
+              );
+              requestScope?._trackDisposable(entry, instance);
+              return instance as T;
           }
       }
     } finally {
@@ -379,6 +496,9 @@ final class _ScopedDependencyRef implements DependencyRef {
 
   @override
   T? tryReadKey<T>(InjectionKey<T> key) {
+    if (requestScope != null && requestScope!._hasLocal(key)) {
+      return requestScope!._getLocal<T>(key);
+    }
     if (!scope.canResolveKey(key)) return null;
     return scope._resolveSync<T>(key, requestScope: requestScope, stack: stack);
   }

@@ -2,6 +2,7 @@ import '../../di.dart';
 
 import 'codecs.dart';
 import 'controller.dart';
+import 'middleware_consumer.dart';
 import 'pipeline.dart';
 
 /// Factory tear-off for DI-managed controller instantiation (`UsersController.new`).
@@ -51,6 +52,10 @@ class Module extends DiModule {
 
   @override
   bool get isAnonymousModule => runtimeType == Module;
+
+  /// Optional bootstrap hook for registering path-, method-, or
+  /// controller-scoped middlewares via [MiddlewareConsumer].
+  void configure(MiddlewareConsumer consumer) {}
 
   /// Collects module-level middlewares, guards, interceptors, and hooks.
   List<MiddlewareFn> collectModuleMiddlewares() {

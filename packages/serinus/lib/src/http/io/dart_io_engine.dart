@@ -107,6 +107,9 @@ final class DartIoHttpEngine implements HttpEngine {
   bool get isRunning => _server != null && !_draining;
 
   @override
+  bool get isSecure => securityContext != null;
+
+  @override
   String get host => _server?.address.address ?? bindAddress.toString();
 
   @override

@@ -1,10 +1,12 @@
-import 'package:serinus/serinus.dart';
+import 'package:serinus/io.dart';
 
-class EventsGateway extends WebSocketGateway {
+final class EventsGateway extends WebSocketGateway {
+  EventsGateway() : super('/ws');
 
   @override
-  Future<void> onMessage(data, WebSocketContext context) async {
-    [1, 2, 3].map((e) => (e * 2).toString()).forEach(context.sendText);
+  void onMessage(WebSocketConnection socket, Object? data) {
+    for (final value in const [1, 2, 3]) {
+      socket.sendText('${value * 2}');
+    }
   }
-
 }

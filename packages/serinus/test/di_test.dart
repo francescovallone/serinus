@@ -227,6 +227,87 @@ void main() {
       await container.dispose();
     });
 
+    test('asyncScoped deduplicates per request, asyncTransient & Disposable transients dispose cleanly', () async {
+      final disposed = <String>[];
+      var scopedBuilds = 0;
+      var transientBuilds = 0;
+      const reqIdToken = Token<String>('req.id');
+
+      final mod = DiModule(
+        providers: [
+          provideAsyncScoped<String>(
+            (ref) async {
+              final id = ++scopedBuilds;
+              final reqId = ref.readKey(reqIdToken);
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+              return 'scoped#$id:$reqId';
+            },
+            onDispose: (v) => disposed.add('dispose:$v'),
+          ),
+          provideAsyncTransient<int>(
+            (_) async {
+              await Future<void>.delayed(const Duration(milliseconds: 1));
+              return ++transientBuilds;
+            },
+            onDispose: (v) => disposed.add('asyncTransient#$v'),
+          ),
+          provideTransient<RequestTracker>(
+            () => RequestTracker(++transientBuilds),
+            onDispose: (t) => disposed.add('syncTransient#${t.id}'),
+          ),
+        ],
+      );
+
+      final container = DiContainer();
+      final scope = await container.initialize(mod);
+
+      // Scoped async provider not eagerly initialized at bootstrap
+      expect(scopedBuilds, 0);
+      await expectLater(
+        scope.readAsync<String>(),
+        throwsA(isA<ScopedProviderAccessError>()),
+      );
+
+      final req = scope.createRequestScope(locals: {reqIdToken: 'r1'});
+      // Concurrent readAsync deduplicates to a single factory invocation
+      final results = await Future.wait([
+        req.readAsync<String>(),
+        req.readAsync<String>(),
+      ]);
+      expect(results, ['scoped#1:r1', 'scoped#1:r1']);
+      expect(scopedBuilds, 1);
+      // Once resolved, sync read() returns the cached scoped instance
+      expect(req.read<String>(), 'scoped#1:r1');
+
+      // Async transient creates fresh instances every time
+      expect(await req.readAsync<int>(), 1);
+      expect(await req.readAsync<int>(), 2);
+
+      // Sync disposable transient is tracked on RequestScope
+      final t1 = req.read<RequestTracker>();
+      final t2 = req.read<RequestTracker>();
+      expect(identical(t1, t2), isFalse);
+
+      await req.dispose();
+      // Disposed in reverse creation order
+      expect(disposed, [
+        'syncTransient#${t2.id}',
+        'syncTransient#${t1.id}',
+        'asyncTransient#2',
+        'asyncTransient#1',
+        'dispose:scoped#1:r1',
+      ]);
+
+      // Request that ONLY resolves a Disposable transient still disposes it
+      final transientOnlyReq = scope.createRequestScope();
+      final t3 = transientOnlyReq.read<RequestTracker>();
+      expect(transientOnlyReq.hasInstances, isTrue);
+      await transientOnlyReq.dispose();
+      expect(disposed.last, 'syncTransient#${t3.id}');
+
+      await container.dispose();
+    });
+
     test('ContainerOverrides replaces providers cleanly for testing', () async {
       const token = Token<String>('greeting');
       final mod = DiModule(

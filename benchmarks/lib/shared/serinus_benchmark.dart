@@ -16,8 +16,66 @@ abstract class SerinusBenchmark {
 
   Future<void> setup();
 
+  /// Waits until `http://127.0.0.1:3000/` responds so the load generator never
+  /// races server startup and records `connectex` refused errors.
+  Future<void> _waitUntilReady({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    final client = HttpClient();
+    try {
+      while (DateTime.now().isBefore(deadline)) {
+        try {
+          final req = await client.getUrl(Uri.parse('http://127.0.0.1:3000/'));
+          final res = await req.close();
+          await res.drain<void>();
+          if (res.statusCode < 500) return;
+        } catch (_) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+      }
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Runs an unrecorded warmup pass to eliminate Dart VM JIT cold-start skew
+  /// before timed benchmark runs begin.
+  Future<void> warmup({Duration duration = const Duration(seconds: 3)}) async {
+    if (duration <= Duration.zero) return;
+    await setup();
+    await _waitUntilReady();
+    print(
+      'Warming up $name for ${duration.inSeconds}s ($connections connections)...',
+    );
+    try {
+      final process = Platform.isWindows
+          ? await Process.start('bombardier', [
+              '-c',
+              '$connections',
+              '-d',
+              '${duration.inSeconds}s',
+              'http://127.0.0.1:3000/',
+            ])
+          : await Process.start('wrk', [
+              '-t$threads',
+              '-c$connections',
+              '-d${duration.inSeconds}s',
+              'http://127.0.0.1:3000/',
+            ]);
+      await Future.wait([
+        process.stdout.drain<void>(),
+        process.stderr.drain<void>(),
+        process.exitCode,
+      ]);
+    } finally {
+      await teardown();
+    }
+  }
+
   Future<Result?> measureWeb() async {
     await setup();
+    await _waitUntilReady();
     print(
         "Running $name wrk with $threads threads, $connections connections, and ${duration.inSeconds}s duration");
     Result? result;

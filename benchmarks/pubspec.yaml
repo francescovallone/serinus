@@ -5,20 +5,21 @@ publish_to: none
 # repository: https://github.com/my_org/my_repo
 
 environment:
-  sdk: ^3.9.0
+  sdk: '>=3.13.0 <4.0.0'
 
 # Add regular dependencies here.
 dependencies:
   dart_frog: ^1.2.6
+  dox_core: ^3.2.20
   http: ^1.2.1
   koch:
     git:
       url: https://github.com/francescovallone/koch.git
   serinus: ^2.1.1
   shelf: ^1.4.2
-  relic: ^1.0.0
-  benchmark_harness: ^2.2.2 
-  # vania: ^0.4.1
+  relic: ^2.1.1
+  vania: ^2.0.0
+  benchmark_harness: ^2.2.2
   # pharaoh: ^0.0.7
   # angel3_framework: ^8.3.2
   shelf_router: ^1.1.4

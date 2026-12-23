@@ -1,0 +1,1030 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' as io;
+
+import 'package:serinus/io.dart';
+import 'package:test/test.dart';
+
+// -----------------------------------------------------------------------------
+// Helpers & Fixtures
+// -----------------------------------------------------------------------------
+
+final class _FakeSpan implements Span {
+  @override
+  final String name;
+  @override
+  final SpanKind kind;
+  final Span? parent;
+  final Map<String, Object> attributes;
+  final Map<String, String> headers;
+  final List<(String, Map<String, Object>)> events = [];
+  final List<Object> exceptions = [];
+  SpanStatusCode status = SpanStatusCode.unset;
+  String? statusDescription;
+  bool ended = false;
+
+  _FakeSpan({
+    required this.name,
+    required this.kind,
+    this.parent,
+    Map<String, Object> attributes = const {},
+    this.headers = const {},
+  }) : attributes = Map<String, Object>.of(attributes);
+
+  @override
+  void setAttribute(String key, Object value) => attributes[key] = value;
+
+  @override
+  void setAttributes(Map<String, Object> attrs) => attributes.addAll(attrs);
+
+  @override
+  void addEvent(String name, {Map<String, Object> attributes = const {}}) =>
+      events.add((name, attributes));
+
+  @override
+  void recordException(Object error, StackTrace stackTrace) =>
+      exceptions.add(error);
+
+  @override
+  void setStatus(SpanStatusCode code, [String? description]) {
+    status = code;
+    statusDescription = description;
+  }
+
+  @override
+  void end() => ended = true;
+}
+
+final class _FakeTracer implements Tracer {
+  final List<_FakeSpan> spans = [];
+
+  @override
+  Span startSpan(
+    String name, {
+    SpanKind kind = SpanKind.internal,
+    Span? parent,
+    Map<String, Object> attributes = const {},
+    Map<String, String> headers = const {},
+  }) {
+    final span = _FakeSpan(
+      name: name,
+      kind: kind,
+      parent: parent,
+      attributes: attributes,
+      headers: headers,
+    );
+    spans.add(span);
+    return span;
+  }
+}
+
+final class _SimpleViewEngine extends ViewEngine {
+  const _SimpleViewEngine() : super(viewFolder: 'templates');
+
+  @override
+  Future<String> render(View view) async {
+    var output = view.fromFile
+        ? '[$viewFolder/${view.template}] {{name}}'
+        : view.template;
+    for (final entry in view.variables.entries) {
+      output = output.replaceAll('{{${entry.key}}}', '${entry.value}');
+    }
+    return '<html><body>$output</body></html>';
+  }
+}
+
+final class _ScopedTracker implements Disposable {
+  static int disposedCount = 0;
+  final String tag;
+  _ScopedTracker(this.tag);
+
+  @override
+  void dispose() => disposedCount++;
+}
+
+final class _InMemoryTransport implements TransportAdapter {
+  @override
+  final String name;
+  MicroserviceDispatcher? dispatcher;
+  bool started = false;
+  bool closed = false;
+
+  _InMemoryTransport([this.name = 'in-memory']);
+
+  @override
+  Future<void> start(MicroserviceDispatcher dispatcher) async {
+    this.dispatcher = dispatcher;
+    started = true;
+  }
+
+  @override
+  Future<void> close() async {
+    closed = true;
+  }
+}
+
+final class _HybridController extends Controller with RpcController {
+  _HybridController() : super('/hybrid') {
+    get<String>('/ping', (_) => 'pong');
+
+    onMessage('math.add', (ctx) {
+      final tracker = ctx.read<_ScopedTracker>();
+      final payload = ctx.payload! as Map<String, Object?>;
+      final a = payload['a']! as int;
+      final b = payload['b']! as int;
+      return ctx.trace('compute', (_) => {'sum': a + b, 'tag': tracker.tag});
+    });
+
+    onMessage('math.fail', (ctx) {
+      throw const RpcException('Division by zero', pattern: 'math.fail', code: 'DIV0');
+    });
+
+    onEvent('audit.log', (ctx) {
+      ctx.read<List<String>>().add('${ctx.payload}');
+    });
+  }
+}
+
+final class _AdminController extends Controller {
+  _AdminController() : super('/admin') {
+    get<String>('/stats', (_) => 'stats');
+    post<Object?, String>('/stats', (_) => 'posted');
+    get<String>('/public', (_) => 'public');
+  }
+}
+
+final class _HealthController extends Controller {
+  _HealthController() : super('/health') {
+    get<String>('/', (_) => 'ok');
+  }
+}
+
+final class _ScopedMiddlewareModule extends Module {
+  final List<String> traceLog;
+
+  _ScopedMiddlewareModule(this.traceLog)
+    : super(controllers: [_AdminController.new, _HealthController.new]);
+
+  @override
+  void configure(MiddlewareConsumer consumer) {
+    consumer
+      .apply([
+        (RequestContext<Object?> ctx, Next next) {
+          traceLog.add('admin-mw:${ctx.request.method.value}:${ctx.normalizedPath}');
+          return next(ctx);
+        },
+      ])
+      .exclude([
+        '/admin/public',
+        const MiddlewareRoute('/admin/stats', method: HttpMethod.post),
+      ])
+      .forRoutes(['/admin/*']);
+
+    consumer
+      .apply([
+        (RequestContext<Object?> ctx, Next next) {
+          traceLog.add('health-mw:${ctx.normalizedPath}');
+          return next(ctx);
+        },
+      ])
+      .forRoutes([_HealthController]);
+  }
+}
+
+const ContextKey<String> _wsUserKey = ContextKey<String>('ws.user');
+
+final class _WsTokenGuard extends Guard {
+  const _WsTokenGuard();
+
+  @override
+  bool canActivate(RequestContext<Object?> ctx) {
+    final user = ctx.request.query['user'];
+    if (user == null || user.isEmpty) return false;
+    ctx.set(_wsUserKey, user);
+    // Touch request-scoped provider during upgrade to verify handoff & disposal
+    ctx.read<_ScopedTracker>();
+    return true;
+  }
+
+  @override
+  HttpException onDenied(RequestContext<Object?> ctx) =>
+      UnauthorizedException('Missing WS user');
+}
+
+final class _WsUpgradeFilter extends ExceptionFilter<UnauthorizedException> {
+  const _WsUpgradeFilter();
+
+  @override
+  Response? onException(
+    RequestContext<Object?> ctx,
+    UnauthorizedException exception,
+    StackTrace stackTrace,
+  ) => Response.json(
+    {'custom': true, 'reason': exception.message},
+    status: StatusCode.unauthorized,
+  );
+}
+
+final class _PrefixSerializer implements MessageSerializer<Object?> {
+  const _PrefixSerializer();
+
+  @override
+  Object serialize(Object? data) => 'SER:$data';
+}
+
+final class _TrimDeserializer implements MessageDeserializer<String> {
+  const _TrimDeserializer();
+
+  @override
+  String deserialize(Object? data) => '${data ?? ''}'.trim().toUpperCase();
+}
+
+final class _GuardedGateway extends WebSocketGateway {
+  _GuardedGateway({super.port})
+    : super(
+        '/guarded-ws',
+        serializer: const _PrefixSerializer(),
+        deserializer: const _TrimDeserializer(),
+      );
+
+  @override
+  List<Guard> get guards => const [_WsTokenGuard()];
+
+  @override
+  List<ExceptionFilter<Object>> get exceptionFilters =>
+      const [_WsUpgradeFilter()];
+
+  @override
+  void onConnect(WebSocketConnection socket) {
+    final user = socket.require(_wsUserKey);
+    final tracker = socket.read<_ScopedTracker>();
+    socket.send('hi-$user-${tracker.tag}');
+  }
+
+  @override
+  void onMessage(WebSocketConnection socket, Object? data) {
+    send('reply:$data', clientId: socket.id);
+  }
+}
+
+final class _ItemDto {
+  final String title;
+  const _ItemDto(this.title);
+  factory _ItemDto.fromJson(Map<String, Object?> json) =>
+      _ItemDto(json['title']! as String);
+}
+
+final class _RequestIdentity {
+  final Request req = inject();
+  final RequestContext<Object?> ctx = inject();
+
+  String get summary => '${req.method.value}:${ctx.normalizedPath}:${req.headers['x-tenant'] ?? 'none'}';
+}
+
+final class _AsyncDbTx implements Disposable {
+  final String tenant;
+  final List<String> log;
+  _AsyncDbTx(this.tenant, this.log);
+
+  @override
+  void dispose() => log.add('tx-closed:$tenant');
+}
+
+final class _TransientToken implements Disposable {
+  final String label;
+  final List<String> log;
+  _TransientToken(this.label, this.log);
+
+  @override
+  void dispose() => log.add('transient-disposed:$label');
+}
+
+final class _ScopedDiController extends Controller {
+  _ScopedDiController() : super('/di') {
+    post<_ItemDto, Map<String, Object?>>('/work', (ctx) async {
+      final identity = ctx.read<_RequestIdentity>();
+      final tx1 = await ctx.readAsync<_AsyncDbTx>();
+      final tx2 = await ctx.readAsync<_AsyncDbTx>();
+      final tok1 = ctx.read<_TransientToken>();
+      final tok2 = await ctx.readAsync<String>();
+      return {
+        'identity': identity.summary,
+        'title': ctx.body.title,
+        'sameTx': identical(tx1, tx2),
+        'txTenant': tx1.tenant,
+        'tok1': tok1.label,
+        'tok2': tok2,
+      };
+    });
+  }
+}
+
+final class _UserProps with JsonEncodable {
+  final String name;
+  final String role;
+  const _UserProps(this.name, this.role);
+
+  @override
+  Map<String, Object?> toJson() => {'name': name, 'role': role};
+}
+
+final class _TypedHtmlCard implements Renderable {
+  final String heading;
+  const _TypedHtmlCard(this.heading);
+
+  @override
+  Response render(RequestContext<Object?> ctx) =>
+      Response.html('<article><h1>$heading</h1></article>');
+}
+
+final class _SiteConfig {
+  final String appName;
+  const _SiteConfig(this.appName);
+}
+
+final class _DiTemplateEngine extends ViewEngine {
+  final _SiteConfig _config = inject();
+
+  _DiTemplateEngine(TemplateLoader loader) : super(loader: loader);
+
+  @override
+  Map<String, Object?> resolveLocals(RequestContext<Object?> ctx) => {
+    'appName': _config.appName,
+    'nonce': ctx.header('x-nonce') ?? 'none',
+  };
+
+  @override
+  Future<String> render(View view) async {
+    var src = await loadTemplate(view);
+    for (final e in view.variables.entries) {
+      src = src.replaceAll('{{${e.key}}}', '${e.value}');
+    }
+    if (view.layout != null) {
+      final layoutSrc = await loadTemplate(View.template(view.layout!));
+      src = layoutSrc.replaceAll('{{{body}}}', src);
+    }
+    return src;
+  }
+}
+
+void main() {
+  group('HTTP Exceptions & v2 Aliases', () {
+    test('new 408/502/504/505 exceptions emit correct ProblemDetails', () {
+      final cases = <(HttpException, int)>[
+        (const RequestTimeoutException('timed out'), 408),
+        (const BadGatewayException('upstream error'), 502),
+        (const GatewayTimeoutException('upstream timeout'), 504),
+        (const HttpVersionNotSupportedException('HTTP/0.9'), 505),
+      ];
+      for (final (ex, code) in cases) {
+        expect(ex.status.code, code);
+        final problem = ex.toProblemDetails();
+        expect(problem.status.code, code);
+        expect(problem.detail, ex.message);
+      }
+
+      // Deprecated v2 aliases resolve to v3 types
+      // ignore: deprecated_member_use_from_same_package
+      final SerinusException alias1 = const BadRequestException('bad');
+      // ignore: deprecated_member_use_from_same_package
+      final PayloadTooLargeException alias2 = ContentTooLargeException(maxBytes: 10);
+      // ignore: deprecated_member_use_from_same_package
+      final UnprocessableEntityException alias3 = UnprocessableContentException();
+      expect(alias1, isA<HttpException>());
+      expect(alias2.status, StatusCode.contentTooLarge);
+      expect(alias3.status, StatusCode.unprocessableContent);
+    });
+  });
+
+  group('ViewEngine & View', () {
+    test('renders View.template and View.string as HTML with ctx.res headers', () async {
+      final engine = InMemoryHttpEngine();
+      final ctrl = _ViewController();
+      final app = serinus.createApplication(
+        entrypoint: Module(controllers: [ctrl]),
+        engine: engine,
+        logger: const NoopLogger(),
+        viewEngine: const _SimpleViewEngine(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      final r1 = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/view/file')),
+      );
+      expect(r1.status, StatusCode.ok);
+      expect(r1.headers[HeaderNames.contentType], contains('text/html'));
+      expect(r1.headers['x-rendered'], 'yes');
+      expect(r1.bodyText, '<html><body>[templates/home.html] Ada</body></html>');
+
+      final r2 = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/view/inline')),
+      );
+      expect(r2.bodyText, '<html><body>Hello World</body></html>');
+    });
+
+    test('fails cleanly when View is returned without a ViewEngine', () async {
+      final engine = InMemoryHttpEngine(exposeErrorDetails: true);
+      final app = serinus.createApplication(
+        entrypoint: Module(controllers: [_ViewController()]),
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      final res = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/view/inline')),
+      );
+      expect(res.status, StatusCode.internalServerError);
+      expect(res.bodyText, contains('ViewEngine'));
+    });
+
+    test('supports Renderable (typed + streaming), DI ViewEngine, locals, layout, custom contentType, and HTML/JSON negotiation', () async {
+      final loader = MemoryTemplateLoader({
+        'base': '<main>{{{body}}}</main>',
+        'user': '<h1>{{appName}}: {{name}} ({{role}})</h1><script nonce="{{nonce}}"></script>',
+        'feed': '<feed><title>{{title}}</title></feed>',
+      });
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createApplication(
+        entrypoint: Module(
+          providers: [
+            provideInstance(const _SiteConfig('Serinus')),
+            provide<ViewEngine>(() => _DiTemplateEngine(loader)),
+          ],
+          codecs: [
+            jsonCodec<_ItemDto>(
+              _ItemDto.fromJson,
+              toJson: (i) => {'title': i.title},
+            ),
+          ],
+          controllers: [_SmartViewController.new],
+        ),
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      // Pure typed Renderable (no ViewEngine needed)
+      final card = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/smart/card')),
+      );
+      expect(card.status, StatusCode.ok);
+      expect(card.bodyText, '<article><h1>Typed</h1></article>');
+
+      // Streaming SSR via Renderable.fn
+      final streamRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/smart/stream')),
+      );
+      expect(streamRes.status, StatusCode.ok);
+      expect(streamRes.bodyText, '<p>part1</p><p>part2</p>');
+
+      // DI ViewEngine + resolveLocals + layout + JsonEncodable model
+      final userHtml = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/smart/user'),
+          headers: Headers.from(const {
+            'accept': 'text/html',
+            'x-nonce': 'abc123',
+          }),
+        ),
+      );
+      expect(userHtml.status, StatusCode.ok);
+      expect(userHtml.headers[HeaderNames.vary], contains('Accept'));
+      expect(
+        userHtml.bodyText,
+        '<main><h1>Serinus: Ada (admin)</h1><script nonce="abc123"></script></main>',
+      );
+
+      // Same negotiated endpoint with Accept: application/json returns JSON!
+      final userJson = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/smart/user'),
+          headers: Headers.from(const {'accept': 'application/json'}),
+        ),
+      );
+      expect(userJson.status, StatusCode.ok);
+      expect(userJson.headers[HeaderNames.contentType], contains('application/json'));
+      expect(userJson.headers[HeaderNames.vary], contains('Accept'));
+      expect(userJson.bodyJson, {'name': 'Ada', 'role': 'admin'});
+
+      // CodecRegistry DTO + custom MediaType (XML) + custom status
+      final feed = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/smart/feed')),
+      );
+      expect(feed.status, StatusCode.accepted);
+      expect(feed.headers[HeaderNames.contentType], contains('application/xml'));
+      expect(feed.bodyText, '<feed><title>News</title></feed>');
+    });
+
+    test('FileTemplateLoader caches, reloads, and blocks path traversal', () async {
+      final tmp = await io.Directory.systemTemp.createTemp('serinus_tpl_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final viewsDir = io.Directory('${tmp.path}/views')..createSync();
+      io.File('${tmp.path}/secret.mustache').writeAsStringSync('TOP_SECRET');
+      final homeFile = io.File('${viewsDir.path}/home.mustache')
+        ..writeAsStringSync('v1');
+
+      final cachedLoader = FileTemplateLoader(
+        viewsDir.path,
+        extension: 'mustache',
+        cache: true,
+      );
+
+      expect(await cachedLoader.load('home'), 'v1');
+      homeFile.writeAsStringSync('v2');
+      // Still cached until clearCache()
+      expect(await cachedLoader.load('home'), 'v1');
+      cachedLoader.clearCache();
+      expect(await cachedLoader.load('home'), 'v2');
+
+      // Uncached dev loader always reloads
+      final devLoader = FileTemplateLoader(
+        viewsDir.path,
+        extension: '.mustache',
+        cache: false,
+      );
+      homeFile.writeAsStringSync('v3');
+      expect(await devLoader.load('home'), 'v3');
+
+      // Path traversal & invalid paths rejected
+      expect(await cachedLoader.load('../secret'), isNull);
+      expect(await cachedLoader.load('sub/../../secret'), isNull);
+      expect(await cachedLoader.load('/etc/passwd'), isNull);
+      expect(await cachedLoader.load('C:/Windows/win.ini'), isNull);
+      expect(await cachedLoader.load('home\u0000.txt'), isNull);
+    });
+  });
+
+  group('SseRegistry', () {
+    test('tracks clients, supports rooms & broadcasts, cleans up on abort and shutdown', () async {
+      final registry = SseRegistry();
+      final abortA = AbortController();
+      final abortB = AbortController();
+
+      final resA = registry.connect(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/events'),
+          signal: abortA.signal,
+        ),
+        id: 'a',
+        rooms: const ['news'],
+      );
+      final resB = registry.connect(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/events'),
+          signal: abortB.signal,
+        ),
+        id: 'b',
+        rooms: const ['news'],
+      );
+
+      final chunksA = <String>[];
+      final chunksB = <String>[];
+      final subA = (resA.body as StreamBody).stream.listen(
+        (b) => chunksA.add(utf8.decode(b)),
+      );
+      final subB = (resB.body as StreamBody).stream.listen(
+        (b) => chunksB.add(utf8.decode(b)),
+      );
+      addTearDown(() async {
+        await subA.cancel();
+        await subB.cancel();
+      });
+
+      expect(registry.length, 2);
+      registry.send('a', ServerEvent(data: 'direct'));
+      registry.broadcastJson({'n': 1}, room: 'news', excludeId: 'a');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(chunksA.join(), contains('data: direct'));
+      expect(chunksA.join(), isNot(contains('"n":1')));
+      expect(chunksB.join(), contains('data: {"n":1}'));
+
+      abortA.abort();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(registry.length, 1);
+      expect(registry.getById('a'), isNull);
+
+      await registry.onApplicationShutdown();
+      expect(registry.length, 0);
+    });
+  });
+
+  group('OpenTelemetry-compatible Tracer', () {
+    test('records server span with route pattern, W3C headers, child span, and error status', () async {
+      final tracer = _FakeTracer();
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createApplication(
+        entrypoint: Module(controllers: [_TracedController()]),
+        engine: engine,
+        logger: const NoopLogger(),
+        tracer: tracer,
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      final okRes = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/items/42'),
+          headers: Headers.from(const {
+            'traceparent': '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          }),
+        ),
+      );
+      expect(okRes.status, StatusCode.ok);
+      expect(tracer.spans.length, 2);
+
+      final serverSpan = tracer.spans[0];
+      final childSpan = tracer.spans[1];
+      expect(serverSpan.kind, SpanKind.server);
+      expect(serverSpan.name, 'GET /items/:id');
+      expect(serverSpan.attributes['http.route'], '/items/:id');
+      expect(serverSpan.attributes['url.path'], '/items/42');
+      expect(serverSpan.attributes['http.response.status_code'], 200);
+      expect(serverSpan.headers['traceparent'], startsWith('00-4bf92f3577b34da6'));
+      expect(serverSpan.status, SpanStatusCode.ok);
+      expect(serverSpan.ended, isTrue);
+
+      expect(childSpan.parent, same(serverSpan));
+      expect(childSpan.name, 'db.load');
+      expect(childSpan.ended, isTrue);
+
+      // 500 error records exception and marks span error
+      final errRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/items/boom')),
+      );
+      expect(errRes.status, StatusCode.internalServerError);
+      final errSpan = tracer.spans.last;
+      expect(errSpan.status, SpanStatusCode.error);
+      expect(errSpan.exceptions, isNotEmpty);
+      expect(errSpan.ended, isTrue);
+    });
+  });
+
+  group('Path-scoped MiddlewareConsumer', () {
+    test('applies middlewares by path wildcard, method exclusion, and controller type', () async {
+      final log = <String>[];
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createApplication(
+        entrypoint: _ScopedMiddlewareModule(log),
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/admin/stats')));
+      await engine.dispatch(Request(method: HttpMethod.post, uri: Uri.parse('http://localhost/admin/stats')));
+      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/admin/public')));
+      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/health')));
+
+      expect(log, [
+        'admin-mw:GET:/admin/stats',
+        'health-mw:/health',
+      ]);
+    });
+  });
+
+  group('Microservices Host Seam', () {
+    test('hybrid app dispatches RPC messages/events with scoped DI & tracing', () async {
+      _ScopedTracker.disposedCount = 0;
+      final logs = <String>[];
+      final tracer = _FakeTracer();
+      final transport = _InMemoryTransport('tcp-mock');
+      final engine = InMemoryHttpEngine();
+
+      final app = serinus.createApplication(
+        entrypoint: Module(
+          providers: [
+            provideInstance<List<String>>(logs),
+            provideScoped(() => _ScopedTracker('req')),
+          ],
+          controllers: [_HybridController.new],
+        ),
+        engine: engine,
+        logger: const NoopLogger(),
+        tracer: tracer,
+      );
+      app.connectMicroservice(transport);
+      await app.serve();
+
+      expect(transport.started, isTrue);
+      expect(app.microservices.messagePatterns, containsAll(['math.add', 'math.fail']));
+
+      final httpRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/hybrid/ping')),
+      );
+      expect(httpRes.bodyText, 'pong');
+
+      final rpcRes = await transport.dispatcher!.dispatchMessage(
+        RequestPacket(pattern: 'math.add', id: '1', payload: {'a': 2, 'b': 3}),
+      );
+      expect(rpcRes.isError, isFalse);
+      expect(rpcRes.payload, {'sum': 5, 'tag': 'req'});
+      expect(_ScopedTracker.disposedCount, 1);
+
+      final rpcErr = await transport.dispatcher!.dispatchMessage(
+        RequestPacket(pattern: 'math.fail', id: '2'),
+      );
+      expect(rpcErr.isError, isTrue);
+      expect((rpcErr.payload! as Map)['code'], 'DIV0');
+
+      final notFound = await transport.dispatcher!.dispatchMessage(
+        RequestPacket(pattern: 'unknown.cmd', id: '3'),
+      );
+      expect(notFound.isError, isTrue);
+
+      await transport.dispatcher!.dispatchEvent(
+        EventPacket(pattern: 'audit.log', payload: 'hello-event'),
+      );
+      expect(logs, ['hello-event']);
+
+      // Verify RPC + child span recorded
+      expect(tracer.spans.any((s) => s.name == 'rpc math.add'), isTrue);
+      expect(tracer.spans.any((s) => s.name == 'compute'), isTrue);
+      expect(tracer.spans.any((s) => s.name == 'event audit.log'), isTrue);
+
+      await app.close();
+      expect(transport.closed, isTrue);
+    });
+
+    test('standalone serinus.createMicroservice starts and closes cleanly', () async {
+      final transport = _InMemoryTransport('standalone');
+      final ms = serinus.createMicroservice(
+        entrypoint: Module(
+          providers: [
+            provideInstance<List<String>>(<String>[]),
+            provideScoped(() => _ScopedTracker('ms')),
+          ],
+          controllers: [_HybridController.new],
+        ),
+        transport: transport,
+        logger: const NoopLogger(),
+      );
+
+      await ms.serve();
+      expect(ms.isRunning, isTrue);
+      expect(transport.started, isTrue);
+
+      final res = await transport.dispatcher!.dispatchMessage(
+        RequestPacket(pattern: 'math.add', id: '9', payload: {'a': 10, 'b': 20}),
+      );
+      expect(res.payload, {'sum': 30, 'tag': 'ms'});
+
+      await ms.close();
+      expect(transport.closed, isTrue);
+    });
+  });
+
+  group('WebSocketGateway v2 Parity', () {
+    test('guards, exceptionFilters, scoped DI handoff, serializer/deserializer, and dedicated port', () async {
+      _ScopedTracker.disposedCount = 0;
+      final gateway = _GuardedGateway(port: 0);
+      final app = serinus.createApplication(
+        entrypoint: Module(
+          providers: [
+            provideScoped(() => _ScopedTracker('ws-scope')),
+            provideInstance<_GuardedGateway>(gateway),
+          ],
+        ),
+        port: 0,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      final wsPort = gateway.boundPort;
+      expect(wsPort, isNotNull);
+      expect(wsPort, isNot(app.port));
+
+      // Plain HTTP on dedicated port gets 426 Upgrade Required
+      final client = io.HttpClient();
+      addTearDown(() => client.close(force: true));
+      final plainReq = await client.get('127.0.0.1', wsPort!, '/guarded-ws');
+      final plainRes = await plainReq.close();
+      expect(plainRes.statusCode, 426);
+      await plainRes.drain<void>();
+
+      // Upgrade rejected by guard -> handled by custom ExceptionFilter
+      final deniedReq = await client.get('127.0.0.1', wsPort, '/guarded-ws');
+      deniedReq.headers
+        ..set('connection', 'Upgrade')
+        ..set('upgrade', 'websocket')
+        ..set('sec-websocket-version', '13')
+        ..set('sec-websocket-key', 'dGhlIHNhbXBsZSBub25jZQ==');
+      final deniedRes = await deniedReq.close();
+      expect(deniedRes.statusCode, 401);
+      final deniedBody = await utf8.decodeStream(deniedRes);
+      expect(jsonDecode(deniedBody), {'custom': true, 'reason': 'Missing WS user'});
+
+      // Authorized upgrade connects, gets ContextKey + scoped DI + serializer/deserializer
+      final socket = await io.WebSocket.connect(
+        'ws://127.0.0.1:$wsPort/guarded-ws?user=ada',
+      );
+      final incoming = StreamIterator<Object?>(socket);
+      expect(await incoming.moveNext(), isTrue);
+      expect(incoming.current, 'SER:hi-ada-ws-scope');
+
+      socket.add('  hello  ');
+      expect(await incoming.moveNext(), isTrue);
+      expect(incoming.current, 'SER:reply:HELLO');
+
+      await socket.close();
+      await incoming.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(_ScopedTracker.disposedCount, 1);
+    });
+  });
+
+  group('Factory, Startup Logger, app.url & RouteGroup Parity', () {
+    test('defaults to ConsoleLogger, logs startup url, forwards codecs, and supports full RouteGroup API', () async {
+      final logged = <String>[];
+      final app = serinus.createMinimalApplication(
+        engine: InMemoryHttpEngine(),
+        versioning: const UriVersioning(),
+        codecs: [jsonCodec(_ItemDto.fromJson)],
+        logger: ConsoleLogger(sink: logged.add),
+      );
+
+      app.group(
+        '/items',
+        (g) {
+          g.onStatic(const Route.get('/static'), {'static': true});
+          g.post<_ItemDto, Map<String, Object?>>(
+            '/',
+            (ctx) => {'title': ctx.body.title, 'meta': ctx.metadata['role']},
+            versions: const ['1'],
+            metadata: const {'role': 'editor'},
+          );
+        },
+        hooks: [_HeaderHook()],
+      );
+
+      final built = await app.serve();
+      addTearDown(app.close);
+
+      expect(built.url, 'http://localhost:0');
+      expect(logged.any((l) => l.contains('Server listening on http://localhost:0')), isTrue);
+
+      final engine = app.engine as InMemoryHttpEngine;
+      final r1 = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/items/static')),
+      );
+      expect(r1.bodyJson, {'static': true});
+      expect(r1.headers['x-group-hook'], '1');
+
+      final r2 = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/v1/items'),
+          headers: Headers.defaultJson,
+          body: RequestBody.bytes(
+            utf8.encode('{"title":"Book"}'),
+            headers: Headers.defaultJson,
+          ),
+        ),
+      );
+      expect(r2.status, StatusCode.created);
+      expect(r2.bodyJson, {'title': 'Book', 'meta': 'editor'});
+      expect(r2.headers['x-group-hook'], '1');
+    });
+  });
+
+  group('Request-Scoped & Transient Provider HTTP Integration', () {
+    test('injects Request/RequestContext into scoped providers, supports readAsync & disposes scoped + transient on typed body routes', () async {
+      final log = <String>[];
+      var tokSeq = 0;
+      final engine = InMemoryHttpEngine();
+
+      final app = serinus.createApplication(
+        entrypoint: Module(
+          providers: [
+            provideScoped(_RequestIdentity.new),
+            provideAsyncScoped<_AsyncDbTx>((ref) async {
+              final req = ref.read<Request>();
+              await Future<void>.delayed(const Duration(milliseconds: 2));
+              return _AsyncDbTx(req.headers['x-tenant'] ?? 'default', log);
+            }),
+            provideTransient<_TransientToken>(
+              () => _TransientToken('s${++tokSeq}', log),
+            ),
+            provideAsyncTransient<String>(
+              (ref) async => 'a${++tokSeq}:${ref.read<Request>().headers['x-tenant']}',
+              onDispose: (v) => log.add('async-transient-disposed:$v'),
+            ),
+          ],
+          codecs: [jsonCodec(_ItemDto.fromJson)],
+          controllers: [_ScopedDiController.new],
+        ),
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      final res = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/di/work'),
+          headers: Headers.from(const {
+            'content-type': 'application/json',
+            'x-tenant': 'acme',
+          }),
+          body: RequestBody.bytes(
+            utf8.encode('{"title":"Order"}'),
+            headers: Headers.defaultJson,
+          ),
+        ),
+      );
+
+      expect(res.status, StatusCode.created);
+      expect(res.bodyJson, {
+        'identity': 'POST:/di/work:acme',
+        'title': 'Order',
+        'sameTx': true,
+        'txTenant': 'acme',
+        'tok1': 's1',
+        'tok2': 'a2:acme',
+      });
+      expect(log, [
+        'async-transient-disposed:a2:acme',
+        'transient-disposed:s1',
+        'tx-closed:acme',
+      ]);
+    });
+  });
+}
+
+final class _ViewController extends Controller {
+  _ViewController() : super('/view') {
+    get<View>('/file', (ctx) {
+      ctx.res.header('x-rendered', 'yes');
+      return const View.template('home.html', {'name': 'Ada'});
+    });
+    get<View>('/inline', (_) => const View.string('Hello {{name}}', {'name': 'World'}));
+  }
+}
+
+final class _SmartViewController extends Controller {
+  _SmartViewController() : super('/smart') {
+    get<Renderable>('/card', (_) => const _TypedHtmlCard('Typed'));
+    get<Renderable>(
+      '/stream',
+      (_) => Renderable.fn(
+        (_) => Response.stream(
+          Stream.fromIterable([
+            utf8.encode('<p>part1</p>'),
+            utf8.encode('<p>part2</p>'),
+          ]),
+          contentType: MediaType.textHtml,
+          flushEachChunk: true,
+        ),
+      ),
+    );
+    get<View>(
+      '/user',
+      (_) => const View.negotiated(
+        'user',
+        _UserProps('Ada', 'admin'),
+        layout: 'base',
+      ),
+    );
+    get<View>(
+      '/feed',
+      (_) => View.of(
+        'feed',
+        data: const _ItemDto('News'),
+        contentType: MediaType('application', 'xml'),
+        status: StatusCode.accepted,
+      ),
+    );
+  }
+}
+
+final class _TracedController extends Controller {
+  _TracedController() : super('/items') {
+    get<String>('/boom', (_) => throw StateError('kaboom'));
+    get<Map<String, Object?>>('/:id', (ctx) async {
+      final id = ctx.param<int>('id');
+      return await ctx.traceAsync('db.load', (span) async {
+        span?.setAttribute('db.system', 'sqlite');
+        return {'id': id};
+      });
+    });
+  }
+}
+
+final class _HeaderHook extends Hook with OnResponse {
+  @override
+  Response onResponse(RequestContext<Object?> ctx, Response response) =>
+      response.withHeader('x-group-hook', '1');
+}
