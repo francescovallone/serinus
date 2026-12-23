@@ -66,6 +66,7 @@ final class SerinusApplication {
 
   late final DiContainer _container;
   late final VersionedRouter<CompiledRoute> _router;
+  AtlasRouter<CompiledRoute>? _directRouter;
   ModuleScope? _rootScope;
   RouteHandler? _unmatchedWrapper;
   MicroserviceDispatcher? _microserviceDispatcher;
@@ -263,6 +264,9 @@ final class SerinusApplication {
       autoHead: autoHead,
       autoOptions: autoOptions,
     );
+    _directRouter = (versioning == null || versioning is UriVersioning)
+        ? _router.defaultRouter
+        : null;
 
     final outerGlobal = <MiddlewareFn>[
       ..._globalMiddlewares,
@@ -399,8 +403,12 @@ final class SerinusApplication {
   // Hot-path HTTP dispatcher (FutureOr<Response> — sync when route is sync!)
   // ---------------------------------------------------------------------------
 
+  @pragma('vm:prefer-inline')
   FutureOr<Response> _dispatch(Request request) {
-    final match = _router.lookupRequest(request);
+    final direct = _directRouter;
+    final match = direct != null
+        ? direct.lookup(request.method, request.rawPath)
+        : _router.lookupRequest(request);
     switch (match) {
       case FoundRoute(
         handler: final compiled,
@@ -463,6 +471,7 @@ final class SerinusApplication {
     }
   }
 
+  @pragma('vm:prefer-inline')
   FutureOr<Response> _executeWithScopeCleanup(
     RequestContext<Object?> ctx,
     RouteHandler pipeline, {
@@ -475,15 +484,21 @@ final class SerinusApplication {
         if (result is Future<Response>) {
           return result.whenComplete(ctx.dispose);
         }
-        final cleanup = ctx.dispose();
-        if (cleanup is Future<void>) {
-          return cleanup.then((_) => result);
+        final scope = ctx.existingRequestScope;
+        if (scope != null && scope.hasInstances) {
+          final cleanup = scope.dispose();
+          if (cleanup is Future<void>) {
+            return cleanup.then((_) => result);
+          }
         }
         return result;
       } catch (_) {
-        final cleanup = ctx.dispose();
-        if (cleanup is Future<void>) {
-          unawaited(cleanup);
+        final scope = ctx.existingRequestScope;
+        if (scope != null && scope.hasInstances) {
+          final cleanup = scope.dispose();
+          if (cleanup is Future<void>) {
+            unawaited(cleanup);
+          }
         }
         rethrow;
       }

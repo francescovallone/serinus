@@ -55,12 +55,20 @@ final class Response {
 
   /// JSON response (`application/json; charset=utf-8`) using fused UTF-8
   /// encoding. Zero header allocations when [headers] is empty.
+  @pragma('vm:prefer-inline')
   factory Response.json(
     Object? data, {
     StatusCode status = StatusCode.ok,
     Headers headers = Headers.empty,
     Codec<Object?, List<int>>? codec,
   }) {
+    if (identical(headers, Headers.empty) && !status.forbidsBody) {
+      return Response._(
+        status: status,
+        headers: Headers.defaultJson,
+        body: BytesBody(encodeJsonUtf8(data, codec: codec)),
+      );
+    }
     final effectiveHeaders = identical(headers, Headers.empty)
         ? Headers.defaultJson
         : (headers.toMutable()

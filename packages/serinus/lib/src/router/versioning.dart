@@ -158,6 +158,10 @@ final class VersionedRouter<T> {
   final AtlasRouter<T> _defaultRouter;
   final Map<String, AtlasRouter<T>> _versionRouters = {};
 
+  /// Direct access to the underlying default [AtlasRouter] for zero-hop
+  /// dispatch when `versioning` is `null` or [UriVersioning].
+  AtlasRouter<T> get defaultRouter => _defaultRouter;
+
   VersionedRouter({
     this.versioning,
     this.globalPrefix,

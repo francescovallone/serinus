@@ -75,23 +75,31 @@ abstract final class HeaderNames {
   static const String xRequestId = 'x-request-id';
 }
 
+/// Zero-closure transport backing for lazy [Headers] views.
+abstract interface class HeadersBacking {
+  List<String>? lookupHeader(String lowerName);
+  Map<String, List<String>> materializeHeaders();
+}
+
 /// Immutable, case-insensitive, multi-value RFC 9110 §5 HTTP headers.
 ///
 /// All header names are stored lowercase internally. Multiple values for the
 /// same field name (such as `Set-Cookie`, `Vary`, `Cookie`, `Accept`) are
 /// preserved verbatim without corrupting values that contain commas.
 ///
-/// Supports zero-allocation lazy backing via [Headers.lazy] so transport
-/// engines like `DartIoHttpEngine` never allocate maps or lists for requests
-/// whose headers are not inspected.
+/// Supports zero-allocation lazy backing via [Headers.backed] / [Headers.lazy]
+/// so transport engines like `DartIoHttpEngine` never allocate maps or lists
+/// for requests whose headers are not inspected.
 @immutable
 final class Headers {
   final Map<String, List<String>>? _eagerValues;
+  final HeadersBacking? _backing;
   final List<String>? Function(String lowerName)? _singleLookup;
   final Map<String, List<String>> Function()? _materializeAll;
 
   const Headers._(Map<String, List<String>> values)
     : _eagerValues = values,
+      _backing = null,
       _singleLookup = null,
       _materializeAll = null;
 
@@ -115,6 +123,13 @@ final class Headers {
     HeaderNames.contentType: ['application/octet-stream'],
   });
 
+  /// Creates a zero-closure lazy [Headers] view backed by [HeadersBacking].
+  const Headers.backed(HeadersBacking backing)
+    : _eagerValues = null,
+      _backing = backing,
+      _singleLookup = null,
+      _materializeAll = null;
+
   /// Creates a lazy [Headers] view backed by transport callbacks.
   ///
   /// Single-key lookups (`headers['authorization']`) invoke [lookup] directly
@@ -123,10 +138,13 @@ final class Headers {
     required List<String>? Function(String lowerName) lookup,
     required Map<String, List<String>> Function() materialize,
   }) : _eagerValues = null,
+       _backing = null,
        _singleLookup = lookup,
        _materializeAll = materialize;
 
-  Map<String, List<String>> get _values => _eagerValues ?? _materializeAll!();
+  Map<String, List<String>> get _values =>
+      _eagerValues ??
+      (_backing != null ? _backing.materializeHeaders() : _materializeAll!());
 
   /// Creates immutable [Headers] from a single-value map (`Map<String, String>`).
   factory Headers.from(Map<String, String> entries) {
@@ -176,26 +194,23 @@ final class Headers {
   Iterable<String> get names => _values.keys;
   Iterable<MapEntry<String, List<String>>> get entries => _values.entries;
 
+  @pragma('vm:prefer-inline')
+  List<String>? _lookup(String lowerKey) {
+    final backing = _backing;
+    if (backing != null) return backing.lookupHeader(lowerKey);
+    final lookup = _singleLookup;
+    if (lookup != null) return lookup(lowerKey);
+    return _eagerValues![lowerKey];
+  }
+
   /// Whether at least one value is present for [name] (case-insensitive).
   bool contains(String name) {
-    final key = name.toLowerCase();
-    final lookup = _singleLookup;
-    if (lookup != null) {
-      final list = lookup(key);
-      return list != null && list.isNotEmpty;
-    }
-    return _eagerValues!.containsKey(key);
+    final list = _lookup(name.toLowerCase());
+    return list != null && list.isNotEmpty;
   }
 
   /// Returns all values for [name] (case-insensitive), or an empty list.
-  List<String> all(String name) {
-    final key = name.toLowerCase();
-    final lookup = _singleLookup;
-    if (lookup != null) {
-      return lookup(key) ?? const [];
-    }
-    return _eagerValues![key] ?? const [];
-  }
+  List<String> all(String name) => _lookup(name.toLowerCase()) ?? const [];
 
   /// Returns the combined value for [name] (case-insensitive), or `null`.
   ///
@@ -204,7 +219,7 @@ final class Headers {
   /// [all] for multiple `Set-Cookie` headers).
   String? operator [](String name) {
     final key = name.toLowerCase();
-    final list = _singleLookup != null ? _singleLookup(key) : _eagerValues![key];
+    final list = _lookup(key);
     if (list == null || list.isEmpty) return null;
     if (list.length == 1) return list.first;
     if (key == HeaderNames.setCookie) return list.first;
@@ -214,8 +229,7 @@ final class Headers {
 
   /// Returns the first value for [name] without joining, or `null`.
   String? first(String name) {
-    final key = name.toLowerCase();
-    final list = _singleLookup != null ? _singleLookup(key) : _eagerValues![key];
+    final list = _lookup(name.toLowerCase());
     return (list == null || list.isEmpty) ? null : list.first;
   }
 

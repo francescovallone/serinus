@@ -126,8 +126,8 @@ Response encodeHandlerResult(
 
 /// Request-aware handler result encoder supporting declarative async results
 /// such as [DownloadableFile], [View], [Renderable], and `Stream<ServerEvent>`
-/// while keeping all other return types on the zero-allocation synchronous fast
-/// path.
+/// while keeping the most common API return types (`Map`, `List`, `String`,
+/// `Response`, `null`) on the zero-interface-check fast path.
 @pragma('vm:prefer-inline')
 FutureOr<Response> encodeHandlerResultForRequest(
   Object? result,
@@ -137,6 +137,25 @@ FutureOr<Response> encodeHandlerResultForRequest(
   ResponseMutator? mutator,
   RequestContext<Object?>? context,
 }) {
+  if (result is Map || result is List) {
+    final res = Response.json(
+      result,
+      status: defaultStatus,
+      codec: codecs?.jsonCodec,
+    );
+    return mutator != null ? mutator.applyTo(res) : res;
+  }
+  if (result is String) {
+    final res = Response.text(result, status: defaultStatus);
+    return mutator != null ? mutator.applyTo(res) : res;
+  }
+  if (result is Response) {
+    return mutator != null ? mutator.applyTo(result) : result;
+  }
+  if (result == null) {
+    final res = Response.noContent();
+    return mutator != null ? mutator.applyTo(res) : res;
+  }
   if (result is DownloadableFile) {
     final encoded = result.toResponse(request);
     if (mutator == null || !mutator.hasMutations) return encoded;

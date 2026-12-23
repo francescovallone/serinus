@@ -31,6 +31,14 @@ final class ConnectionInfo {
   });
 }
 
+/// Zero-closure transport backing for lazy [Request] views.
+abstract interface class RequestBacking {
+  Headers buildHeaders();
+  RequestBody buildBody(Headers headers);
+  ConnectionInfo buildConnectionInfo();
+  AbortSignal buildSignal();
+}
+
 /// Transport-agnostic, Web-Standards-compliant HTTP request.
 ///
 /// Metadata ([method], [uri], [headers], [protocolVersion], [connectionInfo])
@@ -42,29 +50,41 @@ final class Request {
   /// Raw request URI as received from the client.
   final Uri uri;
 
-  /// Case-insensitive multi-value request headers.
-  final Headers headers;
+  /// Case-insensitive multi-value request headers (lazily built when created
+  /// via [Request.backed]).
+  Headers get headers => _headers ??= _backing?.buildHeaders() ?? Headers.empty;
 
   /// HTTP protocol version string (e.g. `'1.1'`, `'2'`).
   final String protocolVersion;
 
   /// Underlying peer connection info (lazily resolved when constructed with
-  /// [Request.lazy]).
+  /// [Request.backed] or [Request.lazy]).
   ConnectionInfo get connectionInfo =>
-      _connectionInfo ??= _connectionInfoLoader?.call() ?? const ConnectionInfo();
+      _connectionInfo ??=
+          _backing?.buildConnectionInfo() ??
+          _connectionInfoLoader?.call() ??
+          const ConnectionInfo();
 
   /// Lazy, bounded request body (lazily created on first access when
-  /// constructed with [Request.lazy]).
+  /// constructed with [Request.backed] or [Request.lazy]).
   RequestBody get body =>
-      _body ??= _bodyLoader?.call() ?? RequestBody.empty(headers: headers);
+      _body ??=
+          _backing?.buildBody(headers) ??
+          _bodyLoader?.call() ??
+          RequestBody.empty(headers: headers);
 
   /// Cancellation signal for this request (Web Standards / WinterCG
   /// `AbortSignal` equivalent).
   ///
   /// Defaults to [AbortSignal.never] when no cancellation source is attached.
   AbortSignal get signal =>
-      _signal ??= _signalLoader?.call() ?? AbortSignal.never;
+      _signal ??=
+          _backing?.buildSignal() ??
+          _signalLoader?.call() ??
+          AbortSignal.never;
 
+  final RequestBacking? _backing;
+  Headers? _headers;
   ConnectionInfo? _connectionInfo;
   final ConnectionInfo Function()? _connectionInfoLoader;
   RequestBody? _body;
@@ -81,14 +101,32 @@ final class Request {
   Request({
     required this.method,
     required this.uri,
-    this.headers = Headers.empty,
+    Headers this._headers = Headers.empty,
     this._body,
     this.protocolVersion = '1.1',
     this._connectionInfo = const ConnectionInfo(),
     this.trustedProxies = TrustedProxies.none,
     AbortSignal? signal,
     this.id,
-  }) : _signal = signal ?? AbortSignal.never,
+  }) : _backing = null,
+       _signal = signal ?? AbortSignal.never,
+       _bodyLoader = null,
+       _connectionInfoLoader = null,
+       _signalLoader = null;
+
+  /// Zero-closure transport constructor: [headers], [body], [connectionInfo],
+  /// and [signal] are instantiated lazily via [backing] only when accessed.
+  Request.backed({
+    required this.method,
+    required this.uri,
+    required RequestBacking this._backing,
+    this.protocolVersion = '1.1',
+    this.trustedProxies = TrustedProxies.none,
+    this.id,
+  }) : _headers = null,
+       _body = null,
+       _connectionInfo = null,
+       _signal = null,
        _bodyLoader = null,
        _connectionInfoLoader = null,
        _signalLoader = null;
@@ -99,14 +137,15 @@ final class Request {
   Request.lazy({
     required this.method,
     required this.uri,
-    required this.headers,
+    required Headers this._headers,
     required this._bodyLoader,
     required this._connectionInfoLoader,
     this._signalLoader,
     this.protocolVersion = '1.1',
     this.trustedProxies = TrustedProxies.none,
     this.id,
-  }) : _body = null,
+  }) : _backing = null,
+       _body = null,
        _connectionInfo = null,
        _signal = null;
 

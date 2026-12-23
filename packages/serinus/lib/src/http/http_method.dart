@@ -45,6 +45,7 @@ extension type const HttpMethod._(String value) {
   }
 
   /// Parses an RFC 9110 method token, returning `null` if [raw] is invalid.
+  @pragma('vm:prefer-inline')
   static HttpMethod? tryParse(String raw) {
     if (raw.isEmpty) return null;
     switch (raw) {
@@ -92,6 +93,7 @@ extension type const HttpMethod._(String value) {
       value != 'GET' && value != 'HEAD' && value != 'TRACE';
 
   /// Compact bit index (0..8) for standard methods, or `-1` for custom methods.
+  @pragma('vm:prefer-inline')
   int get standardBitIndex => switch (value) {
     'GET' => 0,
     'HEAD' => 1,
