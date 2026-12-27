@@ -152,6 +152,8 @@ final class RateLimiterMiddleware extends Middleware {
 
   final DateTime Function() _now;
   final String _quotedPolicy;
+  final int _windowSeconds;
+  final String _defaultPolicyHeader;
 
   RateLimiterMiddleware({
     required this.maxRequests,
@@ -165,6 +167,9 @@ final class RateLimiterMiddleware extends Middleware {
   }) : assert(maxRequests > 0, 'maxRequests must be greater than 0'),
        _now = clock ?? _defaultNow,
        _quotedPolicy = '"${policyName.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"',
+       _windowSeconds = window.inSeconds < 1 ? 1 : window.inSeconds,
+       _defaultPolicyHeader =
+           '"${policyName.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}";q=$maxRequests;w=${window.inSeconds < 1 ? 1 : window.inSeconds}',
        store = store ?? InMemoryRateLimitStore(clock: clock);
 
   static DateTime _defaultNow() => DateTime.now().toUtc();
@@ -184,12 +189,13 @@ final class RateLimiterMiddleware extends Middleware {
   ) {
     final resetSeconds = (decision.retryAfter(now).inMilliseconds / 1000).ceil();
     final clampedReset = resetSeconds < 0 ? 0 : resetSeconds;
-    final windowSeconds = window.inSeconds < 1 ? 1 : window.inSeconds;
 
     // IETF draft-ietf-httpapi-ratelimit-headers (RFC 9651 Structured Fields)
     headers.add(
       HeaderNames.rateLimitPolicy,
-      '$_quotedPolicy;q=${decision.limit};w=$windowSeconds',
+      decision.limit == maxRequests
+          ? _defaultPolicyHeader
+          : '$_quotedPolicy;q=${decision.limit};w=$_windowSeconds',
     );
     headers.add(
       HeaderNames.rateLimit,
@@ -206,43 +212,51 @@ final class RateLimiterMiddleware extends Middleware {
     }
   }
 
+  Response _attachHeaders(
+    Response response,
+    RateLimitDecision decision,
+    DateTime now,
+  ) {
+    final headers = response.headers.toMutable();
+    _writeHeaders(headers, decision, now);
+    return response.copyWith(headers: headers.toImmutable());
+  }
+
+  FutureOr<Response> _handleDecision(
+    RequestContext<Object?> ctx,
+    Next next,
+    RateLimitDecision decision,
+  ) {
+    final now = _now();
+    if (!decision.allowed) {
+      final extra = MutableHeaders();
+      _writeHeaders(extra, decision, now);
+      throw TooManyRequestsException(
+        retryAfter: decision.retryAfter(now),
+        additionalHeaders: extra.toImmutable(),
+      );
+    }
+
+    final result = next(ctx);
+    if (result is Future<Response>) {
+      return result.then((res) => _attachHeaders(res, decision, now));
+    }
+    return _attachHeaders(result, decision, now);
+  }
+
   @override
   FutureOr<Response> use(RequestContext<Object?> ctx, Next next) {
-    if (ctx.metadata['serinus.skipRateLimit'] == true ||
+    if ((ctx.metadata.isNotEmpty &&
+            ctx.metadata['serinus.skipRateLimit'] == true) ||
         (skip != null && skip!(ctx))) {
       return next(ctx);
     }
 
     final key = _resolveKey(ctx);
     final decisionOrFuture = store.consume(key, maxRequests, window);
-
-    FutureOr<Response> handle(RateLimitDecision decision) {
-      final now = _now();
-      if (!decision.allowed) {
-        final extra = MutableHeaders();
-        _writeHeaders(extra, decision, now);
-        throw TooManyRequestsException(
-          retryAfter: decision.retryAfter(now),
-          additionalHeaders: extra.toImmutable(),
-        );
-      }
-
-      Response attach(Response response) {
-        final headers = response.headers.toMutable();
-        _writeHeaders(headers, decision, now);
-        return response.copyWith(headers: headers.toImmutable());
-      }
-
-      final result = next(ctx);
-      if (result is Future<Response>) {
-        return result.then(attach);
-      }
-      return attach(result);
-    }
-
     if (decisionOrFuture is Future<RateLimitDecision>) {
-      return decisionOrFuture.then(handle);
+      return decisionOrFuture.then((d) => _handleDecision(ctx, next, d));
     }
-    return handle(decisionOrFuture);
+    return _handleDecision(ctx, next, decisionOrFuture);
   }
 }

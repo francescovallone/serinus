@@ -112,7 +112,8 @@ abstract class ExceptionFilter<E extends Object> {
 abstract class Hook {
   const Hook();
 
-  /// Compiles this hook into a zero-overhead onion [MiddlewareFn].
+  /// Compiles this hook into a sync-first onion [MiddlewareFn] (zero `Future`
+  /// allocations when hook callbacks and downstream handler are synchronous).
   MiddlewareFn toMiddlewareFn() {
     final self = this;
     final reqHook = self is OnRequest ? self : null;
@@ -127,39 +128,116 @@ abstract class Hook {
       return (ctx, next) => next(ctx);
     }
 
-    return (ctx, next) async {
-      Response response;
+    FutureOr<Response> finishSuccess(
+      RequestContext<Object?> ctx,
+      Response response,
+    ) {
+      if (afterHook != null) {
+        final after = afterHook.afterHandle(ctx, response);
+        if (after is Future<Response>) {
+          return resHook != null
+              ? after.then((r) => resHook.onResponse(ctx, r))
+              : after;
+        }
+        response = after;
+      }
+      return resHook != null ? resHook.onResponse(ctx, response) : response;
+    }
+
+    FutureOr<Response> handleHttpException(
+      RequestContext<Object?> ctx,
+      HttpException e,
+      StackTrace st,
+    ) {
+      if (resHook == null) Error.throwWithStackTrace(e, st);
+      final errRes = Response.fromException(
+        e,
+        instance: ctx.normalizedPath,
+        codec: ctx.codecs.jsonCodec,
+      );
+      return resHook.onResponse(ctx, errRes);
+    }
+
+    FutureOr<Response> runDownstream(
+      RequestContext<Object?> ctx,
+      Next next,
+    ) {
+      final result = next(ctx);
+      if (result is Future<Response>) {
+        if (resHook == null) {
+          return afterHook != null
+              ? result.then((r) => afterHook.afterHandle(ctx, r))
+              : result;
+        }
+        return result.then<Response>(
+          (r) => finishSuccess(ctx, r),
+          onError: (Object err, StackTrace st) {
+            if (err is HttpException) {
+              return handleHttpException(ctx, err, st);
+            }
+            Error.throwWithStackTrace(err, st);
+          },
+        );
+      }
+      return finishSuccess(ctx, result);
+    }
+
+    FutureOr<Response> runBeforeAndDownstream(
+      RequestContext<Object?> ctx,
+      Next next,
+    ) {
+      if (beforeHook == null) return runDownstream(ctx, next);
+      final early = beforeHook.beforeHandle(ctx);
+      if (early is Future<Response?>) {
+        return early.then<Response>(
+          (r) {
+            if (r != null) {
+              return resHook != null ? resHook.onResponse(ctx, r) : r;
+            }
+            return runDownstream(ctx, next);
+          },
+          onError: (Object err, StackTrace st) {
+            if (err is HttpException) {
+              return handleHttpException(ctx, err, st);
+            }
+            Error.throwWithStackTrace(err, st);
+          },
+        );
+      }
+      if (early != null) {
+        return resHook != null ? resHook.onResponse(ctx, early) : early;
+      }
+      return runDownstream(ctx, next);
+    }
+
+    return (ctx, next) {
       try {
         if (reqHook != null) {
-          final early = await reqHook.onRequest(ctx);
+          final early = reqHook.onRequest(ctx);
+          if (early is Future<Response?>) {
+            return early.then<Response>(
+              (r) {
+                if (r != null) {
+                  return resHook != null ? resHook.onResponse(ctx, r) : r;
+                }
+                return runBeforeAndDownstream(ctx, next);
+              },
+              onError: (Object err, StackTrace st) {
+                if (err is HttpException) {
+                  return handleHttpException(ctx, err, st);
+                }
+                Error.throwWithStackTrace(err, st);
+              },
+            );
+          }
           if (early != null) {
-            return resHook != null ? await resHook.onResponse(ctx, early) : early;
+            return resHook != null ? resHook.onResponse(ctx, early) : early;
           }
         }
-        if (beforeHook != null) {
-          final early = await beforeHook.beforeHandle(ctx);
-          if (early != null) {
-            return resHook != null ? await resHook.onResponse(ctx, early) : early;
-          }
-        }
-        response = await next(ctx);
-        if (afterHook != null) {
-          response = await afterHook.afterHandle(ctx, response);
-        }
-      } on HttpException catch (e) {
-        if (resHook == null) rethrow;
-        final errRes = Response.fromException(
-          e,
-          instance: ctx.normalizedPath,
-          codec: ctx.codecs.jsonCodec,
-        );
-        return await resHook.onResponse(ctx, errRes);
+        return runBeforeAndDownstream(ctx, next);
+      } on HttpException catch (e, st) {
+        return handleHttpException(ctx, e, st);
       }
-
-      if (resHook != null) {
-        return await resHook.onResponse(ctx, response);
-      }
-      return response;
     };
   }
 }

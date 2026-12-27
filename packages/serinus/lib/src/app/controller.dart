@@ -232,6 +232,44 @@ abstract class Controller {
     status: status,
   );
 
+  /// Registers [handler] for all standard HTTP methods (`Route.allMethods`)
+  /// or a custom [methods] subset.
+  void all<TBody, TResult>(
+    String path,
+    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
+    List<HttpMethod> methods = Route.allMethods,
+    BodyDecoder<TBody>? body,
+    List<InputValidator<TBody>> validators = const [],
+    FutureOr<void> Function(TBody value)? validate,
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+    StatusCode status = StatusCode.ok,
+  }) => on<TBody, TResult>(
+    Route.all(
+      path,
+      methods: methods,
+      versions: versions,
+      middlewares: middlewares,
+      guards: guards,
+      interceptors: interceptors,
+      hooks: hooks,
+      exceptionFilters: exceptionFilters,
+      metadata: metadata,
+      openApi: openApi,
+    ),
+    handler,
+    body: body,
+    validators: validators,
+    validate: validate,
+    status: status,
+  );
+
   // ---------------------------------------------------------------------------
   // General Route Registration
   // ---------------------------------------------------------------------------

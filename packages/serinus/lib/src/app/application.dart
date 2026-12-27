@@ -40,6 +40,15 @@ final class SerinusApplication {
     }),
   );
 
+  static const ContextKey<RouteHandler> _unmatchedLeafKey =
+      ContextKey<RouteHandler>('serinus._unmatchedLeaf');
+
+  static Response _throwNotFound(RequestContext<Object?> _) =>
+      throw const NotFoundException();
+
+  static FutureOr<Response> _runUnmatchedLeaf(RequestContext<Object?> ctx) =>
+      ctx.require(_unmatchedLeafKey)(ctx);
+
   final Module entrypoint;
   final HttpEngine engine;
   final VersioningStrategy? versioning;
@@ -68,7 +77,8 @@ final class SerinusApplication {
   late final VersionedRouter<CompiledRoute> _router;
   AtlasRouter<CompiledRoute>? _directRouter;
   ModuleScope? _rootScope;
-  RouteHandler? _unmatchedWrapper;
+  RouteHandler? _notFoundPipeline;
+  RouteHandler? _unmatchedPipeline;
   MicroserviceDispatcher? _microserviceDispatcher;
   platform.WebSocketMountHandle _wsHandle = const platform.WebSocketMountHandle();
 
@@ -278,8 +288,13 @@ final class SerinusApplication {
     ];
 
     if (outerGlobal.isNotEmpty || _globalExceptionFilters.isNotEmpty) {
-      _unmatchedWrapper = compileRoutePipeline(
-        handler: (ctx) => throw const NotFoundException(),
+      _notFoundPipeline = compileRoutePipeline(
+        handler: _throwNotFound,
+        outerMiddlewares: outerGlobal,
+        exceptionFilters: _globalExceptionFilters,
+      );
+      _unmatchedPipeline = compileRoutePipeline(
+        handler: _runUnmatchedLeaf,
         outerMiddlewares: outerGlobal,
         exceptionFilters: _globalExceptionFilters,
       );
@@ -463,11 +478,7 @@ final class SerinusApplication {
         );
 
       case NotFoundRoute():
-        return _dispatchUnmatched(
-          request,
-          request.rawPath,
-          (_) => throw const NotFoundException(),
-        );
+        return _dispatchNotFound(request);
     }
   }
 
@@ -593,6 +604,19 @@ final class SerinusApplication {
     span.end();
   }
 
+  FutureOr<Response> _dispatchNotFound(Request request) {
+    final ctx = RequestContext.untyped(
+      request: request,
+      params: RouteParams.empty,
+      normalizedPath: request.rawPath,
+      moduleScope: _rootScope!,
+      codecs: _codecs,
+      viewEngine: _viewEngine,
+      tracer: _tracer,
+    );
+    return _executeWithScopeCleanup(ctx, _notFoundPipeline ?? _throwNotFound);
+  }
+
   FutureOr<Response> _dispatchUnmatched(
     Request request,
     String normalizedPath,
@@ -607,19 +631,11 @@ final class SerinusApplication {
       viewEngine: _viewEngine,
       tracer: _tracer,
     );
-    if (_unmatchedWrapper == null) {
+    final wrapper = _unmatchedPipeline;
+    if (wrapper == null) {
       return _executeWithScopeCleanup(ctx, leaf);
     }
-
-    final outerGlobal = <MiddlewareFn>[
-      ..._globalMiddlewares,
-      for (final h in _globalHooks) h.toMiddlewareFn(),
-    ];
-    final pipeline = compileRoutePipeline(
-      handler: leaf,
-      outerMiddlewares: outerGlobal,
-      exceptionFilters: _globalExceptionFilters,
-    );
-    return _executeWithScopeCleanup(ctx, pipeline);
+    ctx.set(_unmatchedLeafKey, leaf);
+    return _executeWithScopeCleanup(ctx, wrapper);
   }
 }

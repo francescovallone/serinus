@@ -98,25 +98,42 @@ final class CompressionMiddleware extends Middleware {
   Response _maybeCompress(RequestContext<Object?> ctx, Response response) {
     if (_supportedEncodings.isEmpty) return response;
     final code = response.status.code;
-    if (response.status.forbidsBody || code == 206) return response;
-    if (response.headers.contains(HeaderNames.contentEncoding)) return response;
-    if (_hasNoTransform(response.headers)) return response;
+    if (code != 200 && (response.status.forbidsBody || code == 206)) {
+      return response;
+    }
 
-    final allowed =
-        filter?.call(response) ??
-        _isCompressibleMediaType(response.headers.contentType);
+    final isHead = ctx.request.method == HttpMethod.head;
+    final body = response.body;
+    if (!isHead) {
+      if (body is! BytesBody || body.bytes.length < threshold) return response;
+    }
+
+    final resHeaders = response.headers;
+    final isKnownCompressibleDefault =
+        identical(resHeaders, Headers.defaultJson) ||
+        identical(resHeaders, Headers.defaultTextPlain) ||
+        identical(resHeaders, Headers.defaultTextHtml);
+
+    if (!isKnownCompressibleDefault) {
+      if (resHeaders.contains(HeaderNames.contentEncoding)) return response;
+      if (_hasNoTransform(resHeaders)) return response;
+    }
+
+    final customFilter = filter;
+    final allowed = customFilter != null
+        ? customFilter(response)
+        : (isKnownCompressibleDefault ||
+              _isCompressibleMediaType(resHeaders.contentType));
     if (!allowed) return response;
 
     // RFC 9110 §9.3.2: HEAD responses mirror GET representation metadata
     // including `Vary: Accept-Encoding`, without emitting a body.
-    if (ctx.request.method == HttpMethod.head) {
-      final headers = response.headers.toMutable()..addVary('Accept-Encoding');
+    if (isHead) {
+      final headers = resHeaders.toMutable()..addVary('Accept-Encoding');
       return response.copyWith(headers: headers.toImmutable());
     }
 
-    final body = response.body;
-    if (body is! BytesBody) return response;
-    if (body.bytes.length < threshold) return response;
+    final bytes = (body as BytesBody).bytes;
 
     // Negotiate encoding; always add Vary: Accept-Encoding for compressible payloads.
     final chosen = ContentNegotiation.negotiateEncoding(
@@ -124,7 +141,7 @@ final class CompressionMiddleware extends Middleware {
       _supportedEncodings,
     );
 
-    final headers = response.headers.toMutable();
+    final headers = resHeaders.toMutable();
     headers.addVary('Accept-Encoding');
 
     if (chosen == null || chosen == 'identity') {
@@ -136,8 +153,8 @@ final class CompressionMiddleware extends Middleware {
       return response.copyWith(headers: headers.toImmutable());
     }
 
-    final Uint8List compressed = compressor(body.bytes);
-    if (compressed.length >= body.bytes.length) {
+    final Uint8List compressed = compressor(bytes);
+    if (compressed.length >= bytes.length) {
       // Do not inflate response when compressed output isn't smaller.
       return response.copyWith(headers: headers.toImmutable());
     }
@@ -146,11 +163,13 @@ final class CompressionMiddleware extends Middleware {
     headers.set(HeaderNames.contentLength, '${compressed.length}');
 
     // RFC 9110 §8.8.3: weaken strong ETag when applying a content coding.
-    final rawEtag = response.headers[HeaderNames.etag];
-    if (rawEtag != null) {
-      final parsed = ETag.tryParse(rawEtag);
-      if (parsed != null && !parsed.isWeak) {
-        headers.set(HeaderNames.etag, parsed.weaken().toHeaderValue());
+    if (!isKnownCompressibleDefault) {
+      final rawEtag = resHeaders[HeaderNames.etag];
+      if (rawEtag != null) {
+        final parsed = ETag.tryParse(rawEtag);
+        if (parsed != null && !parsed.isWeak) {
+          headers.set(HeaderNames.etag, parsed.weaken().toHeaderValue());
+        }
       }
     }
 

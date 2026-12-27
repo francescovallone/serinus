@@ -3,7 +3,9 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 import '../../http.dart';
+import '../middleware/body_size_limit.dart';
 
+import 'pipe.dart';
 import 'request_context.dart';
 
 /// Optional capability implemented by any decoder or validator (e.g. an
@@ -72,6 +74,20 @@ final class BodyDecoder<T> {
   /// Executes the lazy, bounded body decode on [ctx].
   FutureOr<T> decode(RequestContext<Object?> ctx) => _decode(ctx);
 
+  /// Composes this decoder with a [Pipe], transforming decoded [T] into [TOut].
+  BodyDecoder<TOut> pipe<TOut>(Pipe<T, TOut> pipe) => BodyDecoder<TOut>._(
+    (ctx) {
+      final decoded = _decode(ctx);
+      if (decoded is Future<T>) {
+        return decoded.then((v) => pipe.transform(v, ctx));
+      }
+      return pipe.transform(decoded, ctx);
+    },
+    mediaType: mediaType,
+    schemaDescriber: schemaDescriber,
+    required: required,
+  );
+
   /// Decodes a JSON object body into [T] using a `fromJson` factory tear-off!
   ///
   /// ```dart
@@ -85,7 +101,7 @@ final class BodyDecoder<T> {
     return BodyDecoder<T>._(
       (ctx) async {
         final raw = await ctx.request.body.json(
-          limit: maxBytes,
+          limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes),
           codec: ctx.codecs.jsonCodec,
         );
         if (raw is! Map<String, Object?>) {
@@ -114,7 +130,7 @@ final class BodyDecoder<T> {
     return BodyDecoder<Map<String, Object?>>._(
       (ctx) async {
         final raw = await ctx.request.body.json(
-          limit: maxBytes,
+          limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes),
           codec: ctx.codecs.jsonCodec,
         );
         if (raw is! Map<String, Object?>) {
@@ -138,7 +154,7 @@ final class BodyDecoder<T> {
     return BodyDecoder<List<E>>._(
       (ctx) async {
         final raw = await ctx.request.body.json(
-          limit: maxBytes,
+          limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes),
           codec: ctx.codecs.jsonCodec,
         );
         if (raw is! List<Object?>) {
@@ -173,7 +189,7 @@ final class BodyDecoder<T> {
   static BodyDecoder<Object?> jsonAny({int? maxBytes}) {
     return BodyDecoder<Object?>._(
       (ctx) => ctx.request.body.json(
-        limit: maxBytes,
+        limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes),
         codec: ctx.codecs.jsonCodec,
       ),
       mediaType: MediaType.json,
@@ -186,7 +202,9 @@ final class BodyDecoder<T> {
     MediaType mediaType = MediaType.textPlain,
   }) {
     return BodyDecoder<String>._(
-      (ctx) => ctx.request.body.text(limit: maxBytes),
+      (ctx) => ctx.request.body.text(
+        limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes),
+      ),
       mediaType: mediaType,
     );
   }
@@ -197,7 +215,9 @@ final class BodyDecoder<T> {
     MediaType mediaType = MediaType.octetStream,
   }) {
     return BodyDecoder<Uint8List>._(
-      (ctx) => ctx.request.body.bytes(limit: maxBytes),
+      (ctx) => ctx.request.body.bytes(
+        limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes),
+      ),
       mediaType: mediaType,
     );
   }
@@ -208,7 +228,9 @@ final class BodyDecoder<T> {
     MediaType mediaType = MediaType.octetStream,
   }) {
     return BodyDecoder<Stream<Uint8List>>._(
-      (ctx) => ctx.request.body.stream(limit: maxBytes),
+      (ctx) => ctx.request.body.stream(
+        limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes),
+      ),
       mediaType: mediaType,
     );
   }
@@ -218,7 +240,9 @@ final class BodyDecoder<T> {
     int? maxBytes,
   }) {
     return BodyDecoder<Map<String, List<String>>>._(
-      (ctx) => ctx.request.body.formUrlEncoded(limit: maxBytes),
+      (ctx) => ctx.request.body.formUrlEncoded(
+        limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes),
+      ),
       mediaType: MediaType.formUrlEncoded,
     );
   }
@@ -228,7 +252,9 @@ final class BodyDecoder<T> {
     MultipartLimits limits = const MultipartLimits(),
   }) {
     return BodyDecoder<MultipartFormData>._(
-      (ctx) => ctx.request.body.readMultipartFormData(limits: limits),
+      (ctx) => ctx.request.body.readMultipartFormData(
+        limits: _effectiveMultipartLimits(ctx, limits),
+      ),
       mediaType: MediaType.multipartFormData,
     );
   }
@@ -238,8 +264,30 @@ final class BodyDecoder<T> {
     MultipartLimits limits = const MultipartLimits(),
   }) {
     return BodyDecoder<Stream<MultipartPart>>._(
-      (ctx) => ctx.request.body.multipart(limits: limits),
+      (ctx) => ctx.request.body.multipart(
+        limits: _effectiveMultipartLimits(ctx, limits),
+      ),
       mediaType: MediaType.multipartFormData,
+    );
+  }
+
+  static MultipartLimits _effectiveMultipartLimits(
+    RequestContext<Object?> ctx,
+    MultipartLimits limits,
+  ) {
+    final effectiveTotal = resolveEffectiveMaxBodyBytes(
+      ctx,
+      limits.maxTotalBytes,
+    );
+    if (effectiveTotal == null || effectiveTotal >= limits.maxTotalBytes) {
+      return limits;
+    }
+    return MultipartLimits(
+      maxTotalBytes: effectiveTotal,
+      maxPartBytes: limits.maxPartBytes,
+      maxFieldBytes: limits.maxFieldBytes,
+      maxParts: limits.maxParts,
+      maxFiles: limits.maxFiles,
     );
   }
 

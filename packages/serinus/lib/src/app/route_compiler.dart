@@ -88,16 +88,6 @@ RouteCompilationResult compileApplicationRoutes({
         final rawFullPath = _joinPaths(controller.path, route.path);
         final versions = route.versions ?? controller.versions;
 
-        final matchedConsumerMiddlewares = <MiddlewareFn>[
-          for (final binding in consumerBindings)
-            if (binding.matches(
-              controllerType: controller.runtimeType,
-              fullPath: rawFullPath,
-              method: route.method,
-            ))
-              ...binding.middlewares,
-        ];
-
         final mergedMetadata =
             (controller.metadata.isEmpty && route.metadata.isEmpty)
             ? const <String, Object?>{}
@@ -106,14 +96,6 @@ RouteCompilationResult compileApplicationRoutes({
                 ...route.metadata,
               });
 
-        final innerChain = <MiddlewareFn>[
-          ...innerGlobal,
-          ...modMiddlewares,
-          ...matchedConsumerMiddlewares,
-          ...ctrlMiddlewares,
-          ...route.collectInnerMiddlewares(),
-        ];
-
         // Priority: route -> controller -> module -> global
         final filters = <ExceptionFilter<Object>>[
           ...route.exceptionFilters,
@@ -121,41 +103,63 @@ RouteCompilationResult compileApplicationRoutes({
           ...mod.exceptionFilters,
           ...globalExceptionFilters,
         ];
+        final routeMiddlewares = route.collectInnerMiddlewares();
+        final openApi = _mergeControllerTags(controller.tags, route.openApi);
 
-        final compiledPipeline = compileRoutePipeline(
-          handler: entry.handler,
-          outerMiddlewares: outerGlobal,
-          innerMiddlewares: innerChain,
-          exceptionFilters: filters,
-        );
+        for (final method in route.effectiveMethods) {
+          final matchedConsumerMiddlewares = <MiddlewareFn>[
+            for (final binding in consumerBindings)
+              if (binding.matches(
+                controllerType: controller.runtimeType,
+                fullPath: rawFullPath,
+                method: method,
+              ))
+                ...binding.middlewares,
+          ];
 
-        router.add(
-          route.method,
-          rawFullPath,
-          CompiledRoute(
-            moduleScope: scope,
-            routePattern: rawFullPath,
-            metadata: mergedMetadata,
-            pipeline: compiledPipeline,
-          ),
-          versions: versions,
-        );
+          final innerChain = <MiddlewareFn>[
+            ...innerGlobal,
+            ...modMiddlewares,
+            ...matchedConsumerMiddlewares,
+            ...ctrlMiddlewares,
+            ...routeMiddlewares,
+          ];
 
-        registered.add(
-          RegisteredRoute(
-            method: route.method,
-            fullPath: rawFullPath,
-            versions: versions ?? const [],
-            controllerName: '${controller.runtimeType}',
-            moduleName: scope.debugName,
-            bodyType: entry.bodyType,
-            responseType: entry.responseType,
-            bodyMediaType: entry.bodyMediaType,
-            bodySchema: entry.bodySchema,
-            metadata: mergedMetadata,
-            openApi: _mergeControllerTags(controller.tags, route.openApi),
-          ),
-        );
+          final compiledPipeline = compileRoutePipeline(
+            handler: entry.handler,
+            outerMiddlewares: outerGlobal,
+            innerMiddlewares: innerChain,
+            exceptionFilters: filters,
+          );
+
+          router.add(
+            method,
+            rawFullPath,
+            CompiledRoute(
+              moduleScope: scope,
+              routePattern: rawFullPath,
+              metadata: mergedMetadata,
+              pipeline: compiledPipeline,
+            ),
+            versions: versions,
+          );
+
+          registered.add(
+            RegisteredRoute(
+              method: method,
+              fullPath: rawFullPath,
+              versions: versions ?? const [],
+              controllerName: '${controller.runtimeType}',
+              moduleName: scope.debugName,
+              bodyType: entry.bodyType,
+              responseType: entry.responseType,
+              bodyMediaType: entry.bodyMediaType,
+              bodySchema: entry.bodySchema,
+              metadata: mergedMetadata,
+              openApi: openApi,
+            ),
+          );
+        }
       }
     }
   }

@@ -13,6 +13,68 @@ import '../problem_details.dart';
 import '../request.dart';
 import '../response.dart';
 
+/// Structured RFC 6455 WebSocket error carrying a close status [code] and
+/// human-readable [message]. When thrown inside `WebSocketGateway.onConnect`
+/// or `onMessage`, the gateway closes the socket with [code] and [message].
+class WsException with JsonEncodable implements Exception {
+  final int code;
+  final String message;
+
+  const WsException({required this.code, required this.message});
+
+  @override
+  Map<String, Object?> toJson() => {'code': code, 'message': message};
+
+  WsException copyWith({String? message, int? code}) =>
+      WsException(code: code ?? this.code, message: message ?? this.message);
+
+  @override
+  String toString() => 'WsException($code): $message';
+}
+
+/// RFC 6455 §7.4.1 `1002 Protocol Error`.
+final class ProtocolErrorException extends WsException {
+  const ProtocolErrorException({super.message = 'Protocol Error'})
+    : super(code: io.WebSocketStatus.protocolError);
+}
+
+/// RFC 6455 §7.4.1 `1003 Unsupported Data`.
+final class UnsupportedDataException extends WsException {
+  const UnsupportedDataException({super.message = 'Unsupported Data'})
+    : super(code: io.WebSocketStatus.unsupportedData);
+}
+
+/// RFC 6455 §7.4.1 `1007 Invalid Frame Payload Data`.
+final class InvalidFramePayloadDataException extends WsException {
+  const InvalidFramePayloadDataException({
+    super.message = 'Invalid Frame Payload Data',
+  }) : super(code: io.WebSocketStatus.invalidFramePayloadData);
+}
+
+/// RFC 6455 §7.4.1 `1008 Policy Violation`.
+final class PolicyViolationException extends WsException {
+  const PolicyViolationException({super.message = 'Policy Violation'})
+    : super(code: io.WebSocketStatus.policyViolation);
+}
+
+/// RFC 6455 §7.4.1 `1009 Message Too Big`.
+final class MessageTooBigException extends WsException {
+  const MessageTooBigException({super.message = 'Message Too Big'})
+    : super(code: io.WebSocketStatus.messageTooBig);
+}
+
+/// RFC 6455 §7.4.1 `1010 Mandatory Extension`.
+final class MandatoryExtensionException extends WsException {
+  const MandatoryExtensionException({super.message = 'Mandatory Extension'})
+    : super(code: io.WebSocketStatus.missingMandatoryExtension);
+}
+
+/// RFC 6455 §7.4.1 `1011 Internal Server Error`.
+final class WsInternalServerErrorException extends WsException {
+  const WsInternalServerErrorException({super.message = 'Internal Server Error'})
+    : super(code: io.WebSocketStatus.internalServerError);
+}
+
 /// Serializes outbound WebSocket payloads into `String` or `List<int>` frames.
 abstract interface class MessageSerializer<T> {
   Object serialize(T data);
@@ -524,6 +586,11 @@ Future<void> _runGateway(
     await for (final data in socket.messages) {
       final decoded = deserializer != null ? deserializer.deserialize(data) : data;
       await gateway.onMessage(socket, decoded);
+    }
+  } on WsException catch (error, st) {
+    await gateway.onError(socket, error, st);
+    if (!socket.isClosed) {
+      await socket.close(error.code, error.message);
     }
   } catch (error, st) {
     await gateway.onError(socket, error, st);

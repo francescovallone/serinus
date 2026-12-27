@@ -30,6 +30,7 @@ HttpEngine createDefaultHttpEngine({
   int maxBodySize = RequestBody.defaultMaxBytes,
   TrustedProxies trustedProxies = TrustedProxies.none,
   bool exposeErrorDetails = false,
+  String? serverHeader,
   Codec<Object?, List<int>>? jsonCodec,
 }) {
   throw UnsupportedError(

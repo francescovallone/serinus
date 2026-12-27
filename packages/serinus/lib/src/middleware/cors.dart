@@ -109,6 +109,31 @@ final class CorsMiddleware extends Middleware {
     return _originSet.contains(origin) ? origin : null;
   }
 
+  static Response _addVaryOrigin(Response response) {
+    final headers = response.headers.toMutable()..addVary('Origin');
+    return response.copyWith(headers: headers.toImmutable());
+  }
+
+  Response _applyCorsHeaders(Response response, String? allowedOrigin) {
+    final headers = response.headers.toMutable();
+    if (!_isStaticWildcard) {
+      headers.addVary('Origin');
+    }
+    if (allowedOrigin != null) {
+      headers.set(HeaderNames.accessControlAllowOrigin, allowedOrigin);
+      if (allowCredentials) {
+        headers.set(HeaderNames.accessControlAllowCredentials, 'true');
+      }
+      if (_exposedHeadersHeader != null) {
+        headers.set(
+          HeaderNames.accessControlExposeHeaders,
+          _exposedHeadersHeader,
+        );
+      }
+    }
+    return response.copyWith(headers: headers.toImmutable());
+  }
+
   @override
   FutureOr<Response> use(RequestContext<Object?> ctx, Next next) {
     final origin = ctx.request.headers[HeaderNames.origin];
@@ -116,21 +141,15 @@ final class CorsMiddleware extends Middleware {
       if (_isStaticWildcard) return next(ctx);
       // WHATWG Fetch §4.9: when ACAO varies by Origin, shared caches MUST still
       // receive `Vary: Origin` even on responses without a request `Origin`.
-      Response addVary(Response response) {
-        final headers = response.headers.toMutable()..addVary('Origin');
-        return response.copyWith(headers: headers.toImmutable());
-      }
-
       final result = next(ctx);
-      return result is Future<Response> ? result.then(addVary) : addVary(result);
+      return result is Future<Response>
+          ? result.then(_addVaryOrigin)
+          : _addVaryOrigin(result);
     }
 
     final allowedOrigin = _resolveAllowedOrigin(origin);
-    final reqMethod = ctx.request.headers[HeaderNames.accessControlRequestMethod];
-    final isPreflight =
-        ctx.request.method == HttpMethod.options && reqMethod != null;
-
-    if (isPreflight) {
+    if (ctx.request.method == HttpMethod.options &&
+        ctx.request.headers[HeaderNames.accessControlRequestMethod] != null) {
       final headers = MutableHeaders();
       if (!_isStaticWildcard) {
         headers.addVary('Origin');
@@ -167,30 +186,10 @@ final class CorsMiddleware extends Middleware {
       );
     }
 
-    Response applyHeaders(Response response) {
-      final headers = response.headers.toMutable();
-      if (!_isStaticWildcard) {
-        headers.addVary('Origin');
-      }
-      if (allowedOrigin != null) {
-        headers.set(HeaderNames.accessControlAllowOrigin, allowedOrigin);
-        if (allowCredentials) {
-          headers.set(HeaderNames.accessControlAllowCredentials, 'true');
-        }
-        if (_exposedHeadersHeader != null) {
-          headers.set(
-            HeaderNames.accessControlExposeHeaders,
-            _exposedHeadersHeader,
-          );
-        }
-      }
-      return response.copyWith(headers: headers.toImmutable());
-    }
-
     final result = next(ctx);
     if (result is Future<Response>) {
-      return result.then(applyHeaders);
+      return result.then((res) => _applyCorsHeaders(res, allowedOrigin));
     }
-    return applyHeaders(result);
+    return _applyCorsHeaders(result, allowedOrigin);
   }
 }

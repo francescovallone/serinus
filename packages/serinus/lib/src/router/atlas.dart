@@ -4,35 +4,67 @@ import '../../http.dart';
 import 'path_normalizer.dart';
 
 /// Read-only view of extracted route parameters (percent-decoded per RFC 3986).
+///
+/// Uses a zero-`Map` fast representation for single-parameter routes (such as
+/// `/users/:id`), promoting to a map only when two or more parameters exist.
 @immutable
 final class RouteParams {
-  final Map<String, String> _values;
+  final String? _singleKey;
+  final String? _singleValue;
+  final Map<String, String>? _values;
 
-  const RouteParams._(this._values);
+  const RouteParams._(this._values) : _singleKey = null, _singleValue = null;
 
-  static const RouteParams empty = RouteParams._({});
+  const RouteParams.single(String key, String value)
+    : _singleKey = key,
+      _singleValue = value,
+      _values = null;
 
-  factory RouteParams.from(Map<String, String> values) => values.isEmpty
-      ? empty
-      : RouteParams._(Map<String, String>.unmodifiable(values));
+  static const RouteParams empty = RouteParams._(null);
+
+  factory RouteParams.from(Map<String, String> values) {
+    if (values.isEmpty) return empty;
+    if (values.length == 1) {
+      final entry = values.entries.first;
+      return RouteParams.single(entry.key, entry.value);
+    }
+    return RouteParams._(Map<String, String>.unmodifiable(values));
+  }
 
   /// Internal zero-copy constructor for freshly created maps owned exclusively
   /// by this [RouteParams] instance.
   factory RouteParams._owned(Map<String, String> values) =>
       values.isEmpty ? empty : RouteParams._(values);
 
-  bool get isEmpty => _values.isEmpty;
-  bool get isNotEmpty => _values.isNotEmpty;
-  Iterable<String> get keys => _values.keys;
+  bool get isEmpty => _singleKey == null && _values == null;
+  bool get isNotEmpty => _singleKey != null || _values != null;
+
+  Iterable<String> get keys {
+    final k = _singleKey;
+    if (k != null) return [k];
+    return _values?.keys ?? const [];
+  }
 
   /// Unmodifiable map view of all parameters.
-  Map<String, String> get asMap => Map<String, String>.unmodifiable(_values);
+  Map<String, String> get asMap {
+    final k = _singleKey;
+    if (k != null) {
+      return Map<String, String>.unmodifiable({k: _singleValue!});
+    }
+    final map = _values;
+    return map == null ? const {} : Map<String, String>.unmodifiable(map);
+  }
 
-  String? operator [](String name) => _values[name];
+  @pragma('vm:prefer-inline')
+  String? operator [](String name) {
+    final k = _singleKey;
+    if (k != null) return name == k ? _singleValue : null;
+    return _values?[name];
+  }
 
   /// Reads required parameter [name] or throws [BadRequestException].
   String require(String name) {
-    final value = _values[name];
+    final value = this[name];
     if (value == null) {
       throw BadRequestException('Missing required route parameter "$name"');
     }
@@ -42,7 +74,7 @@ final class RouteParams {
   /// Parses parameter [name] as `int`, throwing [BadRequestException] on
   /// invalid format (never uncaught `FormatException` 500!).
   int? intOrNull(String name) {
-    final raw = _values[name];
+    final raw = this[name];
     if (raw == null) return null;
     final parsed = int.tryParse(raw);
     if (parsed == null) {
@@ -298,8 +330,8 @@ final class AtlasRouter<T> {
       }
     }
 
-    final state = _MatchState();
-    final hit = _matchEncodedSegments(
+    final state = _MatchState<T>();
+    final matched = _matchEncodedSegments(
       _root,
       norm.encodedSegments,
       0,
@@ -308,7 +340,7 @@ final class AtlasRouter<T> {
       state,
     );
     return _finalizeMatch(
-      hit: hit,
+      matched: matched,
       state: state,
       method: method,
       path: path,
@@ -317,16 +349,17 @@ final class AtlasRouter<T> {
   }
 
   /// Zero-split cursor walk directly over a clean ASCII/UTF-8 path string
-  /// (no `List<String>`, no `join('/')`, lazy `params` Map).
+  /// (no `List<String>`, no `join('/')`, zero `Map` for single-param routes,
+  /// zero `substring` on single-child static prefixes).
   RouteMatch<T> _lookupCleanCursor({
     required HttpMethod method,
     required String path,
     required int scanEnd,
     required bool hasTrailingSlash,
   }) {
-    final state = _MatchState();
+    final state = _MatchState<T>();
     final startPos = path.length > 1 ? 1 : scanEnd;
-    final hit = _matchCleanNode(
+    final matched = _matchCleanNode(
       _root,
       path,
       startPos,
@@ -336,7 +369,7 @@ final class AtlasRouter<T> {
       state,
     );
     return _finalizeMatch(
-      hit: hit,
+      matched: matched,
       state: state,
       method: method,
       path: path,
@@ -345,21 +378,18 @@ final class AtlasRouter<T> {
   }
 
   RouteMatch<T> _finalizeMatch({
-    required _HandlerHit<T>? hit,
-    required _MatchState state,
+    required bool matched,
+    required _MatchState<T> state,
     required HttpMethod method,
     required String path,
     required bool hasTrailingSlash,
   }) {
-    if (hit != null) {
-      final paramsMap = state.params;
+    if (matched) {
       return FoundRoute<T>(
-        handler: hit.handler,
-        params: paramsMap == null
-            ? RouteParams.empty
-            : RouteParams._owned(paramsMap),
+        handler: state.handler as T,
+        params: state.buildParams(),
         normalizedPath: path,
-        isHeadFallback: hit.isHeadFallback,
+        isHeadFallback: state.isHeadFallback,
       );
     }
 
@@ -372,8 +402,8 @@ final class AtlasRouter<T> {
         trailingSlash: TrailingSlashPolicy.strict,
       );
       if (altNorm is NormalizedPath) {
-        final altState = _MatchState();
-        final altHit = _matchEncodedSegments(
+        final altState = _MatchState<T>();
+        final altMatched = _matchEncodedSegments(
           _root,
           altNorm.encodedSegments,
           0,
@@ -381,7 +411,7 @@ final class AtlasRouter<T> {
           method,
           altState,
         );
-        if (altHit != null || !altState.isAllowEmpty) {
+        if (altMatched || !altState.isAllowEmpty) {
           return RedirectRoute<T>(altPath);
         }
       }
@@ -428,66 +458,87 @@ final class AtlasRouter<T> {
     return true;
   }
 
-  _HandlerHit<T>? _matchCleanNode(
+  bool _matchCleanNode(
     _RouterNode<T> node,
     String path,
     int pos,
     int end,
     bool hasTrailingSlash,
     HttpMethod method,
-    _MatchState state,
+    _MatchState<T> state,
   ) {
     if (pos >= end) {
       final table = node.existingTableFor(hasTrailingSlash: hasTrailingSlash);
       if (table != null) {
         state.mergeAllow(table);
-        final hit = _lookupInTable(table, method);
-        if (hit != null) return hit;
+        if (_lookupIntoState(table, method, state)) return true;
       }
       final tail = node.tailWildcardChild;
       if (tail != null) {
         final tailTable = tail.existingTableFor(hasTrailingSlash: false);
         if (tailTable != null) {
           state.mergeAllow(tailTable);
-          final hit = _lookupInTable(tailTable, method);
-          if (hit != null) {
+          if (_lookupIntoState(tailTable, method, state)) {
             state.setParam(tail.wildcardName, '');
-            return hit;
+            return true;
           }
         }
       }
-      return null;
+      return false;
     }
 
     var nextSlash = path.indexOf('/', pos);
     if (nextSlash == -1 || nextSlash > end) nextSlash = end;
-    final seg = path.substring(pos, nextSlash);
+    final segLen = nextSlash - pos;
     final nextPos = nextSlash + 1;
 
-    // 1. Static child
-    final staticChild = node.staticChildren?[seg];
-    if (staticChild != null) {
-      final hit = _matchCleanNode(
-        staticChild,
-        path,
-        nextPos,
-        end,
-        hasTrailingSlash,
-        method,
-        state,
-      );
-      if (hit != null) return hit;
+    // 1. Static child — zero-substring fast path when node has a single static child!
+    String? seg;
+    final singleKey = node.singleStaticKey;
+    if (singleKey != null) {
+      if (segLen == singleKey.length && path.startsWith(singleKey, pos)) {
+        if (_matchCleanNode(
+          node.singleStaticChild!,
+          path,
+          nextPos,
+          end,
+          hasTrailingSlash,
+          method,
+          state,
+        )) {
+          return true;
+        }
+      }
+    } else {
+      final statics = node.staticChildren;
+      if (statics != null) {
+        seg = path.substring(pos, nextSlash);
+        final staticChild = statics[seg];
+        if (staticChild != null &&
+            _matchCleanNode(
+              staticChild,
+              path,
+              nextPos,
+              end,
+              hasTrailingSlash,
+              method,
+              state,
+            )) {
+          return true;
+        }
+      }
     }
 
     // 2. Parametric children
     final paramChildren = node.paramChildren;
     if (paramChildren != null) {
+      seg ??= path.substring(pos, nextSlash);
       for (var i = 0; i < paramChildren.length; i++) {
         final pChild = paramChildren[i];
         final extracted = pChild.spec.extract(seg);
         if (extracted == null) continue;
         final prev = state.setParam(pChild.spec.name, extracted);
-        final hit = _matchCleanNode(
+        if (_matchCleanNode(
           pChild.node,
           path,
           nextPos,
@@ -495,8 +546,9 @@ final class AtlasRouter<T> {
           hasTrailingSlash,
           method,
           state,
-        );
-        if (hit != null) return hit;
+        )) {
+          return true;
+        }
         state.restoreParam(pChild.spec.name, prev);
       }
     }
@@ -504,11 +556,12 @@ final class AtlasRouter<T> {
     // 3. Single wildcard `*`
     final wildcard = node.wildcardChild;
     if (wildcard != null) {
+      seg ??= path.substring(pos, nextSlash);
       final key = wildcard.wildcardName.isEmpty
           ? _wildcardKey(state.wildcardCounter++)
           : wildcard.wildcardName;
       final prev = state.setParam(key, seg);
-      final hit = _matchCleanNode(
+      if (_matchCleanNode(
         wildcard,
         path,
         nextPos,
@@ -516,8 +569,9 @@ final class AtlasRouter<T> {
         hasTrailingSlash,
         method,
         state,
-      );
-      if (hit != null) return hit;
+      )) {
+        return true;
+      }
       state.restoreParam(key, prev);
     }
 
@@ -529,61 +583,58 @@ final class AtlasRouter<T> {
           tail.existingTableFor(hasTrailingSlash: false);
       if (tailTable != null) {
         state.mergeAllow(tailTable);
-        final hit = _lookupInTable(tailTable, method);
-        if (hit != null) {
+        if (_lookupIntoState(tailTable, method, state)) {
           state.setParam(tail.wildcardName, path.substring(pos, end));
-          return hit;
+          return true;
         }
       }
     }
 
-    return null;
+    return false;
   }
 
-  _HandlerHit<T>? _matchEncodedSegments(
+  bool _matchEncodedSegments(
     _RouterNode<T> node,
     List<String> segments,
     int index,
     bool hasTrailingSlash,
     HttpMethod method,
-    _MatchState state,
+    _MatchState<T> state,
   ) {
     if (index == segments.length) {
       final table = node.existingTableFor(hasTrailingSlash: hasTrailingSlash);
       if (table != null) {
         state.mergeAllow(table);
-        final hit = _lookupInTable(table, method);
-        if (hit != null) return hit;
+        if (_lookupIntoState(table, method, state)) return true;
       }
       final tail = node.tailWildcardChild;
       if (tail != null) {
         final tailTable = tail.existingTableFor(hasTrailingSlash: false);
         if (tailTable != null) {
           state.mergeAllow(tailTable);
-          final hit = _lookupInTable(tailTable, method);
-          if (hit != null) {
+          if (_lookupIntoState(tailTable, method, state)) {
             state.setParam(tail.wildcardName, '');
-            return hit;
+            return true;
           }
         }
       }
-      return null;
+      return false;
     }
 
     final decodedSeg = PathNormalizer.decodeSegment(segments[index]);
-    if (decodedSeg == null) return null;
+    if (decodedSeg == null) return false;
 
-    final staticChild = node.staticChildren?[decodedSeg];
-    if (staticChild != null) {
-      final hit = _matchEncodedSegments(
-        staticChild,
-        segments,
-        index + 1,
-        hasTrailingSlash,
-        method,
-        state,
-      );
-      if (hit != null) return hit;
+    final staticChild = node.lookupStatic(decodedSeg);
+    if (staticChild != null &&
+        _matchEncodedSegments(
+          staticChild,
+          segments,
+          index + 1,
+          hasTrailingSlash,
+          method,
+          state,
+        )) {
+      return true;
     }
 
     final paramChildren = node.paramChildren;
@@ -593,15 +644,16 @@ final class AtlasRouter<T> {
         final extracted = pChild.spec.extract(decodedSeg);
         if (extracted == null) continue;
         final prev = state.setParam(pChild.spec.name, extracted);
-        final hit = _matchEncodedSegments(
+        if (_matchEncodedSegments(
           pChild.node,
           segments,
           index + 1,
           hasTrailingSlash,
           method,
           state,
-        );
-        if (hit != null) return hit;
+        )) {
+          return true;
+        }
         state.restoreParam(pChild.spec.name, prev);
       }
     }
@@ -612,15 +664,16 @@ final class AtlasRouter<T> {
           ? _wildcardKey(state.wildcardCounter++)
           : wildcard.wildcardName;
       final prev = state.setParam(key, decodedSeg);
-      final hit = _matchEncodedSegments(
+      if (_matchEncodedSegments(
         wildcard,
         segments,
         index + 1,
         hasTrailingSlash,
         method,
         state,
-      );
-      if (hit != null) return hit;
+      )) {
+        return true;
+      }
       state.restoreParam(key, prev);
     }
 
@@ -631,21 +684,20 @@ final class AtlasRouter<T> {
           tail.existingTableFor(hasTrailingSlash: false);
       if (tailTable != null) {
         state.mergeAllow(tailTable);
-        final hit = _lookupInTable(tailTable, method);
-        if (hit != null) {
+        if (_lookupIntoState(tailTable, method, state)) {
           final decodedTail = <String>[];
           for (var j = index; j < segments.length; j++) {
             final d = PathNormalizer.decodeSegment(segments[j]);
-            if (d == null) return null;
+            if (d == null) return false;
             decodedTail.add(d);
           }
           state.setParam(tail.wildcardName, decodedTail.join('/'));
-          return hit;
+          return true;
         }
       }
     }
 
-    return null;
+    return false;
   }
 
   void _recordGlobalMethod(HttpMethod method) {
@@ -746,18 +798,27 @@ final class AtlasRouter<T> {
     table.set(method, handler);
   }
 
-  _HandlerHit<T>? _lookupInTable(_MethodTable<T> table, HttpMethod method) {
+  @pragma('vm:prefer-inline')
+  bool _lookupIntoState(
+    _MethodTable<T> table,
+    HttpMethod method,
+    _MatchState<T> state,
+  ) {
     final direct = table.get(method);
     if (direct != null) {
-      return _HandlerHit<T>(direct, isHeadFallback: false);
+      state.handler = direct;
+      state.isHeadFallback = false;
+      return true;
     }
     if (method == HttpMethod.head && autoHead) {
       final getHandler = table.get(HttpMethod.get);
       if (getHandler != null) {
-        return _HandlerHit<T>(getHandler, isHeadFallback: true);
+        state.handler = getHandler;
+        state.isHeadFallback = true;
+        return true;
       }
     }
-    return null;
+    return false;
   }
 
   static String _wildcardKey(int idx) => idx == 0 ? '*' : '*$idx';
@@ -868,11 +929,15 @@ final class _StaticEntry<T> {
   }
 }
 
-final class _MatchState {
+final class _MatchState<T> {
   int allowStandardMask = 0;
   Set<HttpMethod>? allowCustom;
+  String? _singleKey;
+  String? _singleValue;
   Map<String, String>? params;
   int wildcardCounter = 0;
+  T? handler;
+  bool isHeadFallback = false;
 
   bool get isAllowEmpty =>
       allowStandardMask == 0 && (allowCustom == null || allowCustom!.isEmpty);
@@ -886,27 +951,64 @@ final class _MatchState {
   }
 
   String? setParam(String key, String value) {
-    final map = params ??= <String, String>{};
-    final prev = map[key];
-    map[key] = value;
-    return prev;
+    final map = params;
+    if (map != null) {
+      final prev = map[key];
+      map[key] = value;
+      return prev;
+    }
+    final existingKey = _singleKey;
+    if (existingKey == null) {
+      _singleKey = key;
+      _singleValue = value;
+      return null;
+    }
+    if (existingKey == key) {
+      final prev = _singleValue;
+      _singleValue = value;
+      return prev;
+    }
+    // Promote to Map on 2nd distinct parameter
+    params = <String, String>{
+      existingKey: _singleValue!,
+      key: value,
+    };
+    _singleKey = null;
+    _singleValue = null;
+    return null;
   }
 
   void restoreParam(String key, String? prev) {
     final map = params;
-    if (map == null) return;
-    if (prev == null) {
-      map.remove(key);
-    } else {
-      map[key] = prev;
+    if (map != null) {
+      if (prev == null) {
+        map.remove(key);
+      } else {
+        map[key] = prev;
+      }
+      return;
+    }
+    if (_singleKey == key) {
+      if (prev == null) {
+        _singleKey = null;
+        _singleValue = null;
+      } else {
+        _singleValue = prev;
+      }
     }
   }
-}
 
-final class _HandlerHit<T> {
-  final T handler;
-  final bool isHeadFallback;
-  const _HandlerHit(this.handler, {required this.isHeadFallback});
+  RouteParams buildParams() {
+    final map = params;
+    if (map != null) {
+      return map.isEmpty ? RouteParams.empty : RouteParams._owned(map);
+    }
+    final k = _singleKey;
+    if (k != null) {
+      return RouteParams.single(k, _singleValue!);
+    }
+    return RouteParams.empty;
+  }
 }
 
 final class _MethodTable<T> {
@@ -945,6 +1047,8 @@ final class _ParamChild<T> {
 }
 
 final class _RouterNode<T> {
+  String? singleStaticKey;
+  _RouterNode<T>? singleStaticChild;
   Map<String, _RouterNode<T>>? staticChildren;
   List<_ParamChild<T>>? paramChildren;
   _RouterNode<T>? wildcardChild;
@@ -964,9 +1068,34 @@ final class _RouterNode<T> {
   _MethodTable<T>? existingTableFor({required bool hasTrailingSlash}) =>
       hasTrailingSlash ? _trailingSlashHandlers : _handlers;
 
+  @pragma('vm:prefer-inline')
+  _RouterNode<T>? lookupStatic(String literal) {
+    final sk = singleStaticKey;
+    if (sk != null) return literal == sk ? singleStaticChild : null;
+    return staticChildren?[literal];
+  }
+
   _RouterNode<T> getOrCreateStatic(String literal) {
-    final map = staticChildren ??= <String, _RouterNode<T>>{};
-    return map.putIfAbsent(literal, _RouterNode<T>.new);
+    final existingMap = staticChildren;
+    if (existingMap != null) {
+      return existingMap.putIfAbsent(literal, _RouterNode<T>.new);
+    }
+    final sk = singleStaticKey;
+    if (sk == null) {
+      singleStaticKey = literal;
+      return singleStaticChild = _RouterNode<T>();
+    }
+    if (sk == literal) {
+      return singleStaticChild!;
+    }
+    final child = _RouterNode<T>();
+    staticChildren = <String, _RouterNode<T>>{
+      sk: singleStaticChild!,
+      literal: child,
+    };
+    singleStaticKey = null;
+    singleStaticChild = null;
+    return child;
   }
 
   _RouterNode<T> getOrCreateParam(_ParamSegmentSpec spec) {

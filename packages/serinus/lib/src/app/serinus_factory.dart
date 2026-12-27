@@ -31,6 +31,7 @@ final class SerinusFactory {
     int maxBodySize = RequestBody.defaultMaxBytes,
     TrustedProxies trustedProxies = TrustedProxies.none,
     bool exposeErrorDetails = false,
+    String? serverHeader,
     HttpEngine? engine,
     VersioningStrategy? versioning,
     GlobalPrefix? globalPrefix,
@@ -54,6 +55,7 @@ final class SerinusFactory {
           maxBodySize: maxBodySize,
           trustedProxies: trustedProxies,
           exposeErrorDetails: exposeErrorDetails,
+          serverHeader: serverHeader,
           jsonCodec: jsonCodec,
         );
 
@@ -83,6 +85,7 @@ final class SerinusFactory {
     int maxBodySize = RequestBody.defaultMaxBytes,
     TrustedProxies trustedProxies = TrustedProxies.none,
     bool exposeErrorDetails = false,
+    String? serverHeader,
     HttpEngine? engine,
     VersioningStrategy? versioning,
     GlobalPrefix? globalPrefix,
@@ -104,6 +107,7 @@ final class SerinusFactory {
           maxBodySize: maxBodySize,
           trustedProxies: trustedProxies,
           exposeErrorDetails: exposeErrorDetails,
+          serverHeader: serverHeader,
           jsonCodec: jsonCodec,
         );
 

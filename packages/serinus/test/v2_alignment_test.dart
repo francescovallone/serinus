@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:typed_data';
 
 import 'package:serinus/io.dart';
 import 'package:test/test.dart';
@@ -962,6 +963,409 @@ void main() {
       ]);
     });
   });
+
+  group('Hot-Path Guarantees', () {
+    test('synchronous Hook executes synchronously without allocating a Future and handles HttpException in OnResponse', () async {
+      final hook = _HeaderHook();
+      final fn = hook.toMiddlewareFn();
+      final mod = Module();
+      final container = DiContainer();
+      final scope = await container.initialize(mod);
+      addTearDown(container.dispose);
+
+      final ctx = RequestContext.untyped(
+        request: Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/')),
+        params: RouteParams.empty,
+        normalizedPath: '/',
+        moduleScope: scope,
+        codecs: CodecRegistry(),
+      );
+
+      final syncResult = fn(ctx, (_) => Response.text('ok'));
+      expect(syncResult, isA<Response>());
+      expect((syncResult as Response).headers['x-group-hook'], '1');
+
+      final syncErr = fn(ctx, (_) => throw const NotFoundException('missing'));
+      expect(syncErr, isA<Response>());
+      expect((syncErr as Response).status, StatusCode.notFound);
+      expect(syncErr.headers['x-group-hook'], '1');
+
+      final asyncErr = await fn(ctx, (_) async => throw const ForbiddenException('nope'));
+      expect(asyncErr.status, StatusCode.forbidden);
+      expect(asyncErr.headers['x-group-hook'], '1');
+    });
+
+    test('precompiled unmatched pipelines apply global middlewares on 404, 405, and OPTIONS', () async {
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createApplication(
+        entrypoint: Module(controllers: [_HealthController.new]),
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      app.use(CorsMiddleware(origins: const ['https://app.test']));
+      app.use(_HeaderHook());
+      await app.serve();
+      addTearDown(app.close);
+
+      final notFound = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/missing'),
+          headers: Headers.from(const {'origin': 'https://app.test'}),
+        ),
+      );
+      expect(notFound.status, StatusCode.notFound);
+      expect(notFound.headers['x-group-hook'], '1');
+      expect(notFound.headers[HeaderNames.accessControlAllowOrigin], 'https://app.test');
+
+      final methodNotAllowed = await engine.dispatch(
+        Request(
+          method: HttpMethod.delete,
+          uri: Uri.parse('http://localhost/health'),
+          headers: Headers.from(const {'origin': 'https://app.test'}),
+        ),
+      );
+      expect(methodNotAllowed.status, StatusCode.methodNotAllowed);
+      expect(methodNotAllowed.headers['x-group-hook'], '1');
+      expect(methodNotAllowed.headers[HeaderNames.allow], contains('GET'));
+
+      final preflight = await engine.dispatch(
+        Request(
+          method: HttpMethod.options,
+          uri: Uri.parse('http://localhost/health'),
+          headers: Headers.from(const {
+            'origin': 'https://app.test',
+            'access-control-request-method': 'GET',
+          }),
+        ),
+      );
+      expect(preflight.status, StatusCode.noContent);
+      expect(preflight.headers[HeaderNames.accessControlAllowOrigin], 'https://app.test');
+    });
+  });
+
+  group('Remaining v2 Parity (Route.all, BodySizeLimit, Pipes, WsException, serverHeader)', () {
+    test('Route.all, Controller.all, RouteGroup.all, and minimal app.all match multiple HTTP methods', () async {
+      final mwLog = <String>[];
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createApplication(
+        entrypoint: _AllRoutesModule(mwLog),
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      for (final m in [
+        HttpMethod.get,
+        HttpMethod.post,
+        HttpMethod.put,
+        HttpMethod.patch,
+        HttpMethod.delete,
+      ]) {
+        final res = await engine.dispatch(
+          Request(method: m, uri: Uri.parse('http://localhost/any/echo')),
+        );
+        expect(res.status, StatusCode.ok);
+        expect(res.bodyText, 'echo:${m.value}');
+      }
+
+      // MiddlewareConsumer excluded POST on /any/echo
+      expect(mwLog, ['GET', 'PUT', 'PATCH', 'DELETE']);
+
+      // Custom methods subset only allows GET and POST
+      final okSubset = await engine.dispatch(
+        Request(method: HttpMethod.post, uri: Uri.parse('http://localhost/any/subset')),
+      );
+      expect(okSubset.status, StatusCode.ok);
+      expect(okSubset.bodyText, 'subset:POST');
+
+      final blockedSubset = await engine.dispatch(
+        Request(method: HttpMethod.delete, uri: Uri.parse('http://localhost/any/subset')),
+      );
+      expect(blockedSubset.status, StatusCode.methodNotAllowed);
+
+      // Minimal app & RouteGroup .all
+      final minEngine = InMemoryHttpEngine();
+      final minApp = serinus.createMinimalApplication(
+        engine: minEngine,
+        logger: const NoopLogger(),
+      );
+      minApp.all<Object?, String>('/ping', (ctx) => 'min:${ctx.request.method.value}');
+      minApp.group('/grp', (g) {
+        g.all<Object?, String>('/any', (ctx) => 'grp:${ctx.request.method.value}');
+      });
+      await minApp.serve();
+      addTearDown(minApp.close);
+
+      final minPut = await minEngine.dispatch(
+        Request(method: HttpMethod.put, uri: Uri.parse('http://localhost/ping')),
+      );
+      expect(minPut.bodyText, 'min:PUT');
+
+      final grpPatch = await minEngine.dispatch(
+        Request(method: HttpMethod.patch, uri: Uri.parse('http://localhost/grp/any')),
+      );
+      expect(grpPatch.bodyText, 'grp:PATCH');
+    });
+
+    test('BodySizeLimitMiddleware enforces Content-Length and chunked limits across BodyDecoder and CodecRegistry', () async {
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createMinimalApplication(
+        engine: engine,
+        codecs: [jsonCodec(_ItemDto.fromJson)],
+        logger: const NoopLogger(),
+      );
+
+      app.group(
+        '/limited',
+        (g) {
+          g.post<String, String>(
+            '/text',
+            (ctx) => ctx.body,
+            body: BodyDecoder.text(),
+          );
+          g.post<_ItemDto, String>(
+            '/dto',
+            (ctx) => ctx.body.title,
+          );
+        },
+        middlewares: [const BodySizeLimitMiddleware(maxBytes: 16).use],
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      // 1. Within limit succeeds
+      final okRes = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/limited/text'),
+          headers: Headers.from(const {'content-length': '5'}),
+          body: RequestBody.bytes(utf8.encode('hello')),
+        ),
+      );
+      expect(okRes.status, StatusCode.created);
+      expect(okRes.bodyText, 'hello');
+
+      // 2. Oversized Content-Length rejected with 413 immediately
+      final oversizedHeader = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/limited/text'),
+          headers: Headers.from(const {'content-length': '100'}),
+          body: RequestBody.bytes(utf8.encode('x' * 100)),
+        ),
+      );
+      expect(oversizedHeader.status, StatusCode.contentTooLarge);
+
+      // 3. Oversized chunked/streaming body (no Content-Length) rejected by BodyDecoder
+      final oversizedStream = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/limited/text'),
+          body: RequestBody.stream(
+            Stream.fromIterable([
+              Uint8List.fromList(utf8.encode('0123456789')),
+              Uint8List.fromList(utf8.encode('0123456789')),
+            ]),
+            headers: Headers.empty,
+          ),
+        ),
+      );
+      expect(oversizedStream.status, StatusCode.contentTooLarge);
+
+      // 4. Oversized chunked JSON body rejected by CodecRegistry.decodeBody
+      final oversizedDto = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/limited/dto'),
+          headers: Headers.defaultJson,
+          body: RequestBody.stream(
+            Stream.value(
+              Uint8List.fromList(utf8.encode('{"title":"this-exceeds-16-bytes"}')),
+            ),
+            headers: Headers.defaultJson,
+          ),
+        ),
+      );
+      expect(oversizedDto.status, StatusCode.contentTooLarge);
+    });
+
+    test('built-in Pipes, Pipe.then, BodyDecoder.pipe, and ctx.paramWith/queryWith work end-to-end', () async {
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createMinimalApplication(
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+
+      final trimmedUpperPipe = TransformPipe<String, String>((s) => s.trim())
+          .then(TransformPipe<String, String>((s) => s.toUpperCase()));
+
+      app.post<String, Map<String, Object?>>(
+        '/pipes/:id',
+        (ctx) async {
+          final id = await ctx.paramWith('id', const ParseIntPipe());
+          final page = await ctx.queryWith(
+            'page',
+            const DefaultValuePipe<String>('1').then(const ParseIntPipe()),
+          );
+          final ratio = await ctx.queryWith(
+            'ratio',
+            const DefaultValuePipe<String>('0.5').then(const ParseDoublePipe()),
+          );
+          final active = await ctx.queryWith(
+            'active',
+            const DefaultValuePipe<String>('yes').then(const ParseBoolPipe()),
+          );
+          final since = await ctx.queryWith(
+            'since',
+            const DefaultValuePipe<String>('2026-01-02T00:00:00Z')
+                .then(const ParseDatePipe()),
+          );
+          final doubled = await ctx.pipe(id, Pipe<int, int>.fn((v, _) => v * 2));
+          return {
+            'id': id,
+            'doubled': doubled,
+            'page': page,
+            'ratio': ratio,
+            'active': active,
+            'year': since.year,
+            'body': ctx.body,
+          };
+        },
+        body: BodyDecoder.text().pipe(trimmedUpperPipe),
+      );
+
+      await app.serve();
+      addTearDown(app.close);
+
+      final ok = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/pipes/21?page=3&active=false'),
+          body: RequestBody.bytes(utf8.encode('  hello world  ')),
+        ),
+      );
+      expect(ok.status, StatusCode.created);
+      expect(ok.bodyJson, {
+        'id': 21,
+        'doubled': 42,
+        'page': 3,
+        'ratio': 0.5,
+        'active': false,
+        'year': 2026,
+        'body': 'HELLO WORLD',
+      });
+
+      // Invalid int param throws 400 Bad Request
+      final bad = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/pipes/not-an-int'),
+          body: RequestBody.bytes(utf8.encode('ok')),
+        ),
+      );
+      expect(bad.status, StatusCode.badRequest);
+    });
+
+    test('WsException subclasses close WebSocket with RFC 6455 close code and reason', () async {
+      // Verify RFC 6455 status code mapping on all subclasses
+      expect(const ProtocolErrorException().code, 1002);
+      expect(const UnsupportedDataException().code, 1003);
+      expect(const InvalidFramePayloadDataException().code, 1007);
+      expect(const PolicyViolationException().code, 1008);
+      expect(const MessageTooBigException().code, 1009);
+      expect(const MandatoryExtensionException().code, 1010);
+      expect(const WsInternalServerErrorException().code, 1011);
+
+      final gateway = _WsErrorGateway();
+      final app = serinus.createApplication(
+        entrypoint: Module(providers: [provideInstance<_WsErrorGateway>(gateway)]),
+        port: 0,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      final socket = await io.WebSocket.connect(
+        'ws://127.0.0.1:${app.port}/ws-err',
+      );
+      addTearDown(socket.close);
+      socket.add('ban-me');
+      await socket.drain<void>();
+      // Wait for server-initiated close frame
+      await socket.done;
+      expect(socket.closeCode, io.WebSocketStatus.policyViolation);
+      expect(socket.closeReason, 'Banned keyword');
+      expect(gateway.lastError, isA<PolicyViolationException>());
+    });
+
+    test('serverHeader option on createApplication emits Server header over DartIoHttpEngine', () async {
+      final app = serinus.createMinimalApplication(
+        port: 0,
+        serverHeader: 'Serinus/3.0',
+        logger: const NoopLogger(),
+      );
+      app.get<String>('/hi', (_) => 'ok');
+      final built = await app.serve();
+      addTearDown(app.close);
+
+      final client = io.HttpClient();
+      addTearDown(() => client.close(force: true));
+      final req = await client.get('127.0.0.1', built.port, '/hi');
+      final res = await req.close();
+      expect(res.statusCode, 200);
+      expect(res.headers.value('server'), 'Serinus/3.0');
+      await res.drain<void>();
+    });
+  });
+}
+
+final class _AllRoutesController extends Controller {
+  _AllRoutesController() : super('/any') {
+    all<Object?, String>('/echo', (ctx) => 'echo:${ctx.request.method.value}');
+    all<Object?, String>(
+      '/subset',
+      (ctx) => 'subset:${ctx.request.method.value}',
+      methods: const [HttpMethod.get, HttpMethod.post],
+    );
+  }
+}
+
+final class _AllRoutesModule extends Module {
+  final List<String> log;
+  _AllRoutesModule(this.log) : super(controllers: [_AllRoutesController.new]);
+
+  @override
+  void configure(MiddlewareConsumer consumer) {
+    consumer
+        .apply([
+          (RequestContext<Object?> ctx, Next next) {
+            log.add(ctx.request.method.value);
+            return next(ctx);
+          },
+        ])
+        .exclude([const MiddlewareRoute('/any/echo', method: HttpMethod.post)])
+        .forRoutes(['/any/echo']);
+  }
+}
+
+final class _WsErrorGateway extends WebSocketGateway {
+  Object? lastError;
+
+  _WsErrorGateway() : super('/ws-err');
+
+  @override
+  void onMessage(WebSocketConnection client, Object? data) {
+    if (data == 'ban-me') {
+      throw const PolicyViolationException(message: 'Banned keyword');
+    }
+  }
+
+  @override
+  void onError(WebSocketConnection client, Object error, StackTrace stackTrace) {
+    lastError = error;
+  }
 }
 
 final class _ViewController extends Controller {

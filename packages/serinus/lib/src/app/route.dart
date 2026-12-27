@@ -11,7 +11,19 @@ import 'pipeline.dart';
 /// descriptors directly onto the route (single source of truth!).
 @immutable
 final class Route {
+  /// Standard HTTP methods bound by [Route.all].
+  static const List<HttpMethod> allMethods = [
+    HttpMethod.get,
+    HttpMethod.post,
+    HttpMethod.put,
+    HttpMethod.patch,
+    HttpMethod.delete,
+    HttpMethod.head,
+    HttpMethod.options,
+  ];
+
   final HttpMethod method;
+  final List<HttpMethod>? methods;
   final String path;
   final List<String>? versions;
   final List<MiddlewareFn> middlewares;
@@ -25,6 +37,7 @@ final class Route {
   const Route({
     required this.method,
     required this.path,
+    this.methods,
     this.versions,
     this.middlewares = const [],
     this.guards = const [],
@@ -34,6 +47,9 @@ final class Route {
     this.metadata = const {},
     this.openApi,
   });
+
+  /// Effective HTTP methods registered for this route.
+  List<HttpMethod> get effectiveMethods => methods ?? [method];
 
   const Route.get(
     String path, {
@@ -185,6 +201,33 @@ final class Route {
     RouteOpenApi? openApi,
   }) : this(
          method: HttpMethod.options,
+         path: path,
+         versions: versions,
+         middlewares: middlewares,
+         guards: guards,
+         interceptors: interceptors,
+         hooks: hooks,
+         exceptionFilters: exceptionFilters,
+         metadata: metadata,
+         openApi: openApi,
+       );
+
+  /// Matches all standard HTTP route methods (`GET`, `POST`, `PUT`, `PATCH`,
+  /// `DELETE`, `HEAD`, `OPTIONS`), or a custom [methods] subset.
+  const Route.all(
+    String path, {
+    List<HttpMethod> methods = allMethods,
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+  }) : this(
+         method: HttpMethod.get,
+         methods: methods,
          path: path,
          versions: versions,
          middlewares: middlewares,

@@ -285,6 +285,43 @@ final class SerinusMinimalApplication {
     );
   }
 
+  void all<TBody, TResult>(
+    String path,
+    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
+    List<HttpMethod> methods = Route.allMethods,
+    BodyDecoder<TBody>? body,
+    List<InputValidator<TBody>> validators = const [],
+    FutureOr<void> Function(TBody value)? validate,
+    List<String>? versions,
+    List<MiddlewareFn> middlewares = const [],
+    List<Guard> guards = const [],
+    List<Interceptor> interceptors = const [],
+    List<Hook> hooks = const [],
+    List<ExceptionFilter<Object>> exceptionFilters = const [],
+    Map<String, Object?> metadata = const {},
+    RouteOpenApi? openApi,
+    StatusCode status = StatusCode.ok,
+  }) {
+    _ensureNotBuilt();
+    _rootController.all<TBody, TResult>(
+      path,
+      handler,
+      methods: methods,
+      body: body,
+      validators: validators,
+      validate: validate,
+      versions: versions,
+      middlewares: middlewares,
+      guards: guards,
+      interceptors: interceptors,
+      hooks: hooks,
+      exceptionFilters: exceptionFilters,
+      metadata: metadata,
+      openApi: openApi,
+      status: status,
+    );
+  }
+
   /// Creates a prefixed route group with optional group-scoped versions,
   /// middlewares, guards, interceptors, hooks, filters, and metadata.
   void group(

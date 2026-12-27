@@ -7,6 +7,7 @@ import '../../router.dart';
 import '../logging/tracing.dart';
 
 import 'codecs.dart';
+import 'pipe.dart';
 import 'view_engine.dart';
 
 /// Convenient alias for routes that do not declare a typed request body.
@@ -470,6 +471,18 @@ final class RequestContext<TBody> {
   List<String> queryAll(String name) => request.queryAll[name] ?? const [];
   String? header(String name) => request.headers[name];
   String? cookie(String name) => request.cookies[name];
+
+  /// Transforms [value] through [pipe] using this request context.
+  FutureOr<TOut> pipe<TIn, TOut>(TIn value, Pipe<TIn, TOut> pipe) =>
+      pipe.transform(value, _owner);
+
+  /// Reads route parameter [name] and transforms it through [pipe].
+  FutureOr<TOut> paramWith<TOut>(String name, Pipe<String?, TOut> pipe) =>
+      pipe.transform(params[name], _owner);
+
+  /// Reads query parameter [name] and transforms it through [pipe].
+  FutureOr<TOut> queryWith<TOut>(String name, Pipe<String?, TOut> pipe) =>
+      pipe.transform(request.query[name], _owner);
 
   /// Disposes any request-scoped and disposable transient providers
   /// instantiated during this request.

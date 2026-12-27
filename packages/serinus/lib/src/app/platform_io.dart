@@ -30,6 +30,7 @@ HttpEngine createDefaultHttpEngine({
   int maxBodySize = RequestBody.defaultMaxBytes,
   TrustedProxies trustedProxies = TrustedProxies.none,
   bool exposeErrorDetails = false,
+  String? serverHeader,
   Codec<Object?, List<int>>? jsonCodec,
 }) {
   if (securityContext != null && securityContext is! io.SecurityContext) {
@@ -47,6 +48,7 @@ HttpEngine createDefaultHttpEngine({
     maxBodySize: maxBodySize,
     trustedProxies: trustedProxies,
     exposeErrorDetails: exposeErrorDetails,
+    serverHeader: serverHeader,
     jsonCodec: jsonCodec,
   );
 }

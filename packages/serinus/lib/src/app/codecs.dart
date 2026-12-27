@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../http.dart';
+import '../middleware/body_size_limit.dart';
 
 import 'request_context.dart';
 
@@ -270,21 +271,26 @@ final class CodecRegistry {
   }) async {
     final isNullable = null is TBody;
     final rawReqBody = ctx.request.body;
+    final effectiveLimit = resolveEffectiveMaxBodyBytes(ctx, maxBytes);
 
     if (TBody == Uint8List || TBody == _typeOf<Uint8List?>()) {
-      final bytes = await rawReqBody.bytes(limit: maxBytes);
+      final bytes = await rawReqBody.bytes(limit: effectiveLimit);
       if (bytes.isEmpty && isNullable) return null as TBody;
       return bytes as TBody;
     }
 
     if (TBody == String || TBody == _typeOf<String?>()) {
-      final text = await rawReqBody.text(limit: maxBytes);
+      final text = await rawReqBody.text(limit: effectiveLimit);
       if (text.isEmpty && isNullable) return null as TBody;
       return text as TBody;
     }
 
     if (TBody == MultipartFormData || TBody == _typeOf<MultipartFormData?>()) {
-      final form = await rawReqBody.readMultipartFormData();
+      final form = await rawReqBody.readMultipartFormData(
+        limits: effectiveLimit != null
+            ? MultipartLimits(maxTotalBytes: effectiveLimit)
+            : const MultipartLimits(),
+      );
       return form as TBody;
     }
 
@@ -292,7 +298,7 @@ final class CodecRegistry {
         TBody == _typeOf<Map<String, Object?>?>() ||
         TBody == _typeOf<Map<String, dynamic>>() ||
         TBody == _typeOf<Map<String, dynamic>?>()) {
-      final bytes = await rawReqBody.bytes(limit: maxBytes);
+      final bytes = await rawReqBody.bytes(limit: effectiveLimit);
       if (bytes.isEmpty && isNullable) return null as TBody;
       final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
       if (parsed == null && isNullable) return null as TBody;
@@ -308,7 +314,7 @@ final class CodecRegistry {
         TBody == _typeOf<List<Object?>?>() ||
         TBody == _typeOf<List<dynamic>>() ||
         TBody == _typeOf<List<dynamic>?>()) {
-      final bytes = await rawReqBody.bytes(limit: maxBytes);
+      final bytes = await rawReqBody.bytes(limit: effectiveLimit);
       if (bytes.isEmpty && isNullable) return null as TBody;
       final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
       if (parsed == null && isNullable) return null as TBody;
@@ -322,7 +328,7 @@ final class CodecRegistry {
 
     final codec = _jsonByType[TBody] ?? _jsonByNullableType[TBody];
     if (codec != null) {
-      final bytes = await rawReqBody.bytes(limit: maxBytes);
+      final bytes = await rawReqBody.bytes(limit: effectiveLimit);
       if (bytes.isEmpty && isNullable) return null as TBody;
       final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
       if (parsed == null && isNullable) return null as TBody;
