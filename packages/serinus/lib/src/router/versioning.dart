@@ -127,8 +127,10 @@ final class GlobalPrefix {
         trailingSlash: TrailingSlashPolicy.normalize,
       );
       if (p.endsWith('/*')) {
-        final base = p.substring(0, p.length - 1);
-        if (norm.startsWith(base)) return true;
+        final prefix = p.substring(0, p.length - 2);
+        if (prefix.isEmpty || norm == prefix || norm.startsWith('$prefix/')) {
+          return true;
+        }
       } else if (norm == p) {
         return true;
       }

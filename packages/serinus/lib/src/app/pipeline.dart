@@ -7,6 +7,10 @@ import 'request_context.dart';
 /// Downstream continuation in the unified onion middleware pipeline.
 typedef Next = FutureOr<Response> Function(RequestContext<Object?> ctx);
 
+/// Downstream continuation in the handler interceptor chain, returning the raw
+/// (unencoded) handler value before Serinus encodes it into a [Response].
+typedef HandlerNext = FutureOr<Object?> Function(RequestContext<Object?> ctx);
+
 /// Core route handler function returning a [FutureOr<Response>].
 typedef RouteHandler = FutureOr<Response> Function(RequestContext<Object?> ctx);
 
@@ -56,14 +60,50 @@ abstract class Guard {
   }
 }
 
-/// Stateless OOP onion interceptor (same power as [Middleware], familiar
-/// NestJS naming).
+/// Stateless OOP handler interceptor (NestJS semantics).
+///
+/// Runs AFTER guards, body decoding, and validation, wrapping the route
+/// handler itself:
+/// - `ctx.body` is already decoded and validated.
+/// - `next(ctx)` returns the handler's raw return value (`Map`, `List`, DTO,
+///   `String`, `Response`, `null`) BEFORE Serinus encodes it into a [Response].
+/// - Return a transformed value (e.g. `{'data': value}`), a [Response], or
+///   forward `next(ctx)` unchanged. Sync-first (`FutureOr<Object?>`).
 abstract class Interceptor {
   const Interceptor();
 
-  FutureOr<Response> intercept(RequestContext<Object?> ctx, Next next);
+  FutureOr<Object?> intercept(RequestContext<Object?> ctx, HandlerNext next);
+}
 
-  MiddlewareFn toMiddlewareFn() => intercept;
+/// Compiles a list of [Interceptor]s around [leaf] once at bootstrap time.
+HandlerNext compileInterceptorChain(
+  HandlerNext leaf,
+  List<Interceptor> interceptors,
+) {
+  var chain = leaf;
+  for (var i = interceptors.length - 1; i >= 0; i--) {
+    final interceptor = interceptors[i];
+    final next = chain;
+    chain = (ctx) => interceptor.intercept(ctx, next);
+  }
+  return chain;
+}
+
+/// Flattens middlewares, guards, and hooks into canonical onion order (zero
+/// allocation when all lists are empty).
+List<MiddlewareFn> collectPipelineMiddlewares({
+  List<MiddlewareFn> middlewares = const [],
+  List<Guard> guards = const [],
+  List<Hook> hooks = const [],
+}) {
+  if (middlewares.isEmpty && guards.isEmpty && hooks.isEmpty) {
+    return const [];
+  }
+  return <MiddlewareFn>[
+    ...middlewares,
+    for (final g in guards) g.toMiddlewareFn(),
+    for (final h in hooks) h.toMiddlewareFn(),
+  ];
 }
 
 /// Polymorphic exception filter matching any error `E` via Dart's sound `is E`
@@ -128,22 +168,6 @@ abstract class Hook {
       return (ctx, next) => next(ctx);
     }
 
-    FutureOr<Response> finishSuccess(
-      RequestContext<Object?> ctx,
-      Response response,
-    ) {
-      if (afterHook != null) {
-        final after = afterHook.afterHandle(ctx, response);
-        if (after is Future<Response>) {
-          return resHook != null
-              ? after.then((r) => resHook.onResponse(ctx, r))
-              : after;
-        }
-        response = after;
-      }
-      return resHook != null ? resHook.onResponse(ctx, response) : response;
-    }
-
     FutureOr<Response> handleHttpException(
       RequestContext<Object?> ctx,
       HttpException e,
@@ -156,6 +180,30 @@ abstract class Hook {
         codec: ctx.codecs.jsonCodec,
       );
       return resHook.onResponse(ctx, errRes);
+    }
+
+    FutureOr<Response> finishSuccess(
+      RequestContext<Object?> ctx,
+      Response response,
+    ) {
+      if (afterHook != null) {
+        final after = afterHook.afterHandle(ctx, response);
+        if (after is Future<Response>) {
+          return resHook != null
+              ? after.then<Response>(
+                  (r) => resHook.onResponse(ctx, r),
+                  onError: (Object err, StackTrace st) {
+                    if (err is HttpException) {
+                      return handleHttpException(ctx, err, st);
+                    }
+                    Error.throwWithStackTrace(err, st);
+                  },
+                )
+              : after;
+        }
+        response = after;
+      }
+      return resHook != null ? resHook.onResponse(ctx, response) : response;
     }
 
     FutureOr<Response> runDownstream(

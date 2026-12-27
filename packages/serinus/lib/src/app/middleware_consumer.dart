@@ -18,14 +18,16 @@ final class MiddlewareRoute {
   const MiddlewareRoute(this.path, {this.method});
 }
 
-/// Immutable compiled middleware binding produced by [MiddlewareConsumer].
+/// Immutable compiled middleware/interceptor binding produced by [MiddlewareConsumer].
 final class MiddlewareBinding {
   final List<MiddlewareFn> middlewares;
+  final List<Interceptor> interceptors;
   final List<Object> included;
   final List<Object> excluded;
 
   const MiddlewareBinding({
     required this.middlewares,
+    this.interceptors = const [],
     required this.included,
     required this.excluded,
   });
@@ -120,20 +122,25 @@ final class MiddlewareConsumer {
   List<MiddlewareBinding> get bindings =>
       List<MiddlewareBinding>.unmodifiable(_bindings);
 
-  /// Starts a middleware registration accepting [MiddlewareFn], [Middleware],
-  /// [Guard], [Interceptor], or [Hook] instances.
+  /// Starts a registration accepting [MiddlewareFn], [Middleware], [Guard],
+  /// [Interceptor], or [Hook] instances.
   MiddlewareRegistration apply(List<Object> components) {
-    final compiled = <MiddlewareFn>[
-      for (final c in components) _toMiddlewareFn(c),
-    ];
-    return MiddlewareRegistration._(this, compiled);
+    final compiled = <MiddlewareFn>[];
+    final interceptors = <Interceptor>[];
+    for (final c in components) {
+      if (c is Interceptor) {
+        interceptors.add(c);
+      } else {
+        compiled.add(_toMiddlewareFn(c));
+      }
+    }
+    return MiddlewareRegistration._(this, compiled, interceptors);
   }
 
   static MiddlewareFn _toMiddlewareFn(Object component) => switch (component) {
     final MiddlewareFn fn => fn,
     final Middleware mw => mw.toMiddlewareFn(),
     final Guard g => g.toMiddlewareFn(),
-    final Interceptor i => i.toMiddlewareFn(),
     final Hook h => h.toMiddlewareFn(),
     _ => throw ArgumentError(
       'Unsupported middleware component ${component.runtimeType}. Expected '
@@ -146,9 +153,14 @@ final class MiddlewareConsumer {
 final class MiddlewareRegistration {
   final MiddlewareConsumer _consumer;
   final List<MiddlewareFn> _middlewares;
+  final List<Interceptor> _interceptors;
   final List<Object> _excluded = [];
 
-  MiddlewareRegistration._(this._consumer, this._middlewares);
+  MiddlewareRegistration._(
+    this._consumer,
+    this._middlewares,
+    this._interceptors,
+  );
 
   /// Excludes specific paths (`String`), [MiddlewareRoute]s, or controller
   /// [Type]s from this registration.
@@ -163,6 +175,7 @@ final class MiddlewareRegistration {
     _consumer._bindings.add(
       MiddlewareBinding(
         middlewares: List<MiddlewareFn>.unmodifiable(_middlewares),
+        interceptors: List<Interceptor>.unmodifiable(_interceptors),
         included: List<Object>.unmodifiable(routes),
         excluded: List<Object>.unmodifiable(_excluded),
       ),

@@ -210,7 +210,7 @@ final class DatabaseModule extends Module {
     : super(
         isGlobal: true,
         providers: [
-          provideValue(dbDsn, dsn),
+          provideValue(dsn, token: dbDsn),
           provide<UserRepo>(InMemoryUserRepo.new),
         ],
         exports: [UserRepo],

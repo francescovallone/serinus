@@ -38,7 +38,7 @@ final class JsonCodec<T extends Object> implements ModelCodec {
   static Type _typeOfNullable<X>() => X;
 
   /// Decodes a JSON map into [T] and runs optional [validate].
-  FutureOr<T> decode(Map<String, Object?> json) async {
+  FutureOr<T> decode(Map<String, Object?> json) {
     final decoder = fromJson;
     if (decoder == null) {
       throw BadRequestException('No JSON decoder registered for $T');
@@ -53,7 +53,10 @@ final class JsonCodec<T extends Object> implements ModelCodec {
     }
     final v = validate;
     if (v != null) {
-      await v(value);
+      final res = v(value);
+      if (res is Future<void>) {
+        return res.then((_) => value);
+      }
     }
     return value;
   }
@@ -263,90 +266,135 @@ final class CodecRegistry {
     );
   }
 
-  /// Automatically decodes [ctx.request.body] into reified [TBody] using sound
-  /// Dart type checks (`null is TBody`, exact `Type` equality, and [CodecRegistry]).
-  Future<TBody> decodeBody<TBody>(
-    RequestContext<Object?> ctx, {
-    int? maxBytes,
-  }) async {
+  /// Compiles a monomorphic body decoder for reified [TBody] once at route
+  /// registration time, avoiding per-request `Type` comparisons and extra
+  /// `async` frames.
+  static Future<TBody> Function(RequestContext<Object?> ctx)
+      compileBodyDecoder<TBody>({int? maxBytes}) {
     final isNullable = null is TBody;
-    final rawReqBody = ctx.request.body;
-    final effectiveLimit = resolveEffectiveMaxBodyBytes(ctx, maxBytes);
 
     if (TBody == Uint8List || TBody == _typeOf<Uint8List?>()) {
-      final bytes = await rawReqBody.bytes(limit: effectiveLimit);
-      if (bytes.isEmpty && isNullable) return null as TBody;
-      return bytes as TBody;
+      return (ctx) => ctx.request.body
+          .bytes(limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes))
+          .then((bytes) {
+            if (bytes.isEmpty && isNullable) return null as TBody;
+            return bytes as TBody;
+          });
     }
 
     if (TBody == String || TBody == _typeOf<String?>()) {
-      final text = await rawReqBody.text(limit: effectiveLimit);
-      if (text.isEmpty && isNullable) return null as TBody;
-      return text as TBody;
+      return (ctx) => ctx.request.body
+          .text(limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes))
+          .then((text) {
+            if (text.isEmpty && isNullable) return null as TBody;
+            return text as TBody;
+          });
     }
 
     if (TBody == MultipartFormData || TBody == _typeOf<MultipartFormData?>()) {
-      final form = await rawReqBody.readMultipartFormData(
-        limits: effectiveLimit != null
-            ? MultipartLimits(maxTotalBytes: effectiveLimit)
-            : const MultipartLimits(),
-      );
-      return form as TBody;
+      return (ctx) {
+        final effectiveLimit = resolveEffectiveMaxBodyBytes(ctx, maxBytes);
+        return ctx.request.body
+            .readMultipartFormData(
+              limits: effectiveLimit != null
+                  ? MultipartLimits(maxTotalBytes: effectiveLimit)
+                  : const MultipartLimits(),
+            )
+            .then((form) => form as TBody);
+      };
     }
 
     if (TBody == _typeOf<Map<String, Object?>>() ||
         TBody == _typeOf<Map<String, Object?>?>() ||
         TBody == _typeOf<Map<String, dynamic>>() ||
         TBody == _typeOf<Map<String, dynamic>?>()) {
-      final bytes = await rawReqBody.bytes(limit: effectiveLimit);
-      if (bytes.isEmpty && isNullable) return null as TBody;
-      final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
-      if (parsed == null && isNullable) return null as TBody;
-      if (parsed is! Map<String, Object?>) {
-        throw const BadRequestException(
-          'Expected a JSON object in request body',
-        );
-      }
-      return parsed as TBody;
+      return (ctx) {
+        final rawReqBody = ctx.request.body;
+        return rawReqBody
+            .bytes(limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes))
+            .then((bytes) {
+              if (bytes.isEmpty && isNullable) return null as TBody;
+              final parsed = rawReqBody.decodeJsonBytes(
+                bytes,
+                codec: ctx.codecs.jsonCodec,
+              );
+              if (parsed == null && isNullable) return null as TBody;
+              if (parsed is! Map<String, Object?>) {
+                throw const BadRequestException(
+                  'Expected a JSON object in request body',
+                );
+              }
+              return parsed as TBody;
+            });
+      };
     }
 
     if (TBody == _typeOf<List<Object?>>() ||
         TBody == _typeOf<List<Object?>?>() ||
         TBody == _typeOf<List<dynamic>>() ||
         TBody == _typeOf<List<dynamic>?>()) {
-      final bytes = await rawReqBody.bytes(limit: effectiveLimit);
-      if (bytes.isEmpty && isNullable) return null as TBody;
-      final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
-      if (parsed == null && isNullable) return null as TBody;
-      if (parsed is! List<Object?>) {
-        throw const BadRequestException(
-          'Expected a JSON array in request body',
-        );
-      }
-      return parsed as TBody;
+      return (ctx) {
+        final rawReqBody = ctx.request.body;
+        return rawReqBody
+            .bytes(limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes))
+            .then((bytes) {
+              if (bytes.isEmpty && isNullable) return null as TBody;
+              final parsed = rawReqBody.decodeJsonBytes(
+                bytes,
+                codec: ctx.codecs.jsonCodec,
+              );
+              if (parsed == null && isNullable) return null as TBody;
+              if (parsed is! List<Object?>) {
+                throw const BadRequestException(
+                  'Expected a JSON array in request body',
+                );
+              }
+              return parsed as TBody;
+            });
+      };
     }
 
-    final codec = _jsonByType[TBody] ?? _jsonByNullableType[TBody];
-    if (codec != null) {
-      final bytes = await rawReqBody.bytes(limit: effectiveLimit);
-      if (bytes.isEmpty && isNullable) return null as TBody;
-      final parsed = rawReqBody.decodeJsonBytes(bytes, codec: jsonCodec);
-      if (parsed == null && isNullable) return null as TBody;
-      if (parsed is! Map<String, Object?>) {
-        throw BadRequestException(
-          'Expected a JSON object for $TBody request body',
+    return (ctx) {
+      final codec = ctx.codecs.lookupJson(TBody);
+      if (codec == null) {
+        return Future<TBody>.error(
+          StateError(
+            'No codec registered for request body type "$TBody". '
+            'Register `jsonCodec($TBody.fromJson)` on your Module/Application, '
+            'or pass an explicit `body:` decoder on the route.',
+          ),
         );
       }
-      final decoded = await codec.decode(parsed);
-      return decoded as TBody;
-    }
-
-    throw StateError(
-      'No codec registered for request body type "$TBody". '
-      'Register `jsonCodec($TBody.fromJson)` on your Module/Application, '
-      'or pass an explicit `body:` decoder on the route.',
-    );
+      final rawReqBody = ctx.request.body;
+      return rawReqBody
+          .bytes(limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes))
+          .then<TBody>((bytes) {
+            if (bytes.isEmpty && isNullable) return null as TBody;
+            final parsed = rawReqBody.decodeJsonBytes(
+              bytes,
+              codec: ctx.codecs.jsonCodec,
+            );
+            if (parsed == null && isNullable) return null as TBody;
+            if (parsed is! Map<String, Object?>) {
+              throw BadRequestException(
+                'Expected a JSON object for $TBody request body',
+              );
+            }
+            final decoded = codec.decode(parsed);
+            if (decoded is Future<Object>) {
+              return decoded.then((v) => v as TBody);
+            }
+            return decoded as TBody;
+          });
+    };
   }
+
+  /// Automatically decodes [ctx.request.body] into reified [TBody] using sound
+  /// Dart type checks (`null is TBody`, exact `Type` equality, and [CodecRegistry]).
+  Future<TBody> decodeBody<TBody>(
+    RequestContext<Object?> ctx, {
+    int? maxBytes,
+  }) => compileBodyDecoder<TBody>(maxBytes: maxBytes)(ctx);
 
   static Type _typeOf<X>() => X;
 }

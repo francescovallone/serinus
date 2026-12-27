@@ -133,6 +133,15 @@ final class RequestScope implements DependencyRef {
     inFlight[key] = future;
     try {
       final instance = await future;
+      if (_disposed) {
+        await entry.binding.invokeDisposer(instance);
+        if (instance is Disposable) {
+          await instance.dispose();
+        }
+        throw DiError(
+          'RequestScope was disposed while resolving ${key.debugName}',
+        );
+      }
       map[key] = instance;
       _trackDisposable(entry, instance);
       return instance;
@@ -156,12 +165,24 @@ final class RequestScope implements DependencyRef {
   }
 
   Future<void> _disposeList(List<(_BoundEntry, Object?)> list) async {
+    (Object, StackTrace)? firstError;
     for (var i = list.length - 1; i >= 0; i--) {
       final (entry, instance) = list[i];
-      await entry.binding.invokeDisposer(instance);
-      if (instance is Disposable) {
-        await instance.dispose();
+      try {
+        await entry.binding.invokeDisposer(instance);
+      } catch (e, st) {
+        firstError ??= (e, st);
       }
+      if (instance is Disposable) {
+        try {
+          await instance.dispose();
+        } catch (e, st) {
+          firstError ??= (e, st);
+        }
+      }
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError.$1, firstError.$2);
     }
   }
 }
@@ -550,11 +571,13 @@ final class DiContainer {
 
   bool _initialized = false;
   bool _disposed = false;
+  bool _hasRequestScopedProviders = false;
 
   DiContainer({this.overrides});
 
   bool get isInitialized => _initialized;
   bool get isDisposed => _disposed;
+  bool get hasRequestScopedProviders => _hasRequestScopedProviders;
   List<ModuleScope> get scopes => List<ModuleScope>.unmodifiable(_orderedScopes);
 
   /// Owning [ModuleScope] and instance for every initialized singleton provider.
@@ -677,30 +700,54 @@ final class DiContainer {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    (Object, StackTrace)? firstError;
 
     for (var i = _orderedScopes.length - 1; i >= 0; i--) {
       final mod = _orderedScopes[i].module;
       if (mod is OnApplicationShutdown) {
-        await (mod as OnApplicationShutdown).onApplicationShutdown();
+        try {
+          await (mod as OnApplicationShutdown).onApplicationShutdown();
+        } catch (e, st) {
+          firstError ??= (e, st);
+        }
       }
       if (mod is Disposable) {
-        await (mod as Disposable).dispose();
+        try {
+          await (mod as Disposable).dispose();
+        } catch (e, st) {
+          firstError ??= (e, st);
+        }
       }
     }
 
     for (var i = _initializedSingletons.length - 1; i >= 0; i--) {
       final (entry, instance) = _initializedSingletons[i];
       if (instance is OnApplicationShutdown) {
-        await instance.onApplicationShutdown();
+        try {
+          await instance.onApplicationShutdown();
+        } catch (e, st) {
+          firstError ??= (e, st);
+        }
       }
-      await entry.binding.invokeDisposer(instance);
+      try {
+        await entry.binding.invokeDisposer(instance);
+      } catch (e, st) {
+        firstError ??= (e, st);
+      }
       if (instance is Disposable) {
-        await instance.dispose();
+        try {
+          await instance.dispose();
+        } catch (e, st) {
+          firstError ??= (e, st);
+        }
       }
     }
 
     _initializedSingletons.clear();
     _recordedEntries.clear();
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError.$1, firstError.$2);
+    }
   }
 
   ModuleScope _registerModule(DiModule module) {
@@ -749,7 +796,7 @@ final class DiContainer {
     } else {
       throw DiError(
         'Invalid provider entry "$raw" in module "${scope.debugName}". '
-        'Wrap plain values with Provider.value(...) or Provider.singleton(...).',
+        'Wrap plain values with provideValue(...) or provide(...).',
       );
     }
 
@@ -759,6 +806,9 @@ final class DiContainer {
         key: effectiveBinding.key,
         moduleName: scope.debugName,
       );
+    }
+    if (effectiveBinding.lifetime != ProviderLifetime.singleton) {
+      _hasRequestScopedProviders = true;
     }
     scope._ownBindings[effectiveBinding.key] = _BoundEntry(
       owner: scope,

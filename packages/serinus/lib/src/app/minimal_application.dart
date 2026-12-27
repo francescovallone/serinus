@@ -22,11 +22,13 @@ import 'view_engine.dart';
 /// Lightweight, expressive minimal application builder with full v3 parity
 /// (route groups, guards, hooks, interceptors, filters, typed body decoders,
 /// codecs, DI modules, ViewEngine, and OpenTelemetry tracing).
-final class SerinusMinimalApplication {
+final class SerinusMinimalApplication with RouteRegistrar {
   final HttpEngine engine;
   final VersioningStrategy? versioning;
   final GlobalPrefix? globalPrefix;
   final TrailingSlashPolicy trailingSlashPolicy;
+  final bool autoHead;
+  final bool autoOptions;
   final ContainerOverrides? overrides;
   final Codec<Object?, List<int>>? jsonCodec;
   final Logger? logger;
@@ -38,6 +40,7 @@ final class SerinusMinimalApplication {
   final MinimalController _rootController = MinimalController('/');
   final List<Object> _globalComponents = [];
   final List<MiddlewareFn> _globalMiddlewares = [];
+  final List<(Duration, void Function(int)?)> _pendingShutdownHooks = [];
 
   ViewEngine? _viewEngine;
   Tracer? _tracer;
@@ -48,6 +51,8 @@ final class SerinusMinimalApplication {
     this.versioning,
     this.globalPrefix,
     this.trailingSlashPolicy = TrailingSlashPolicy.strict,
+    this.autoHead = true,
+    this.autoOptions = true,
     this.overrides,
     List<ModelCodec> codecs = const [],
     this.jsonCodec,
@@ -107,6 +112,26 @@ final class SerinusMinimalApplication {
   void useHook(Hook hook) => use(hook);
   void useExceptionFilter(ExceptionFilter<Object> filter) => use(filter);
 
+  @override
+  void on<TBody, TResult>(
+    Route route,
+    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
+    BodyDecoder<TBody>? body,
+    List<InputValidator<TBody>> validators = const [],
+    FutureOr<void> Function(TBody value)? validate,
+    StatusCode? status,
+  }) {
+    _ensureNotBuilt();
+    _rootController.on<TBody, TResult>(
+      route,
+      handler,
+      body: body,
+      validators: validators,
+      validate: validate,
+      status: status,
+    );
+  }
+
   void onStatic(
     Route route,
     Object? value, {
@@ -114,212 +139,6 @@ final class SerinusMinimalApplication {
   }) {
     _ensureNotBuilt();
     _rootController.onStatic(route, value, status: status);
-  }
-
-  void get<TResult>(
-    String path,
-    FutureOr<TResult> Function(HttpContext ctx) handler, {
-    List<String>? versions,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    List<Interceptor> interceptors = const [],
-    List<Hook> hooks = const [],
-    List<ExceptionFilter<Object>> exceptionFilters = const [],
-    Map<String, Object?> metadata = const {},
-    RouteOpenApi? openApi,
-    StatusCode status = StatusCode.ok,
-  }) {
-    _ensureNotBuilt();
-    _rootController.get<TResult>(
-      path,
-      handler,
-      versions: versions,
-      middlewares: middlewares,
-      guards: guards,
-      interceptors: interceptors,
-      hooks: hooks,
-      exceptionFilters: exceptionFilters,
-      metadata: metadata,
-      openApi: openApi,
-      status: status,
-    );
-  }
-
-  void post<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<String>? versions,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    List<Interceptor> interceptors = const [],
-    List<Hook> hooks = const [],
-    List<ExceptionFilter<Object>> exceptionFilters = const [],
-    Map<String, Object?> metadata = const {},
-    RouteOpenApi? openApi,
-    StatusCode status = StatusCode.created,
-  }) {
-    _ensureNotBuilt();
-    _rootController.post<TBody, TResult>(
-      path,
-      handler,
-      body: body,
-      validators: validators,
-      validate: validate,
-      versions: versions,
-      middlewares: middlewares,
-      guards: guards,
-      interceptors: interceptors,
-      hooks: hooks,
-      exceptionFilters: exceptionFilters,
-      metadata: metadata,
-      openApi: openApi,
-      status: status,
-    );
-  }
-
-  void put<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<String>? versions,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    List<Interceptor> interceptors = const [],
-    List<Hook> hooks = const [],
-    List<ExceptionFilter<Object>> exceptionFilters = const [],
-    Map<String, Object?> metadata = const {},
-    RouteOpenApi? openApi,
-    StatusCode status = StatusCode.ok,
-  }) {
-    _ensureNotBuilt();
-    _rootController.put<TBody, TResult>(
-      path,
-      handler,
-      body: body,
-      validators: validators,
-      validate: validate,
-      versions: versions,
-      middlewares: middlewares,
-      guards: guards,
-      interceptors: interceptors,
-      hooks: hooks,
-      exceptionFilters: exceptionFilters,
-      metadata: metadata,
-      openApi: openApi,
-      status: status,
-    );
-  }
-
-  void patch<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<String>? versions,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    List<Interceptor> interceptors = const [],
-    List<Hook> hooks = const [],
-    List<ExceptionFilter<Object>> exceptionFilters = const [],
-    Map<String, Object?> metadata = const {},
-    RouteOpenApi? openApi,
-    StatusCode status = StatusCode.ok,
-  }) {
-    _ensureNotBuilt();
-    _rootController.patch<TBody, TResult>(
-      path,
-      handler,
-      body: body,
-      validators: validators,
-      validate: validate,
-      versions: versions,
-      middlewares: middlewares,
-      guards: guards,
-      interceptors: interceptors,
-      hooks: hooks,
-      exceptionFilters: exceptionFilters,
-      metadata: metadata,
-      openApi: openApi,
-      status: status,
-    );
-  }
-
-  void delete<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<String>? versions,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    List<Interceptor> interceptors = const [],
-    List<Hook> hooks = const [],
-    List<ExceptionFilter<Object>> exceptionFilters = const [],
-    Map<String, Object?> metadata = const {},
-    RouteOpenApi? openApi,
-    StatusCode status = StatusCode.ok,
-  }) {
-    _ensureNotBuilt();
-    _rootController.delete<TBody, TResult>(
-      path,
-      handler,
-      body: body,
-      validators: validators,
-      validate: validate,
-      versions: versions,
-      middlewares: middlewares,
-      guards: guards,
-      interceptors: interceptors,
-      hooks: hooks,
-      exceptionFilters: exceptionFilters,
-      metadata: metadata,
-      openApi: openApi,
-      status: status,
-    );
-  }
-
-  void all<TBody, TResult>(
-    String path,
-    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
-    List<HttpMethod> methods = Route.allMethods,
-    BodyDecoder<TBody>? body,
-    List<InputValidator<TBody>> validators = const [],
-    FutureOr<void> Function(TBody value)? validate,
-    List<String>? versions,
-    List<MiddlewareFn> middlewares = const [],
-    List<Guard> guards = const [],
-    List<Interceptor> interceptors = const [],
-    List<Hook> hooks = const [],
-    List<ExceptionFilter<Object>> exceptionFilters = const [],
-    Map<String, Object?> metadata = const {},
-    RouteOpenApi? openApi,
-    StatusCode status = StatusCode.ok,
-  }) {
-    _ensureNotBuilt();
-    _rootController.all<TBody, TResult>(
-      path,
-      handler,
-      methods: methods,
-      body: body,
-      validators: validators,
-      validate: validate,
-      versions: versions,
-      middlewares: middlewares,
-      guards: guards,
-      interceptors: interceptors,
-      hooks: hooks,
-      exceptionFilters: exceptionFilters,
-      metadata: metadata,
-      openApi: openApi,
-      status: status,
-    );
   }
 
   /// Creates a prefixed route group with optional group-scoped versions,
@@ -350,6 +169,23 @@ final class SerinusMinimalApplication {
     _controllers.add(ctrl);
   }
 
+  /// Registers clean OS shutdown signal hooks (`SIGINT` / `SIGTERM`) that
+  /// gracefully drain in-flight requests and dispose DI providers.
+  void enableShutdownHooks({
+    Duration drainTimeout = const Duration(seconds: 30),
+    void Function(int exitCode)? onShutdownComplete,
+  }) {
+    final built = _app;
+    if (built != null) {
+      built.enableShutdownHooks(
+        drainTimeout: drainTimeout,
+        onShutdownComplete: onShutdownComplete,
+      );
+      return;
+    }
+    _pendingShutdownHooks.add((drainTimeout, onShutdownComplete));
+  }
+
   /// Materializes the underlying [SerinusApplication] and initializes it.
   Future<SerinusApplication> build() async {
     if (_app != null) return _app!;
@@ -364,6 +200,8 @@ final class SerinusMinimalApplication {
       versioning: versioning,
       globalPrefix: globalPrefix,
       trailingSlashPolicy: trailingSlashPolicy,
+      autoHead: autoHead,
+      autoOptions: autoOptions,
       overrides: overrides,
       jsonCodec: jsonCodec,
       logger: logger,
@@ -376,6 +214,13 @@ final class SerinusMinimalApplication {
     for (final comp in _globalComponents) {
       app.use(comp);
     }
+    for (final (drainTimeout, onComplete) in _pendingShutdownHooks) {
+      app.enableShutdownHooks(
+        drainTimeout: drainTimeout,
+        onShutdownComplete: onComplete,
+      );
+    }
+    _pendingShutdownHooks.clear();
     await app.initialize();
     _app = app;
     return app;

@@ -554,4 +554,202 @@ void main() {
       await socket.close();
     });
   });
+
+  group('Hot-path JSON encoding, body collection & headers immutability', () {
+    test('encodeJsonUtf8 matches dart:convert across escapes, UTF-8, ints, fallbacks, and >256KiB', () {
+      final ref = JsonUtf8Encoder();
+      final payload = <String, Object?>{
+        'ascii': 'hello world',
+        'escapes': '"\\\b\f\n\r\t\x00\x1f',
+        'utf8': 'café 日本語 🚀',
+        'unpaired': '\uD800_\uDC00_\uD800',
+        'ints': [0, -1, 42, -9223372036854775808, 9223372036854775807],
+        'doubles': [0.0, -3.14159, 1e20],
+        'bools': [true, false, null],
+      };
+      expect(encodeJsonUtf8(payload), equals(ref.convert(payload)));
+
+      // Deep nesting (>64) falls back cleanly
+      Object deep = 'leaf';
+      for (var i = 0; i < 70; i++) {
+        deep = [deep];
+      }
+      expect(encodeJsonUtf8(deep), equals(ref.convert(deep)));
+
+      // >256 KiB payload exercises scratch buffer growth & reset
+      final huge = {'blob': 'a' * 300000};
+      expect(encodeJsonUtf8(huge), equals(ref.convert(huge)));
+
+      // Cyclic object & non-finite double preserve dart:convert errors
+      final cyclic = <String, Object?>{};
+      cyclic['self'] = cyclic;
+      expect(() => encodeJsonUtf8(cyclic), throwsA(isA<JsonCyclicError>()));
+      expect(
+        () => encodeJsonUtf8({'bad': double.nan}),
+        throwsA(isA<JsonUnsupportedObjectError>()),
+      );
+    });
+
+    test('RequestBody.bytes single-chunk, multi-chunk, limit cancellation, and charset fast path', () async {
+      final single = Uint8List.fromList(utf8.encode('{"ok":true}'));
+      final b1 = RequestBody.stream(
+        Stream.value(single),
+        headers: Headers.from(const {'content-type': 'application/json'}),
+        knownContentLength: single.length,
+      );
+      expect(identical(await b1.bytes(), single), isTrue);
+      expect(await b1.json(), {'ok': true});
+
+      // Multi-chunk with empty chunk + latin1 charset
+      final latinBytes = latin1.encode('{"name":"caf\u00e9"}');
+      final b2 = RequestBody.stream(
+        Stream.fromIterable([
+          Uint8List(0),
+          Uint8List.fromList(latinBytes.sublist(0, 8)),
+          Uint8List.fromList(latinBytes.sublist(8)),
+        ]),
+        headers: Headers.from(const {
+          'content-type': 'application/json; charset=iso-8859-1',
+        }),
+      );
+      expect(await b2.json(), {'name': 'caf\u00e9'});
+
+      // Oversized streaming body rejects with 413 and cancels upstream
+      var cancelled = false;
+      final ctrl = StreamController<Uint8List>(onCancel: () {
+        cancelled = true;
+      });
+      final b3 = RequestBody.stream(ctrl.stream, headers: Headers.empty, maxBytes: 4);
+      final future = b3.bytes();
+      ctrl.add(Uint8List.fromList([1, 2, 3, 4, 5]));
+      await expectLater(future, throwsA(isA<ContentTooLargeException>()));
+      expect(cancelled, isTrue);
+      await ctrl.close();
+
+      // Stream error forwards to onStreamError callback
+      Object? seenError;
+      final b4 = RequestBody.stream(
+        Stream<Uint8List>.error(StateError('boom')),
+        headers: Headers.empty,
+        onStreamError: (e) => seenError = e,
+      );
+      await expectLater(b4.bytes(), throwsStateError);
+      expect(seenError, isA<StateError>());
+    });
+
+    test('MutableHeaders copy-on-write toImmutable/mergeOnto preserves snapshot immutability', () {
+      final m = MutableHeaders()..set('x-id', '1');
+      final snap1 = m.mergeOnto(Headers.defaultJson);
+      expect(snap1['x-id'], '1');
+      expect(snap1['content-type'], 'application/json; charset=utf-8');
+
+      // Mutating after freeze detaches instead of mutating snap1
+      m.set('x-id', '2');
+      m.add('content-type', 'text/plain');
+      expect(snap1['x-id'], '1');
+      expect(snap1.all('content-type'), ['application/json; charset=utf-8']);
+      expect(() => snap1.all('x-id').add('evil'), throwsUnsupportedError);
+
+      // withHeader / withAdded / without leave base untouched
+      final snap2 = snap1.withHeader('x-time', '12').withAdded('x-tag', 'a');
+      expect(snap1['x-time'], isNull);
+      expect(snap2['x-time'], '12');
+      expect(snap2.without('x-id')['x-id'], isNull);
+      expect(snap1['x-id'], '1');
+    });
+
+    test('DartIoHttpEngine replaces default Date/Server headers instead of duplicating them', () async {
+      final engine = DartIoHttpEngine(
+        host: '127.0.0.1',
+        port: 0,
+        serverHeader: 'serinus-default',
+      );
+      await engine.start(
+        (_) => Response.text(
+          'ok',
+          headers: Headers.from(const {
+            'date': 'Wed, 21 Oct 2015 07:28:00 GMT',
+            'server': 'custom-server',
+          }),
+        ),
+      );
+      addTearDown(engine.close);
+
+      final client = io.HttpClient();
+      addTearDown(() => client.close(force: true));
+      final req = await client.get('127.0.0.1', engine.port, '/');
+      final res = await req.close();
+      await res.drain<void>();
+      expect(res.headers['date'], ['Wed, 21 Oct 2015 07:28:00 GMT']);
+      expect(res.headers['server'], ['custom-server']);
+    });
+
+    test('parseMultipartStream isolates per-part subscriptions and cancels outer on oversized part', () async {
+      const boundary = 'PARTBOUND';
+      final raw =
+          '--$boundary\r\n'
+          'Content-Disposition: form-data; name="a"\r\n\r\n'
+          'ok\r\n'
+          '--$boundary\r\n'
+          'Content-Disposition: form-data; name="big"; filename="big.bin"\r\n\r\n'
+          '${'x' * 32}\r\n'
+          '--$boundary--\r\n';
+      final body = RequestBody.bytes(
+        Uint8List.fromList(utf8.encode(raw)),
+        headers: Headers.from(const {
+          'content-type': 'multipart/form-data; boundary=$boundary',
+        }),
+      );
+      await expectLater(
+        body.readMultipartFormData(
+          limits: const MultipartLimits(maxPartBytes: 8),
+        ),
+        throwsA(isA<ContentTooLargeException>()),
+      );
+    });
+
+    test('HEAD rejected before routing sends empty body, Request.cookies is cached, and AbortSignal.dispose cleans up', () async {
+      // 1. HEAD with missing Host header -> 400 with empty body (RFC 9110 §9.3.2)
+      final engine = DartIoHttpEngine(host: '127.0.0.1', port: 0);
+      await engine.start((_) => Response.text('should-not-run'));
+      addTearDown(engine.close);
+
+      final socket = await io.Socket.connect('127.0.0.1', engine.port);
+      addTearDown(socket.close);
+      socket.add(ascii.encode('HEAD / HTTP/1.1\r\nConnection: close\r\n\r\n'));
+      await socket.flush();
+      final rawReply = ascii.decode(
+        (await socket.fold<BytesBuilder>(
+          BytesBuilder(copy: false),
+          (b, c) => b..add(c),
+        )).takeBytes(),
+      );
+      final sep = rawReply.indexOf('\r\n\r\n');
+      expect(sep, greaterThan(0));
+      expect(rawReply.substring(0, sep), contains('400 Bad Request'));
+      expect(rawReply.substring(sep + 4), isEmpty);
+
+      // 2. Request.cookies is lazily memoized
+      final req = Request(
+        method: HttpMethod.get,
+        uri: Uri.parse('/'),
+        headers: Headers.from(const {'cookie': 'a=1; b=2'}),
+      );
+      expect(identical(req.cookies, req.cookies), isTrue);
+      expect(identical(req.cookiesAll, req.cookiesAll), isTrue);
+
+      // 3. AbortSignal.timeout.dispose() cancels timer; AbortSignal.any.dispose() detaches
+      final timed = AbortSignal.timeout(const Duration(milliseconds: 20));
+      timed.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(timed.isAborted, isFalse);
+
+      final parent = AbortController();
+      final other = AbortController();
+      final combined = AbortSignal.any([parent.signal, other.signal]);
+      combined.dispose();
+      parent.abort('late');
+      expect(combined.isAborted, isFalse);
+    });
+  });
 }

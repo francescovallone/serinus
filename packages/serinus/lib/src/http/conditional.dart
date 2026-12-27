@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:meta/meta.dart';
 
+import 'http_date.dart';
 import 'http_method.dart';
 import 'media_type.dart';
 
@@ -298,8 +299,8 @@ RangeResult evaluateByteRange({
       }
     } else if (lastModified != null) {
       // Exact date match required; if mismatch, serve full 200
-      final lastModSec = (lastModified.toUtc().millisecondsSinceEpoch ~/ 1000);
-      final parsedDate = _parseIfRangeDate(ir);
+      final lastModSec = lastModified.toUtc().millisecondsSinceEpoch ~/ 1000;
+      final parsedDate = HttpDateCodec.tryParse(ir);
       if (parsedDate == null ||
           (parsedDate.toUtc().millisecondsSinceEpoch ~/ 1000) != lastModSec) {
         return const NoRangeResult();
@@ -364,31 +365,6 @@ RangeResult evaluateByteRange({
     ),
   );
 }
-
-DateTime? _parseIfRangeDate(String raw) {
-  // Inline minimal IMF-fixdate check via DateTime/HttpDateCodec pattern avoids circular import
-  final match = _imfDateRe.firstMatch(raw);
-  if (match == null) return null;
-  const months = {
-    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
-    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
-  };
-  final month = months[match.group(2)!.toLowerCase()];
-  if (month == null) return null;
-  return DateTime.utc(
-    int.parse(match.group(3)!),
-    month,
-    int.parse(match.group(1)!),
-    int.parse(match.group(4)!),
-    int.parse(match.group(5)!),
-    int.parse(match.group(6)!),
-  );
-}
-
-final RegExp _imfDateRe = RegExp(
-  r'^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+(\d{2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT$',
-  caseSensitive: false,
-);
 
 /// A weighted token from `Accept`, `Accept-Encoding`, or `Accept-Language`
 /// per RFC 9110 §12.4.2.

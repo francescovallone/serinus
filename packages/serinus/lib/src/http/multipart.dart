@@ -162,7 +162,7 @@ Stream<MultipartPart> parseMultipartStream({
   required Stream<Uint8List> bodyStream,
   required String boundary,
   MultipartLimits limits = const MultipartLimits(),
-}) async* {
+}) {
   var totalBytes = 0;
   var partCount = 0;
   var fileCount = 0;
@@ -185,81 +185,218 @@ Stream<MultipartPart> parseMultipartStream({
     ),
   );
 
-  final transformer = MimeMultipartTransformer(boundary);
-  await for (final mimePart in transformer.bind(boundedSource)) {
-    partCount++;
-    if (partCount > limits.maxParts) {
-      throw ContentTooLargeException(
-        message: 'Multipart request exceeds maximum of ${limits.maxParts} parts',
-      );
-    }
+  Object mapMimeError(Object error) => error is MimeMultipartException
+      ? BadRequestException('Malformed multipart body: ${error.message}', error)
+      : error;
 
-    final headersMap = <String, List<String>>{};
-    for (final e in mimePart.headers.entries) {
-      headersMap[e.key.toLowerCase()] = [e.value];
-    }
-    final partHeaders = Headers.validated(headersMap);
+  // Drive MimeMultipartTransformer via a StreamController rather than `async*`:
+  // on truncated input, package:mime emits MimeMultipartException on the outer
+  // stream without closing the active inner part stream, which deadlocks if
+  // `async*` pauses the outer stream while awaiting the inner part.
+  late final StreamController<MultipartPart> out;
+  StreamSubscription<MimeMultipart>? outerSub;
+  final openParts = <StreamController<Uint8List>>{};
+  final activePartSubs = <StreamSubscription<List<int>>>{};
 
-    final dispRaw = partHeaders.first(HeaderNames.contentDisposition);
-    if (dispRaw == null) {
-      throw const BadRequestException(
-        'Multipart part missing Content-Disposition header',
-      );
-    }
-    final disp = ContentDisposition.tryParse(dispRaw);
-    if (disp == null || disp.type != 'form-data') {
-      throw const BadRequestException(
-        'Multipart part has invalid Content-Disposition (expected form-data)',
-      );
-    }
-    final fieldName = disp.name;
-    if (fieldName == null || fieldName.isEmpty) {
-      throw const BadRequestException(
-        'Multipart part missing required "name" parameter in Content-Disposition',
-      );
-    }
-
-    final filename = disp.filename;
-    final isFile = filename != null;
-    if (isFile) {
-      fileCount++;
-      if (fileCount > limits.maxFiles) {
-        throw ContentTooLargeException(
-          message:
-              'Multipart request exceeds maximum of ${limits.maxFiles} files',
-        );
+  void failActiveOrOuter(Object error, StackTrace st) {
+    final mapped = mapMimeError(error);
+    if (openParts.isNotEmpty) {
+      for (final part in List<StreamController<Uint8List>>.of(openParts)) {
+        if (!part.isClosed) {
+          part.addError(mapped, st);
+          unawaited(part.close());
+        }
       }
+      openParts.clear();
+    } else if (!out.isClosed) {
+      out.addError(mapped, st);
     }
+    if (!out.isClosed) {
+      unawaited(out.close());
+    }
+  }
 
-    final partContentType = partHeaders.contentType ??
-        (isFile ? MediaType.octetStream : MediaType.textPlain);
-    final partLimit = isFile ? limits.maxPartBytes : limits.maxFieldBytes;
-
-    var partBytes = 0;
-    final boundedPartStream = mimePart.transform<Uint8List>(
-      StreamTransformer<List<int>, Uint8List>.fromHandlers(
-        handleData: (chunk, sink) {
-          partBytes += chunk.length;
-          if (partBytes > partLimit) {
-            sink.addError(ContentTooLargeException(maxBytes: partLimit));
-            sink.close();
+  out = StreamController<MultipartPart>(
+    onListen: () {
+      final transformer = MimeMultipartTransformer(boundary);
+      outerSub = transformer.bind(boundedSource).listen(
+        (mimePart) {
+          partCount++;
+          if (partCount > limits.maxParts) {
+            failActiveOrOuter(
+              ContentTooLargeException(
+                message:
+                    'Multipart request exceeds maximum of ${limits.maxParts} parts',
+              ),
+              StackTrace.current,
+            );
+            unawaited(outerSub?.cancel());
             return;
           }
-          sink.add(
-            chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
-          );
-        },
-      ),
-    );
 
-    yield MultipartPart._(
-      name: fieldName,
-      filename: filename,
-      contentType: partContentType,
-      headers: partHeaders,
-      stream: boundedPartStream,
-    );
-  }
+          final headersMap = <String, List<String>>{};
+          for (final e in mimePart.headers.entries) {
+            headersMap[e.key.toLowerCase()] = [e.value];
+          }
+          final partHeaders = Headers.validated(headersMap);
+
+          final dispRaw = partHeaders.first(HeaderNames.contentDisposition);
+          if (dispRaw == null) {
+            failActiveOrOuter(
+              const BadRequestException(
+                'Multipart part missing Content-Disposition header',
+              ),
+              StackTrace.current,
+            );
+            unawaited(outerSub?.cancel());
+            return;
+          }
+          final disp = ContentDisposition.tryParse(dispRaw);
+          if (disp == null || disp.type != 'form-data') {
+            failActiveOrOuter(
+              const BadRequestException(
+                'Multipart part has invalid Content-Disposition (expected form-data)',
+              ),
+              StackTrace.current,
+            );
+            unawaited(outerSub?.cancel());
+            return;
+          }
+          final fieldName = disp.name;
+          if (fieldName == null || fieldName.isEmpty) {
+            failActiveOrOuter(
+              const BadRequestException(
+                'Multipart part missing required "name" parameter in Content-Disposition',
+              ),
+              StackTrace.current,
+            );
+            unawaited(outerSub?.cancel());
+            return;
+          }
+
+          final filename = disp.filename;
+          final isFile = filename != null;
+          if (isFile) {
+            fileCount++;
+            if (fileCount > limits.maxFiles) {
+              failActiveOrOuter(
+                ContentTooLargeException(
+                  message:
+                      'Multipart request exceeds maximum of ${limits.maxFiles} files',
+                ),
+                StackTrace.current,
+              );
+              unawaited(outerSub?.cancel());
+              return;
+            }
+          }
+
+          final partContentType = partHeaders.contentType ??
+              (isFile ? MediaType.octetStream : MediaType.textPlain);
+          final partLimit =
+              isFile ? limits.maxPartBytes : limits.maxFieldBytes;
+
+          var partBytes = 0;
+          // Closed when `mimePart` finishes, errors, or outer stream aborts.
+          // ignore: close_sinks
+          late final StreamController<Uint8List> partCtrl;
+          StreamSubscription<List<int>>? partSub;
+          partCtrl = StreamController<Uint8List>(
+            onListen: () {
+              final sub = mimePart.listen(
+                (chunk) {
+                  partBytes += chunk.length;
+                  if (partBytes > partLimit) {
+                    openParts.remove(partCtrl);
+                    if (!partCtrl.isClosed) {
+                      partCtrl.addError(
+                        ContentTooLargeException(maxBytes: partLimit),
+                      );
+                      unawaited(partCtrl.close());
+                    }
+                    if (partSub != null) {
+                      activePartSubs.remove(partSub);
+                      unawaited(partSub!.cancel());
+                    }
+                    unawaited(outerSub?.cancel());
+                    if (!out.isClosed) unawaited(out.close());
+                    return;
+                  }
+                  if (!partCtrl.isClosed) {
+                    partCtrl.add(
+                      chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+                    );
+                  }
+                },
+                onError: (Object err, StackTrace st) {
+                  openParts.remove(partCtrl);
+                  if (partSub != null) activePartSubs.remove(partSub);
+                  if (!partCtrl.isClosed) {
+                    partCtrl.addError(mapMimeError(err), st);
+                    unawaited(partCtrl.close());
+                  }
+                },
+                onDone: () {
+                  openParts.remove(partCtrl);
+                  if (partSub != null) activePartSubs.remove(partSub);
+                  if (!partCtrl.isClosed) unawaited(partCtrl.close());
+                },
+                cancelOnError: true,
+              );
+              partSub = sub;
+              activePartSubs.add(sub);
+            },
+            onPause: () => partSub?.pause(),
+            onResume: () => partSub?.resume(),
+            onCancel: () {
+              openParts.remove(partCtrl);
+              final sub = partSub;
+              if (sub != null) {
+                activePartSubs.remove(sub);
+                return sub.cancel();
+              }
+              return null;
+            },
+          );
+          openParts.add(partCtrl);
+
+          if (!out.isClosed) {
+            out.add(
+              MultipartPart._(
+                name: fieldName,
+                filename: filename,
+                contentType: partContentType,
+                headers: partHeaders,
+                stream: partCtrl.stream,
+              ),
+            );
+          }
+        },
+        onError: failActiveOrOuter,
+        onDone: () {
+          if (!out.isClosed) {
+            unawaited(out.close());
+          }
+        },
+        cancelOnError: true,
+      );
+    },
+    onCancel: () async {
+      for (final sub in List<StreamSubscription<List<int>>>.of(activePartSubs)) {
+        await sub.cancel();
+      }
+      activePartSubs.clear();
+      await outerSub?.cancel();
+      for (final part in List<StreamController<Uint8List>>.of(openParts)) {
+        if (!part.isClosed) {
+          await part.close();
+        }
+      }
+      openParts.clear();
+    },
+  );
+
+  return out.stream;
 }
 
 Encoding _encodingForCharset(String? charset) {

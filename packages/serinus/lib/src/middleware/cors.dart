@@ -115,6 +115,15 @@ final class CorsMiddleware extends Middleware {
   }
 
   Response _applyCorsHeaders(Response response, String? allowedOrigin) {
+    if (_isStaticWildcard &&
+        allowedOrigin != null &&
+        !allowCredentials &&
+        _exposedHeadersHeader == null) {
+      return response.withHeader(
+        HeaderNames.accessControlAllowOrigin,
+        allowedOrigin,
+      );
+    }
     final headers = response.headers.toMutable();
     if (!_isStaticWildcard) {
       headers.addVary('Origin');

@@ -74,7 +74,16 @@ final class InMemoryRateLimitStore implements RateLimitStore {
 
   void _evictIfNeeded(DateTime now) {
     if (_entries.length < maxEntries) return;
-    _entries.removeWhere((_, entry) => !entry.resetAt.isAfter(now));
+    // Insertion order matches expiry order for a fixed window, so pop leading
+    // expired entries in O(1) amortized instead of scanning all maxEntries.
+    while (_entries.isNotEmpty) {
+      final oldestKey = _entries.keys.first;
+      if (!_entries[oldestKey]!.resetAt.isAfter(now)) {
+        _entries.remove(oldestKey);
+      } else {
+        break;
+      }
+    }
     while (_entries.length >= maxEntries) {
       _entries.remove(_entries.keys.first);
     }
@@ -86,6 +95,11 @@ final class InMemoryRateLimitStore implements RateLimitStore {
     final existing = _entries[key];
 
     if (existing == null || !existing.resetAt.isAfter(now)) {
+      if (existing != null) {
+        // Remove before reinserting so LinkedHashMap moves the key to the tail
+        // and eviction order stays aligned with expiry order.
+        _entries.remove(key);
+      }
       _evictIfNeeded(now);
       final resetAt = now.add(window);
       _entries[key] = _FixedWindowEntry(1, resetAt);
@@ -164,13 +178,20 @@ final class RateLimiterMiddleware extends Middleware {
     this.policyName = 'default',
     this.legacyHeaders = false,
     DateTime Function()? clock,
-  }) : assert(maxRequests > 0, 'maxRequests must be greater than 0'),
-       _now = clock ?? _defaultNow,
+  }) : _now = clock ?? _defaultNow,
        _quotedPolicy = '"${policyName.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"',
        _windowSeconds = window.inSeconds < 1 ? 1 : window.inSeconds,
        _defaultPolicyHeader =
            '"${policyName.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}";q=$maxRequests;w=${window.inSeconds < 1 ? 1 : window.inSeconds}',
-       store = store ?? InMemoryRateLimitStore(clock: clock);
+       store = store ?? InMemoryRateLimitStore(clock: clock) {
+    if (maxRequests <= 0) {
+      throw ArgumentError.value(
+        maxRequests,
+        'maxRequests',
+        'must be greater than 0',
+      );
+    }
+  }
 
   static DateTime _defaultNow() => DateTime.now().toUtc();
 

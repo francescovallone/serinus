@@ -63,18 +63,21 @@ abstract interface class AbortSignal {
       _AbortedSignal(reason ?? const AbortException());
 
   /// Returns a signal that automatically aborts after [duration] with a
-  /// [TimeoutAbortException] (or custom [reason]).
+  /// [TimeoutAbortException] (or custom [reason]). Call [dispose] when done to
+  /// cancel the underlying timer early.
   factory AbortSignal.timeout(Duration duration, {Object? reason}) {
     final controller = AbortController();
-    Timer(duration, () {
+    final timer = Timer(duration, () {
       controller.abort(reason ?? TimeoutAbortException(duration));
     });
+    controller._signal._onDispose = timer.cancel;
     return controller.signal;
   }
 
   /// Returns a composite signal that aborts as soon as ANY signal in [signals]
   /// aborts, propagating the first signal's [reason] and automatically
-  /// detaching all listeners once triggered.
+  /// detaching all listeners once triggered. Call [dispose] to detach listeners
+  /// early when none of [signals] aborted.
   factory AbortSignal.any(Iterable<AbortSignal> signals) {
     final list = signals is List<AbortSignal> ? signals : signals.toList();
     if (list.isEmpty) return AbortSignal.never;
@@ -91,17 +94,22 @@ abstract interface class AbortSignal {
     final controller = AbortController();
     final removers = <void Function()>[];
 
-    void onAnyAbort(Object? reason) {
+    void detach() {
       for (final remove in removers) {
         remove();
       }
       removers.clear();
+    }
+
+    void onAnyAbort(Object? reason) {
+      detach();
       controller.abort(reason);
     }
 
     for (final s in active) {
       removers.add(s.addListener(onAnyAbort));
     }
+    controller._signal._onDispose = detach;
     return controller.signal;
   }
 
@@ -126,6 +134,10 @@ abstract interface class AbortSignal {
   /// Throws [reason] (if it is an [Exception] or [Error]) or an
   /// [AbortException] wrapping [reason] when [isAborted] is `true`.
   void throwIfAborted();
+
+  /// Releases any internal resources (such as a [AbortSignal.timeout] timer or
+  /// [AbortSignal.any] parent listeners). Idempotent; no-op on plain signals.
+  void dispose();
 }
 
 /// Controller that owns and triggers an [AbortSignal] (Web Standards / WinterCG
@@ -173,6 +185,9 @@ final class _NeverAbortSignal implements AbortSignal {
 
   @override
   void throwIfAborted() {}
+
+  @override
+  void dispose() {}
 }
 
 final class _AbortedSignal implements AbortSignal {
@@ -197,6 +212,9 @@ final class _AbortedSignal implements AbortSignal {
 
   @override
   void throwIfAborted() => _throwReason(reason);
+
+  @override
+  void dispose() {}
 }
 
 final class _ManagedAbortSignal implements AbortSignal {
@@ -204,6 +222,7 @@ final class _ManagedAbortSignal implements AbortSignal {
   Object? _reason;
   Completer<Object?>? _completer;
   List<AbortListener>? _listeners;
+  void Function()? _onDispose;
 
   static void _noop() {}
 
@@ -240,10 +259,18 @@ final class _ManagedAbortSignal implements AbortSignal {
     if (_aborted) _throwReason(_reason);
   }
 
+  @override
+  void dispose() {
+    final cleanup = _onDispose;
+    _onDispose = null;
+    cleanup?.call();
+  }
+
   void _abort(Object? reason) {
     if (_aborted) return;
     _aborted = true;
     _reason = reason;
+    dispose();
 
     final completer = _completer;
     _completer = null;

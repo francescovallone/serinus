@@ -451,7 +451,7 @@ void main() {
       final app = serinus.createApplication(
         entrypoint: Module(
           providers: [
-            provideInstance(const _SiteConfig('Serinus')),
+            provideValue(const _SiteConfig('Serinus')),
             provide<ViewEngine>(() => _DiTemplateEngine(loader)),
           ],
           codecs: [
@@ -706,7 +706,7 @@ void main() {
       final app = serinus.createApplication(
         entrypoint: Module(
           providers: [
-            provideInstance<List<String>>(logs),
+            provideValue<List<String>>(logs),
             provideScoped(() => _ScopedTracker('req')),
           ],
           controllers: [_HybridController.new],
@@ -763,7 +763,7 @@ void main() {
       final ms = serinus.createMicroservice(
         entrypoint: Module(
           providers: [
-            provideInstance<List<String>>(<String>[]),
+            provideValue<List<String>>(<String>[]),
             provideScoped(() => _ScopedTracker('ms')),
           ],
           controllers: [_HybridController.new],
@@ -794,7 +794,7 @@ void main() {
         entrypoint: Module(
           providers: [
             provideScoped(() => _ScopedTracker('ws-scope')),
-            provideInstance<_GuardedGateway>(gateway),
+            provideValue<_GuardedGateway>(gateway),
           ],
         ),
         port: 0,
@@ -1280,7 +1280,7 @@ void main() {
 
       final gateway = _WsErrorGateway();
       final app = serinus.createApplication(
-        entrypoint: Module(providers: [provideInstance<_WsErrorGateway>(gateway)]),
+        entrypoint: Module(providers: [provideValue<_WsErrorGateway>(gateway)]),
         port: 0,
         logger: const NoopLogger(),
       );
@@ -1319,6 +1319,356 @@ void main() {
       await res.drain<void>();
     });
   });
+
+  group('Audit Regression Fixes', () {
+    test('non-ASCII session cookie starts fresh session (no 500) and empty secrets throws ArgumentError', () async {
+      expect(() => SessionMiddleware(secrets: const []), throwsArgumentError);
+
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createMinimalApplication(
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      app.use(SessionMiddleware(secrets: const ['super-secret-signing-key-1234']));
+      app.get<String>('/s', (ctx) => ctx.session.id);
+      await app.serve();
+      addTearDown(app.close);
+
+      final res = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/s'),
+          headers: Headers.from(const {'cookie': 'serinus.sid=\u0080bad.sig'}),
+        ),
+      );
+      expect(res.status, StatusCode.ok);
+      expect(res.bodyText, isNotEmpty);
+    });
+
+    test('TrustedProxies.resolveScheme uses rightmost proxy value against spoofed headers', () {
+      final proxies = TrustedProxies.loopback;
+      expect(
+        proxies.resolveScheme(
+          defaultScheme: 'http',
+          remoteIp: '127.0.0.1',
+          xForwardedProto: 'https, http',
+        ),
+        'http',
+      );
+      expect(
+        proxies.resolveScheme(
+          defaultScheme: 'http',
+          remoteIp: '127.0.0.1',
+          forwardedHeaders: const ['for=1.2.3.4;proto=https, for=127.0.0.1;proto=http'],
+        ),
+        'http',
+      );
+      expect(
+        proxies.resolveScheme(
+          defaultScheme: 'http',
+          remoteIp: '127.0.0.1',
+          xForwardedProto: 'http, https',
+        ),
+        'https',
+      );
+    });
+
+    test('malformed multipart upload returns 400 Bad Request instead of 500', () async {
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createMinimalApplication(
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      app.post<MultipartFormData, String>('/upload', (ctx) => 'ok');
+      await app.serve();
+      addTearDown(app.close);
+
+      final headers = Headers.from(const {
+        'content-type': 'multipart/form-data; boundary=BOUND',
+      });
+      final res = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/upload'),
+          headers: headers,
+          // Truncated boundary without closing delimiter -> MimeMultipartException
+          body: RequestBody.bytes(
+            utf8.encode('--BOUND\r\nContent-Disposition: form-data; name="a"\r\n\r\nhello'),
+            headers: headers,
+          ),
+        ),
+      );
+      expect(res.status, StatusCode.badRequest);
+    });
+
+    test('SseRegistry reconnect with same id keeps new client, and app.close drains immediately', () async {
+      final registry = SseRegistry();
+      final app = serinus.createApplication(
+        entrypoint: Module(
+          providers: [provideValue<SseRegistry>(registry)],
+          controllers: [_SseAuditController.new],
+        ),
+        port: 0,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+
+      // Reconnect with same explicit ID must not evict new client or keep old room
+      final res1 = registry.connect(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/sse')),
+        id: 'u1',
+        rooms: const ['old-room'],
+      );
+      final sub1 = (res1.body as StreamBody).stream.listen((_) {});
+      final res2 = registry.connect(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/sse')),
+        id: 'u1',
+        rooms: const ['new-room'],
+      );
+      final chunks2 = <String>[];
+      final sub2 = (res2.body as StreamBody).stream.listen(
+        (b) => chunks2.add(utf8.decode(b)),
+      );
+      addTearDown(() async {
+        await sub1.cancel();
+        await sub2.cancel();
+      });
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(registry.getById('u1'), isNotNull);
+      expect(registry.roomMembers('old-room'), isEmpty);
+      expect(registry.roomMembers('new-room').length, 1);
+
+      registry.broadcastData('still-alive', room: 'new-room');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(chunks2.join(), contains('data: still-alive'));
+
+      // Live HTTP SSE client should not stall app.close() for drainTimeout
+      final httpClient = io.HttpClient();
+      addTearDown(() => httpClient.close(force: true));
+      final req = await httpClient.get('127.0.0.1', app.port, '/sse-audit');
+      final res = await req.close();
+      expect(res.statusCode, 200);
+      final liveSub = res.listen((_) {});
+      addTearDown(liveSub.cancel);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final sw = Stopwatch()..start();
+      await app.close(drainTimeout: const Duration(seconds: 5));
+      sw.stop();
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+    });
+
+    test('DI disposal runs remaining disposers after error and disposes late async scoped provider', () async {
+      final disposed = <String>[];
+      const s1Tok = Token<String>('s1');
+      const s2Tok = Token<String>('s2');
+      const r1Tok = Token<String>('r1');
+      const r2Tok = Token<String>('r2');
+      final container = DiContainer();
+      final completer = Completer<String>();
+      final scope = await container.initialize(
+        DiModule(
+          providers: [
+            provide<String>(
+              () => 's1',
+              token: s1Tok,
+              onDispose: (_) => disposed.add('s1'),
+            ),
+            provide<String>(
+              () => 's2',
+              token: s2Tok,
+              onDispose: (_) => throw StateError('boom-singleton'),
+            ),
+            provideScoped<String>(
+              () => 'r1',
+              token: r1Tok,
+              onDispose: (_) => disposed.add('r1'),
+            ),
+            provideScoped<String>(
+              () => 'r2',
+              token: r2Tok,
+              onDispose: (_) => throw StateError('boom-scoped'),
+            ),
+            provideAsyncScoped<double>(
+              (_) async {
+                await completer.future;
+                return 3.14;
+              },
+              onDispose: (_) => disposed.add('late-async'),
+            ),
+          ],
+        ),
+      );
+
+      final reqScope = scope.createRequestScope();
+      reqScope.readKey(r1Tok);
+      reqScope.readKey(r2Tok);
+      await expectLater(reqScope.dispose(), throwsA(isA<StateError>()));
+      expect(disposed, contains('r1'));
+
+      // Async scoped provider resolving after scope disposal is disposed immediately
+      final lateScope = scope.createRequestScope();
+      final pending = lateScope.readAsync<double>();
+      await lateScope.dispose();
+      completer.complete('done');
+      await expectLater(pending, throwsA(isA<DiError>()));
+      expect(disposed, contains('late-async'));
+
+      // Container disposal still disposes s1 even though s2 disposer throws
+      await expectLater(container.dispose(), throwsA(isA<StateError>()));
+      expect(disposed, contains('s1'));
+    });
+
+    test('Request.copyWith preserves AbortSignal, RateLimiter validates maxRequests, and async OnAfterHandle error runs OnResponse', () async {
+      final ac = AbortController();
+      final original = Request(
+        method: HttpMethod.get,
+        uri: Uri.parse('http://localhost/'),
+        signal: ac.signal,
+      );
+      final copied = original.copyWith(id: 'req-1');
+      expect(copied.signal, same(ac.signal));
+
+      // InMemoryHttpEngine enforces maxBodySize lazily on synthetic requests
+      final boundedEngine = InMemoryHttpEngine(maxBodySize: 8);
+      final boundedApp = serinus.createMinimalApplication(
+        engine: boundedEngine,
+        logger: const NoopLogger(),
+      );
+      boundedApp.post<String, String>('/echo', (ctx) => ctx.body);
+      await boundedApp.serve();
+      addTearDown(boundedApp.close);
+      final tooLarge = await boundedEngine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/echo'),
+          body: RequestBody.bytes(utf8.encode('123456789')),
+        ),
+      );
+      expect(tooLarge.status, StatusCode.contentTooLarge);
+
+      expect(() => RateLimiterMiddleware(maxRequests: 0), throwsArgumentError);
+
+      final store = InMemoryRateLimitStore(maxEntries: 2);
+      store.consume('a', 5, const Duration(minutes: 1));
+      store.consume('b', 5, const Duration(minutes: 1));
+      store.consume('c', 5, const Duration(minutes: 1));
+      expect(store.length, 2);
+
+      // Async OnAfterHandle throwing HttpException still runs OnResponse
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createMinimalApplication(
+        engine: engine,
+        logger: const NoopLogger(),
+      );
+      app.use(_AsyncAfterThrowHook());
+      app.get<String>('/hook', (_) => 'ok');
+      await app.serve();
+      addTearDown(app.close);
+
+      final res = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/hook')),
+      );
+      expect(res.status, StatusCode.conflict);
+      expect(res.headers['x-on-response'], 'ran');
+    });
+
+    test('dedicated WebSocketGateway survives unexpected guard errors and If-Range parses RFC 850 dates', () async {
+      // RFC 850 date in If-Range via HttpDateCodec
+      final lastMod = DateTime.utc(1994, 11, 6, 8, 49, 37);
+      final rangeRes = evaluateByteRange(
+        rangeHeader: 'bytes=0-3',
+        totalLength: 10,
+        ifRangeHeader: 'Sunday, 06-Nov-94 08:49:37 GMT',
+        lastModified: lastMod,
+      );
+      expect(rangeRes, isA<PartialRangeResult>());
+
+      // Dedicated WS gateway survives non-HttpException error in guard
+      final gw = _FlakyDedicatedGateway();
+      final app = serinus.createApplication(
+        entrypoint: Module(providers: [provideValue<_FlakyDedicatedGateway>(gw)]),
+        port: 0,
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      final client = io.HttpClient();
+      addTearDown(() => client.close(force: true));
+      final crashReq = await client.get('127.0.0.1', gw.boundPort!, '/flaky?crash=1');
+      crashReq.headers
+        ..set('connection', 'Upgrade')
+        ..set('upgrade', 'websocket')
+        ..set('sec-websocket-version', '13')
+        ..set('sec-websocket-key', 'dGhlIHNhbXBsZSBub25jZQ==');
+      final crashRes = await crashReq.close();
+      expect(crashRes.statusCode, 500);
+      await crashRes.drain<void>();
+
+      // Subsequent valid WS connection must still succeed
+      final socket = await io.WebSocket.connect(
+        'ws://127.0.0.1:${gw.boundPort!}/flaky',
+      );
+      addTearDown(socket.close);
+      socket.add('ping');
+      expect(await socket.first, 'pong');
+    });
+  });
+}
+
+final class _SseAuditController extends Controller {
+  final SseRegistry _registry = inject();
+
+  _SseAuditController() : super('/sse-audit') {
+    get<Response>(
+      '/',
+      (ctx) => _registry.connect(
+        ctx.request,
+        onConnect: (c) => c.send(ServerEvent.comment('open')),
+      ),
+    );
+  }
+}
+
+final class _AsyncAfterThrowHook extends Hook with OnAfterHandle, OnResponse {
+  @override
+  Future<Response> afterHandle(
+    RequestContext<Object?> ctx,
+    Response response,
+  ) async {
+    await Future<void>.delayed(Duration.zero);
+    throw const ConflictException('after failed');
+  }
+
+  @override
+  Response onResponse(RequestContext<Object?> ctx, Response response) =>
+      response.withHeader('x-on-response', 'ran');
+}
+
+final class _FlakyGuard extends Guard {
+  const _FlakyGuard();
+
+  @override
+  bool canActivate(RequestContext<Object?> ctx) {
+    if (ctx.request.query['crash'] == '1') {
+      throw StateError('unexpected guard crash');
+    }
+    return true;
+  }
+}
+
+final class _FlakyDedicatedGateway extends WebSocketGateway {
+  _FlakyDedicatedGateway() : super('/flaky', port: 0);
+
+  @override
+  List<Guard> get guards => const [_FlakyGuard()];
+
+  @override
+  void onMessage(WebSocketConnection client, Object? data) {
+    client.sendText('pong');
+  }
 }
 
 final class _AllRoutesController extends Controller {

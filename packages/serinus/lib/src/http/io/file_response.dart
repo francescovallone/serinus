@@ -1,11 +1,10 @@
 import 'dart:io' as io;
 import 'dart:typed_data';
 
-import 'package:mime/mime.dart';
-
 import '../body.dart';
 import '../conditional.dart';
 import '../content_disposition.dart';
+import '../downloadable_file.dart';
 import '../headers.dart';
 import '../http_date.dart';
 import '../http_method.dart';
@@ -71,7 +70,7 @@ Future<Response> fileResponse(
   }
 
   // Determine MediaType (safe application/octet-stream fallback, never text/plain)
-  final resolvedType = contentType ?? _detectMediaType(file.path);
+  final resolvedType = contentType ?? DownloadableFile.detectMediaType(file.path);
 
   final mutable = headers.toMutable();
   mutable.setIfAbsent(HeaderNames.contentType, resolvedType.toHeaderValue());
@@ -149,17 +148,6 @@ Future<Response> fileResponse(
       contentLength: totalLength,
     ),
   );
-}
-
-MediaType _detectMediaType(String path) {
-  final mime = lookupMimeType(path);
-  if (mime == null) return MediaType.octetStream;
-  final parsed = MediaType.tryParse(mime);
-  if (parsed == null) return MediaType.octetStream;
-  if (parsed.isText || parsed.isJson || parsed.mimeType == 'application/javascript') {
-    return parsed.change(charset: 'utf-8');
-  }
-  return parsed;
 }
 
 Stream<Uint8List> _asUint8ListStream(Stream<List<int>> source) {

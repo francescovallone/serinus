@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io' as io;
 
 import '../../io.dart';
+import '../http/io/dart_io_engine.dart' show writeIoResponse;
 import '../http/io/websocket.dart' show upgradeWebSocketGateway;
 
 /// Lifecycle handle for mounted WebSocket gateways (including any gateways
@@ -91,6 +92,17 @@ WebSocketMountHandle mountWebSocketGateways({
         gwPort,
         () => instance.host ?? io.InternetAddress.loopbackIPv4,
       );
+      routes.add((
+        scope,
+        RegisteredRoute(
+          method: HttpMethod.get,
+          fullPath: instance.path,
+          versions: const [],
+          controllerName: '${instance.runtimeType}',
+          moduleName: scope.debugName,
+          metadata: {'websocket': true, 'port': gwPort},
+        ),
+      ));
       continue;
     }
 
@@ -155,6 +167,9 @@ WebSocketMountHandle mountWebSocketGateways({
   }
 
   final activeServers = <io.HttpServer>[];
+  final trustedProxies = engine is DartIoHttpEngine
+      ? engine.trustedProxies
+      : TrustedProxies.none;
 
   Future<void> startDedicated() async {
     if (activeServers.isNotEmpty) return;
@@ -168,62 +183,74 @@ WebSocketMountHandle mountWebSocketGateways({
         gw.attachBoundPort(server.port);
       }
 
-      unawaited(
-        server.forEach((raw) async {
-          final headers = _headersFromIo(raw.headers);
-          final method = HttpMethod.tryParse(raw.method) ?? HttpMethod.get;
-          final request = Request(
-            method: method,
-            uri: raw.uri,
-            headers: headers,
-            protocolVersion: raw.protocolVersion,
-          );
-          final parsed = PathNormalizer.normalize(
-            request.rawPath,
-            trailingSlash: trailingSlashPolicy,
-          );
-          final match = parsed is NormalizedPath ? gateways[parsed.path] : null;
-          if (match == null) {
-            raw.response.statusCode = StatusCode.notFound.code;
-            await raw.response.close();
-            return;
-          }
-          if (!io.WebSocketTransformer.isUpgradeRequest(raw)) {
-            raw.response.statusCode = StatusCode.upgradeRequired.code;
-            raw.response.headers.set(HeaderNames.upgrade, 'websocket');
-            raw.response.headers.set(HeaderNames.connection, 'Upgrade');
-            await raw.response.close();
-            return;
-          }
-          final (scope, gateway) = match;
+      server.listen(
+        (raw) => unawaited(() async {
           try {
-            await upgradeWebSocketGateway(
-              gateway,
-              request,
-              raw,
-              moduleScope: scope,
-              codecs: codecs,
-              jsonCodec: jsonCodec,
+            final headers = _headersFromIo(raw.headers);
+            final method = HttpMethod.tryParse(raw.method) ?? HttpMethod.get;
+            final conn = raw.connectionInfo;
+            final request = Request(
+              method: method,
+              uri: raw.uri,
+              headers: headers,
+              protocolVersion: raw.protocolVersion,
+              connectionInfo: ConnectionInfo(
+                remoteAddress: conn?.remoteAddress.address,
+                remotePort: conn?.remotePort,
+                localPort: conn?.localPort,
+              ),
+              trustedProxies: trustedProxies,
             );
-          } on HttpException catch (e) {
-            final errRes = Response.fromException(
-              e,
-              instance: request.rawPath,
-              codec: jsonCodec,
+            final parsed = PathNormalizer.normalize(
+              request.rawPath,
+              trailingSlash: trailingSlashPolicy,
             );
-            raw.response.statusCode = errRes.status.code;
-            for (final h in errRes.headers.entries) {
-              for (final v in h.value) {
-                raw.response.headers.add(h.key, v, preserveHeaderCase: false);
-              }
+            final match = parsed is NormalizedPath
+                ? gateways[parsed.path]
+                : null;
+            if (match == null) {
+              raw.response.statusCode = StatusCode.notFound.code;
+              await raw.response.close();
+              return;
             }
-            if (errRes.body case BytesBody(bytes: final bytes)) {
-              raw.response.contentLength = bytes.length;
-              raw.response.add(bytes);
+            if (!io.WebSocketTransformer.isUpgradeRequest(raw)) {
+              raw.response.statusCode = StatusCode.upgradeRequired.code;
+              raw.response.headers.set(HeaderNames.upgrade, 'websocket');
+              raw.response.headers.set(HeaderNames.connection, 'Upgrade');
+              await raw.response.close();
+              return;
             }
-            await raw.response.close();
+            final (scope, gateway) = match;
+            try {
+              await upgradeWebSocketGateway(
+                gateway,
+                request,
+                raw,
+                moduleScope: scope,
+                codecs: codecs,
+                jsonCodec: jsonCodec,
+              );
+            } on HttpException catch (e) {
+              await writeIoResponse(
+                raw.response,
+                Response.fromException(
+                  e,
+                  instance: request.rawPath,
+                  codec: jsonCodec,
+                ),
+              );
+            }
+          } catch (_) {
+            try {
+              raw.response.statusCode = StatusCode.internalServerError.code;
+              await raw.response.close();
+            } catch (_) {
+              // Socket already closed or upgraded.
+            }
           }
-        }),
+        }()),
+        onError: (Object _) {},
+        cancelOnError: false,
       );
     }
   }
@@ -250,10 +277,10 @@ Headers _headersFromIo(io.HttpHeaders raw) {
   final map = <String, List<String>>{};
   raw.forEach((name, values) {
     if (values.isNotEmpty) {
-      map[name.toLowerCase()] = List<String>.unmodifiable(values);
+      map[name.toLowerCase()] = List<String>.of(values);
     }
   });
-  return Headers.fromMulti(map);
+  return Headers.validated(map);
 }
 
 /// Registers clean `SIGINT` (and `SIGTERM` on POSIX) shutdown signal hooks on

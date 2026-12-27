@@ -165,6 +165,7 @@ final class DartIoHttpEngine implements HttpEngine {
   void _handleIoRequest(io.HttpRequest ioReq, EngineHandler handler) {
     _inFlightRequests++;
     Request? request;
+    _DartIoRequestBacking? backing;
     try {
       final method = HttpMethod.tryParse(ioReq.method);
       if (method == null) {
@@ -220,56 +221,83 @@ final class DartIoHttpEngine implements HttpEngine {
         }
       }
 
-      final backing = _DartIoRequestBacking(this, ioReq);
+      final reqBacking = backing = _DartIoRequestBacking(this, ioReq);
       request = Request.backed(
         method: method,
         uri: ioReq.uri,
-        backing: backing,
+        backing: reqBacking,
         protocolVersion: ioReq.protocolVersion,
         trustedProxies: trustedProxies,
       );
 
       final upgrade = onUpgrade;
       if (upgrade != null) {
-        unawaited(_handleWithUpgrade(ioReq, request, upgrade, handler, backing));
+        unawaited(
+          _handleWithUpgrade(ioReq, request, upgrade, handler, reqBacking),
+        );
         return;
       }
 
       final result = handler(request);
       if (result is Future<Response>) {
-        unawaited(_handleAsyncResult(ioReq, request, result, backing));
+        final req = request;
+        result.then<void>(
+          (response) {
+            reqBacking.finishingResponse = true;
+            _finishResponse(ioReq, req, response, reqBacking.abortController);
+          },
+          onError: (Object e, StackTrace st) {
+            _handleRequestError(ioReq, req, reqBacking, e, st);
+          },
+        );
         return;
       }
 
-      backing.finishingResponse = true;
-      _finishResponse(ioReq, request, result, backing.abortController);
-    } on HttpException catch (e) {
+      reqBacking.finishingResponse = true;
+      _finishResponse(ioReq, request, result, reqBacking.abortController);
+    } catch (e, st) {
+      _handleRequestError(ioReq, request, backing, e, st);
+    }
+  }
+
+  void _handleRequestError(
+    io.HttpRequest ioReq,
+    Request? request,
+    _DartIoRequestBacking? backing,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    backing?.finishingResponse = true;
+    final instance = request?.rawPath ?? ioReq.uri.path;
+    if (error is HttpException) {
       _finishResponse(
         ioReq,
         request,
         Response.fromException(
-          e,
-          instance: request?.rawPath ?? ioReq.uri.path,
+          error,
+          instance: instance,
           codec: jsonCodec,
         ),
+        backing?.abortController,
       );
-    } catch (e, st) {
-      onError?.call(e, st, request);
-      _finishResponse(
-        ioReq,
-        request,
-        Response.problem(
-          ProblemDetails(
-            status: StatusCode.internalServerError,
-            detail: exposeErrorDetails
-                ? e.toString()
-                : 'An unexpected internal error occurred.',
-            instance: request?.rawPath ?? ioReq.uri.path,
-          ),
-          codec: jsonCodec,
-        ),
-      );
+      return;
     }
+    onError?.call(error, stackTrace, request);
+    _finishResponse(
+      ioReq,
+      request,
+      Response.problem(
+        ProblemDetails(
+          status: StatusCode.internalServerError,
+          detail: exposeErrorDetails
+              ? error.toString()
+              : 'An unexpected internal error occurred.',
+          instance: instance,
+        ),
+        codec: jsonCodec,
+      ),
+      backing?.abortController,
+    );
   }
 
   Future<void> _handleWithUpgrade(
@@ -288,79 +316,8 @@ final class DartIoHttpEngine implements HttpEngine {
       final response = await handler(request);
       backing.finishingResponse = true;
       _finishResponse(ioReq, request, response, backing.abortController);
-    } on HttpException catch (e) {
-      backing.finishingResponse = true;
-      _finishResponse(
-        ioReq,
-        request,
-        Response.fromException(
-          e,
-          instance: request.rawPath,
-          codec: jsonCodec,
-        ),
-        backing.abortController,
-      );
     } catch (e, st) {
-      onError?.call(e, st, request);
-      backing.finishingResponse = true;
-      _finishResponse(
-        ioReq,
-        request,
-        Response.problem(
-          ProblemDetails(
-            status: StatusCode.internalServerError,
-            detail: exposeErrorDetails
-                ? e.toString()
-                : 'An unexpected internal error occurred.',
-            instance: request.rawPath,
-          ),
-          codec: jsonCodec,
-        ),
-        backing.abortController,
-      );
-    }
-  }
-
-  Future<void> _handleAsyncResult(
-    io.HttpRequest ioReq,
-    Request request,
-    Future<Response> future,
-    _DartIoRequestBacking backing,
-  ) async {
-    try {
-      final response = await future;
-      backing.finishingResponse = true;
-      _finishResponse(ioReq, request, response, backing.abortController);
-    } on HttpException catch (e) {
-      backing.finishingResponse = true;
-      _finishResponse(
-        ioReq,
-        request,
-        Response.fromException(
-          e,
-          instance: request.rawPath,
-          codec: jsonCodec,
-        ),
-        backing.abortController,
-      );
-    } catch (e, st) {
-      onError?.call(e, st, request);
-      backing.finishingResponse = true;
-      _finishResponse(
-        ioReq,
-        request,
-        Response.problem(
-          ProblemDetails(
-            status: StatusCode.internalServerError,
-            detail: exposeErrorDetails
-                ? e.toString()
-                : 'An unexpected internal error occurred.',
-            instance: request.rawPath,
-          ),
-          codec: jsonCodec,
-        ),
-        backing.abortController,
-      );
+      _handleRequestError(ioReq, request, backing, e, st);
     }
   }
 
@@ -371,7 +328,9 @@ final class DartIoHttpEngine implements HttpEngine {
     AbortController? abortController,
   ]) {
     final ioRes = ioReq.response;
-    final isHead = request?.method == HttpMethod.head;
+    final isHead = request != null
+        ? request.method == HttpMethod.head
+        : ioReq.method == 'HEAD';
     final Response effective;
     if (isHead) {
       effective = response.forHeadRequest();
@@ -424,8 +383,11 @@ final class DartIoHttpEngine implements HttpEngine {
       for (final entry in resHeaders.entries) {
         final name = entry.key;
         if (name == HeaderNames.contentLength) hasContentLength = true;
-        for (final value in entry.value) {
-          ioRes.headers.add(name, value, preserveHeaderCase: false);
+        final values = entry.value;
+        if (values.isEmpty) continue;
+        ioRes.headers.set(name, values.first, preserveHeaderCase: false);
+        for (var i = 1; i < values.length; i++) {
+          ioRes.headers.add(name, values[i], preserveHeaderCase: false);
         }
       }
     }
@@ -470,7 +432,7 @@ final class DartIoHttpEngine implements HttpEngine {
   ]) {
     if (abortController == null && !_draining) {
       _inFlightRequests--;
-      unawaited(ioRes.close());
+      ioRes.close().ignore();
       return;
     }
     if (abortController == null) {
@@ -609,15 +571,22 @@ final class _DartIoRequestBacking implements RequestBacking, HeadersBacking {
         _ioReq.headers,
       );
 
+  void _onBodyStreamError(Object error) {
+    abortController?.abort(AbortException('Request stream aborted', error));
+  }
+
   @override
-  RequestBody buildBody(Headers headers) => RequestBody.stream(
-    _ioReq.handleError((Object error, StackTrace _) {
-      abortController?.abort(AbortException('Request stream aborted', error));
-    }),
-    headers: headers,
-    maxBytes: _engine.maxBodySize,
-    jsonCodec: _engine.jsonCodec,
-  );
+  RequestBody buildBody(Headers headers) {
+    final len = _ioReq.contentLength;
+    return RequestBody.stream(
+      _ioReq,
+      headers: headers,
+      maxBytes: _engine.maxBodySize,
+      jsonCodec: _engine.jsonCodec,
+      knownContentLength: len >= 0 ? len : null,
+      onStreamError: _onBodyStreamError,
+    );
+  }
 
   @override
   ConnectionInfo buildConnectionInfo() => ConnectionInfo(
@@ -647,4 +616,48 @@ final class _DartIoRequestBacking implements RequestBacking, HeadersBacking {
     );
     return ctrl.signal;
   }
+}
+
+/// Writes a full [Response] (headers, `EmptyBody`, `BytesBody`, or
+/// `StreamBody` with `contentLength` / `flushEachChunk`) onto a raw `dart:io`
+/// [io.HttpResponse] and closes it.
+Future<void> writeIoResponse(io.HttpResponse ioRes, Response response) async {
+  ioRes.statusCode = response.status.code;
+  var hasContentLength = false;
+  for (final entry in response.headers.entries) {
+    final name = entry.key;
+    if (name == HeaderNames.contentLength) hasContentLength = true;
+    final values = entry.value;
+    if (values.isEmpty) continue;
+    ioRes.headers.set(name, values.first, preserveHeaderCase: false);
+    for (var i = 1; i < values.length; i++) {
+      ioRes.headers.add(name, values[i], preserveHeaderCase: false);
+    }
+  }
+  final body = response.body;
+  switch (body) {
+    case EmptyBody():
+      if (!response.status.forbidsBody && !hasContentLength) {
+        ioRes.contentLength = 0;
+      }
+    case BytesBody(bytes: final bytes):
+      if (!hasContentLength) ioRes.contentLength = bytes.length;
+      ioRes.add(bytes);
+    case StreamBody():
+      if (body.contentLength != null && !hasContentLength) {
+        ioRes.contentLength = body.contentLength!;
+      } else if (body.contentLength == null) {
+        ioRes.headers.chunkedTransferEncoding = true;
+      }
+      if (body.flushEachChunk) {
+        ioRes.bufferOutput = false;
+        await for (final chunk in body.stream) {
+          ioRes.add(chunk);
+          await ioRes.flush();
+        }
+      } else {
+        await ioRes.addStream(body.stream);
+      }
+  }
+  await ioRes.close();
 }

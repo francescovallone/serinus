@@ -30,7 +30,7 @@ abstract interface class DependencyRef {
   T? tryReadKey<T>(InjectionKey<T> key);
 
   /// Asynchronously resolves a dependency by [Type] (supports depending on
-  /// `Provider.asyncSingleton` bindings inside `Provider.asyncSingleton`).
+  /// `provideAsync` bindings inside `provideAsync`).
   Future<T> readAsync<T extends Object>();
 
   /// Asynchronously resolves a dependency by explicit [key].
@@ -120,128 +120,21 @@ final class AliasBinding<TBase, TImpl extends TBase>
   }) : super(lifetime: ProviderLifetime.singleton);
 }
 
-/// Ergonomic factory constructors for registering any Dart value, class,
-/// interface, or function in a module without mandatory inheritance.
-///
-/// Also supports v2-style `class MyService extends Provider` subclasses via
-/// [Provider.binding] when passed directly to `Module(providers: [...])`.
+/// Optional marker base class for v2-style `class MyService extends Provider`
+/// singletons (and DI-managed providers like `WebSocketGateway` and
+/// `SseRegistry`). Plain Dart classes never need to extend [Provider] —
+/// register them with [provide], [provideAsync], [provideScoped],
+/// [provideTransient], [provideValue], or [provideAlias].
 abstract class Provider {
   const Provider();
-
-  /// Registers a pre-built [value] (singleton).
-  ///
-  /// Uses [TypeToken<T>()] unless a named [token] is supplied.
-  static ProviderBinding<T> value<T>(
-    T value, {
-    Token<T>? token,
-    Disposer<T>? onDispose,
-  }) => ValueBinding<T>(
-    key: token ?? TypeToken<T>(),
-    value: value,
-    onDispose: onDispose,
-  );
-
-  /// Registers a synchronous singleton created by [create].
-  ///
-  /// Supports polymorphic binding cleanly:
-  /// `Provider.singleton<UserRepo>((ref) => PostgresUserRepo(ref.read<Db>()))`
-  static ProviderBinding<T> singleton<T>(
-    T Function(DependencyRef ref) create, {
-    Token<T>? token,
-    Disposer<T>? onDispose,
-  }) => SyncFactoryBinding<T>(
-    key: token ?? TypeToken<T>(),
-    create: create,
-    lifetime: ProviderLifetime.singleton,
-    onDispose: onDispose,
-  );
-
-  /// Registers an asynchronous singleton resolved during container bootstrap.
-  static ProviderBinding<T> asyncSingleton<T>(
-    Future<T> Function(DependencyRef ref) create, {
-    Token<T>? token,
-    Disposer<T>? onDispose,
-  }) => AsyncFactoryBinding<T>(
-    key: token ?? TypeToken<T>(),
-    create: create,
-    onDispose: onDispose,
-  );
-
-  /// Registers a request-scoped provider (one instance per HTTP request /
-  /// connection, automatically disposed when the request completes).
-  static ProviderBinding<T> scoped<T>(
-    T Function(DependencyRef ref) create, {
-    Token<T>? token,
-    Disposer<T>? onDispose,
-  }) => SyncFactoryBinding<T>(
-    key: token ?? TypeToken<T>(),
-    create: create,
-    lifetime: ProviderLifetime.scoped,
-    onDispose: onDispose,
-  );
-
-  /// Registers an asynchronous request-scoped provider (one instance per HTTP
-  /// request / connection via `readAsync()`, automatically disposed when the
-  /// request completes).
-  static ProviderBinding<T> asyncScoped<T>(
-    Future<T> Function(DependencyRef ref) create, {
-    Token<T>? token,
-    Disposer<T>? onDispose,
-  }) => AsyncFactoryBinding<T>(
-    key: token ?? TypeToken<T>(),
-    create: create,
-    lifetime: ProviderLifetime.scoped,
-    onDispose: onDispose,
-  );
-
-  /// Registers a transient provider (fresh instance on every `read()`).
-  ///
-  /// When resolved inside a `RequestScope` and implementing `Disposable` or
-  /// providing [onDispose], instances are disposed when the request completes.
-  static ProviderBinding<T> transient<T>(
-    T Function(DependencyRef ref) create, {
-    Token<T>? token,
-    Disposer<T>? onDispose,
-  }) => SyncFactoryBinding<T>(
-    key: token ?? TypeToken<T>(),
-    create: create,
-    lifetime: ProviderLifetime.transient,
-    onDispose: onDispose,
-  );
-
-  /// Registers an asynchronous transient provider (fresh instance on every
-  /// `readAsync()`).
-  ///
-  /// When resolved inside a `RequestScope` and implementing `Disposable` or
-  /// providing [onDispose], instances are disposed when the request completes.
-  static ProviderBinding<T> asyncTransient<T>(
-    Future<T> Function(DependencyRef ref) create, {
-    Token<T>? token,
-    Disposer<T>? onDispose,
-  }) => AsyncFactoryBinding<T>(
-    key: token ?? TypeToken<T>(),
-    create: create,
-    lifetime: ProviderLifetime.transient,
-    onDispose: onDispose,
-  );
-
-  /// Aliases interface/token [TBase] (or [token]) to another registered
-  /// provider [TImpl] (or [target]).
-  static ProviderBinding<TBase> alias<TBase, TImpl extends TBase>({
-    Token<TBase>? token,
-    Token<TImpl>? target,
-  }) => AliasBinding<TBase, TImpl>(
-    key: token ?? TypeToken<TBase>(),
-    targetKey: target ?? TypeToken<TImpl>(),
-  );
 }
 
 // =============================================================================
-// Concise C# / Angular / NestJS-style tear-off registration helpers
+// Unified DI Registration Helpers
 // =============================================================================
 
 /// Registers a singleton using a zero-argument factory or constructor tear-off
-/// whose dependencies are auto-injected via `inject()`!
+/// whose dependencies are resolved via `inject()`.
 ///
 /// ```dart
 /// provide(UsersService.new)                  // concrete singleton
@@ -252,9 +145,10 @@ ProviderBinding<T> provide<T>(
   T Function() factory, {
   Token<T>? token,
   Disposer<T>? onDispose,
-}) => Provider.singleton<T>(
-  (_) => factory(),
-  token: token,
+}) => SyncFactoryBinding<T>(
+  key: token ?? TypeToken<T>(),
+  create: (_) => factory(),
+  lifetime: ProviderLifetime.singleton,
   onDispose: onDispose,
 );
 
@@ -271,14 +165,14 @@ ProviderBinding<T> provideAsync<T>(
   Future<T> Function(DependencyRef ref) factory, {
   Token<T>? token,
   Disposer<T>? onDispose,
-}) => Provider.asyncSingleton<T>(
-  factory,
-  token: token,
+}) => AsyncFactoryBinding<T>(
+  key: token ?? TypeToken<T>(),
+  create: factory,
   onDispose: onDispose,
 );
 
-/// Registers a request-scoped dependency using a constructor tear-off (1 per
-/// HTTP request, automatically disposed when the request completes).
+/// Registers a request-scoped dependency (1 per HTTP request / connection,
+/// automatically disposed when the request completes).
 ///
 /// ```dart
 /// provideScoped(RequestAuditLog.new)
@@ -287,9 +181,10 @@ ProviderBinding<T> provideScoped<T>(
   T Function() factory, {
   Token<T>? token,
   Disposer<T>? onDispose,
-}) => Provider.scoped<T>(
-  (_) => factory(),
-  token: token,
+}) => SyncFactoryBinding<T>(
+  key: token ?? TypeToken<T>(),
+  create: (_) => factory(),
+  lifetime: ProviderLifetime.scoped,
   onDispose: onDispose,
 );
 
@@ -306,9 +201,10 @@ ProviderBinding<T> provideAsyncScoped<T>(
   Future<T> Function(DependencyRef ref) factory, {
   Token<T>? token,
   Disposer<T>? onDispose,
-}) => Provider.asyncScoped<T>(
-  factory,
-  token: token,
+}) => AsyncFactoryBinding<T>(
+  key: token ?? TypeToken<T>(),
+  create: factory,
+  lifetime: ProviderLifetime.scoped,
   onDispose: onDispose,
 );
 
@@ -320,9 +216,10 @@ ProviderBinding<T> provideTransient<T>(
   T Function() factory, {
   Token<T>? token,
   Disposer<T>? onDispose,
-}) => Provider.transient<T>(
-  (_) => factory(),
-  token: token,
+}) => SyncFactoryBinding<T>(
+  key: token ?? TypeToken<T>(),
+  create: (_) => factory(),
+  lifetime: ProviderLifetime.transient,
   onDispose: onDispose,
 );
 
@@ -331,31 +228,36 @@ ProviderBinding<T> provideAsyncTransient<T>(
   Future<T> Function(DependencyRef ref) factory, {
   Token<T>? token,
   Disposer<T>? onDispose,
-}) => Provider.asyncTransient<T>(
-  factory,
-  token: token,
+}) => AsyncFactoryBinding<T>(
+  key: token ?? TypeToken<T>(),
+  create: factory,
+  lifetime: ProviderLifetime.transient,
   onDispose: onDispose,
 );
 
-/// Registers a pre-built value under a typed [token] or its [Type].
+/// Registers a pre-built [value] (singleton) by its static type [T] or an
+/// explicit [token].
 ///
 /// ```dart
-/// provideValue(dbDsn, 'postgres://localhost/app')
+/// provideValue(myConfig)
+/// provideValue('postgres://localhost/app', token: dbDsn)
 /// ```
 ProviderBinding<T> provideValue<T>(
-  Token<T> token,
   T value, {
+  Token<T>? token,
   Disposer<T>? onDispose,
-}) => Provider.value<T>(value, token: token, onDispose: onDispose);
+}) => ValueBinding<T>(
+  key: token ?? TypeToken<T>(),
+  value: value,
+  onDispose: onDispose,
+);
 
-/// Registers an existing instance by its static type [T].
-ProviderBinding<T> provideInstance<T>(
-  T value, {
-  Disposer<T>? onDispose,
-}) => Provider.value<T>(value, onDispose: onDispose);
-
-/// Polymorphically aliases [TBase] to an already-registered [TImpl].
+/// Polymorphically aliases [TBase] (or [token]) to an already-registered
+/// [TImpl] (or [target]).
 ProviderBinding<TBase> provideAlias<TBase, TImpl extends TBase>({
   Token<TBase>? token,
   Token<TImpl>? target,
-}) => Provider.alias<TBase, TImpl>(token: token, target: target);
+}) => AliasBinding<TBase, TImpl>(
+  key: token ?? TypeToken<TBase>(),
+  targetKey: target ?? TypeToken<TImpl>(),
+);

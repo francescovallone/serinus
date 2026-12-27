@@ -28,7 +28,7 @@ export 'src/app/request_context.dart';
 export 'src/app/route.dart';
 export 'src/app/route_group.dart' show RouteGroup;
 export 'src/app/serinus_factory.dart';
-export 'src/app/sse_registry.dart';
+export 'src/app/sse_registry.dart' hide RoomIndex;
 export 'src/app/view_engine.dart';
 export 'src/logging/logger.dart';
 export 'src/logging/tracing.dart';

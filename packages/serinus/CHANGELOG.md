@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.0-dev.3
+
+- perf: optimized JSON POST body collection, precompiled typed body decoders, fast UTF-8 JSON encoding, copy-on-write `Headers`/`ResponseMutator`, cached `Request.cookies`, and lazy `SessionMiddleware` cookie/ID handling.
+- fix: fixed `InMemoryRateLimitStore` active-key eviction, per-part multipart stream cancellation, shared WebSocket `426` routing under `UriVersioning`, dedicated WebSocket `connectionInfo`/`trustedProxies`, `GlobalPrefix` wildcard exclusions, duplicate `Date`/`Server` headers, early `HEAD` error bodies, `AbortSignal.dispose()` timer/listener cleanup, `LogRecord.toJson()` field collision, and `SerinusMinimalApplication` `autoHead`/`autoOptions`/`enableShutdownHooks` parity.
+- feat!: gave `Interceptor` distinct post-decode, pre-encode handler semantics (`(ctx, HandlerNext) -> FutureOr<Object?>`).
+- refactor!: unified DI registration onto the `provide*` helpers (removed `Provider.*` static factories and `provideInstance`; `provideValue` now takes `(value, {token})`).
+- refactor: deduplicated route registration (`RouteRegistrar`), context DI/bag helpers (`ScopedContextMixin`), `writeIoResponse`, `resolveModuleControllers`, `RoomIndex`, and file MIME detection.
+
 ## 3.0.0-dev.2
 
 - fix: improve several hot paths that reduced performances in Atlas (Router) and in the DI system. This fix addresses performance bottlenecks in the request handling and dependency injection processes, resulting in improved response times and reduced CPU usage during high traffic scenarios.

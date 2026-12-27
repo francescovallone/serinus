@@ -35,6 +35,27 @@ final class RouteCompilationResult {
   });
 }
 
+/// Walks every [ModuleScope] in [container], registers module codecs onto
+/// [codecs], and instantiates each module's controllers inside its DI scope.
+List<(ModuleScope, Module, List<Controller>)> resolveModuleControllers({
+  required DiContainer container,
+  required CodecRegistry codecs,
+}) {
+  final result = <(ModuleScope, Module, List<Controller>)>[];
+  for (final scope in container.scopes) {
+    final mod = scope.module;
+    if (mod is! Module) continue;
+    if (mod.codecs.isNotEmpty) {
+      codecs.registerAll(mod.codecs);
+    }
+    final resolved = <Controller>[
+      for (final raw in mod.controllers) _resolveController(scope, raw),
+    ];
+    result.add((scope, mod, resolved));
+  }
+  return result;
+}
+
 /// Walks every [ModuleScope] in [container], instantiates controllers inside
 /// their owning DI scope, registers module codecs, evaluates
 /// [Module.configure] path-scoped middlewares, compiles monomorphic route
@@ -46,6 +67,7 @@ RouteCompilationResult compileApplicationRoutes({
   required CodecRegistry codecs,
   required List<MiddlewareFn> outerGlobal,
   required List<MiddlewareFn> innerGlobal,
+  List<Interceptor> globalInterceptors = const [],
   required List<ExceptionFilter<Object>> globalExceptionFilters,
 }) {
   final registered = <RegisteredRoute>[];
@@ -53,28 +75,20 @@ RouteCompilationResult compileApplicationRoutes({
 
   // Pass 1: register codecs, instantiate controllers, collect MiddlewareConsumer bindings.
   final consumerBindings = <MiddlewareBinding>[];
-  final moduleControllers = <(ModuleScope, Module, List<Controller>)>[];
+  final moduleControllers = resolveModuleControllers(
+    container: container,
+    codecs: codecs,
+  );
 
-  for (final scope in container.scopes) {
-    final mod = scope.module;
-    if (mod is! Module) continue;
-    if (mod.codecs.isNotEmpty) {
-      codecs.registerAll(mod.codecs);
-    }
-
+  for (final (scope, mod, resolved) in moduleControllers) {
     final consumer = MiddlewareConsumer();
     mod.configure(consumer);
     if (consumer.bindings.isNotEmpty) {
       consumerBindings.addAll(consumer.bindings);
     }
-
-    final resolved = <Controller>[];
-    for (final rawController in mod.controllers) {
-      final controller = _resolveController(scope, rawController);
-      resolved.add(controller);
+    for (final controller in resolved) {
       controllers.add((scope, controller));
     }
-    moduleControllers.add((scope, mod, resolved));
   }
 
   // Pass 2: compile route pipelines with matched consumer middlewares baked in.
@@ -107,15 +121,18 @@ RouteCompilationResult compileApplicationRoutes({
         final openApi = _mergeControllerTags(controller.tags, route.openApi);
 
         for (final method in route.effectiveMethods) {
-          final matchedConsumerMiddlewares = <MiddlewareFn>[
-            for (final binding in consumerBindings)
-              if (binding.matches(
-                controllerType: controller.runtimeType,
-                fullPath: rawFullPath,
-                method: method,
-              ))
-                ...binding.middlewares,
-          ];
+          final matchedConsumerMiddlewares = <MiddlewareFn>[];
+          final matchedConsumerInterceptors = <Interceptor>[];
+          for (final binding in consumerBindings) {
+            if (binding.matches(
+              controllerType: controller.runtimeType,
+              fullPath: rawFullPath,
+              method: method,
+            )) {
+              matchedConsumerMiddlewares.addAll(binding.middlewares);
+              matchedConsumerInterceptors.addAll(binding.interceptors);
+            }
+          }
 
           final innerChain = <MiddlewareFn>[
             ...innerGlobal,
@@ -125,8 +142,23 @@ RouteCompilationResult compileApplicationRoutes({
             ...routeMiddlewares,
           ];
 
+          final interceptors =
+              (globalInterceptors.isEmpty &&
+                  mod.interceptors.isEmpty &&
+                  matchedConsumerInterceptors.isEmpty &&
+                  controller.interceptors.isEmpty &&
+                  route.interceptors.isEmpty)
+              ? const <Interceptor>[]
+              : <Interceptor>[
+                  ...globalInterceptors,
+                  ...mod.interceptors,
+                  ...matchedConsumerInterceptors,
+                  ...controller.interceptors,
+                  ...route.interceptors,
+                ];
+
           final compiledPipeline = compileRoutePipeline(
-            handler: entry.handler,
+            handler: entry.resolveHandler(interceptors),
             outerMiddlewares: outerGlobal,
             innerMiddlewares: innerChain,
             exceptionFilters: filters,

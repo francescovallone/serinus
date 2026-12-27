@@ -87,21 +87,17 @@ abstract interface class HeadersBacking {
 /// same field name (such as `Set-Cookie`, `Vary`, `Cookie`, `Accept`) are
 /// preserved verbatim without corrupting values that contain commas.
 ///
-/// Supports zero-allocation lazy backing via [Headers.backed] / [Headers.lazy]
+/// Supports zero-allocation lazy backing via [Headers.backed]
 /// so transport engines like `DartIoHttpEngine` never allocate maps or lists
 /// for requests whose headers are not inspected.
 @immutable
 final class Headers {
   final Map<String, List<String>>? _eagerValues;
   final HeadersBacking? _backing;
-  final List<String>? Function(String lowerName)? _singleLookup;
-  final Map<String, List<String>> Function()? _materializeAll;
 
   const Headers._(Map<String, List<String>> values)
     : _eagerValues = values,
-      _backing = null,
-      _singleLookup = null,
-      _materializeAll = null;
+      _backing = null;
 
   /// Empty immutable header collection.
   static const Headers empty = Headers._({});
@@ -126,25 +122,10 @@ final class Headers {
   /// Creates a zero-closure lazy [Headers] view backed by [HeadersBacking].
   const Headers.backed(HeadersBacking backing)
     : _eagerValues = null,
-      _backing = backing,
-      _singleLookup = null,
-      _materializeAll = null;
-
-  /// Creates a lazy [Headers] view backed by transport callbacks.
-  ///
-  /// Single-key lookups (`headers['authorization']`) invoke [lookup] directly
-  /// without allocating a full header map; full iteration invokes [materialize].
-  const Headers.lazy({
-    required List<String>? Function(String lowerName) lookup,
-    required Map<String, List<String>> Function() materialize,
-  }) : _eagerValues = null,
-       _backing = null,
-       _singleLookup = lookup,
-       _materializeAll = materialize;
+      _backing = backing;
 
   Map<String, List<String>> get _values =>
-      _eagerValues ??
-      (_backing != null ? _backing.materializeHeaders() : _materializeAll!());
+      _eagerValues ?? _backing!.materializeHeaders();
 
   /// Creates immutable [Headers] from a single-value map (`Map<String, String>`).
   factory Headers.from(Map<String, String> entries) {
@@ -181,12 +162,9 @@ final class Headers {
   /// Fast internal constructor for already-validated lowercase maps.
   factory Headers.validated(Map<String, List<String>> lowercaseMap) {
     if (lowercaseMap.isEmpty) return empty;
-    return Headers._(
-      Map<String, List<String>>.unmodifiable({
-        for (final e in lowercaseMap.entries)
-          e.key: List<String>.unmodifiable(e.value),
-      }),
-    );
+    return Headers._({
+      for (final e in lowercaseMap.entries) e.key: List<String>.of(e.value),
+    });
   }
 
   bool get isEmpty => _values.isEmpty;
@@ -198,8 +176,6 @@ final class Headers {
   List<String>? _lookup(String lowerKey) {
     final backing = _backing;
     if (backing != null) return backing.lookupHeader(lowerKey);
-    final lookup = _singleLookup;
-    if (lookup != null) return lookup(lowerKey);
     return _eagerValues![lowerKey];
   }
 
@@ -210,7 +186,11 @@ final class Headers {
   }
 
   /// Returns all values for [name] (case-insensitive), or an empty list.
-  List<String> all(String name) => _lookup(name.toLowerCase()) ?? const [];
+  List<String> all(String name) {
+    final list = _lookup(name.toLowerCase());
+    if (list == null || list.isEmpty) return const [];
+    return List<String>.unmodifiable(list);
+  }
 
   /// Returns the combined value for [name] (case-insensitive), or `null`.
   ///
@@ -242,15 +222,41 @@ final class Headers {
   }
 
   /// Returns a new [Headers] with [name] set to [value] (replacing existing).
-  Headers withHeader(String name, String value) =>
-      (toMutable()..set(name, value)).toImmutable();
+  Headers withHeader(String name, String value) {
+    final key = _validateHeaderName(name);
+    _validateHeaderValue(key, value);
+    final src = _values;
+    if (src.isEmpty) {
+      return Headers._({key: [value]});
+    }
+    final copy = Map<String, List<String>>.of(src);
+    copy[key] = [value];
+    return Headers._(copy);
+  }
 
   /// Returns a new [Headers] with [value] appended to [name].
-  Headers withAdded(String name, String value) =>
-      (toMutable()..add(name, value)).toImmutable();
+  Headers withAdded(String name, String value) {
+    final key = _validateHeaderName(name);
+    _validateHeaderValue(key, value);
+    final src = _values;
+    if (src.isEmpty) {
+      return Headers._({key: [value]});
+    }
+    final copy = Map<String, List<String>>.of(src);
+    final existing = copy[key];
+    copy[key] = existing == null ? [value] : [...existing, value];
+    return Headers._(copy);
+  }
 
   /// Returns a new [Headers] with [name] removed.
-  Headers without(String name) => (toMutable()..remove(name)).toImmutable();
+  Headers without(String name) {
+    final key = name.toLowerCase();
+    final src = _values;
+    if (!src.containsKey(key)) return this;
+    if (src.length == 1) return empty;
+    final copy = Map<String, List<String>>.of(src)..remove(key);
+    return Headers._(copy);
+  }
 
   // ---------------------------------------------------------------------------
   // Typed RFC accessors
@@ -384,7 +390,8 @@ final class Headers {
 
 /// Mutable builder for RFC 9110 case-insensitive multi-value HTTP headers.
 final class MutableHeaders {
-  final Map<String, List<String>> _values;
+  Map<String, List<String>> _values;
+  bool _frozen = false;
 
   MutableHeaders._(this._values);
 
@@ -396,6 +403,14 @@ final class MutableHeaders {
       h.set(e.key, e.value);
     }
     return h;
+  }
+
+  void _detachIfFrozen() {
+    if (!_frozen) return;
+    _values = <String, List<String>>{
+      for (final e in _values.entries) e.key: List<String>.of(e.value),
+    };
+    _frozen = false;
   }
 
   bool get isEmpty => _values.isEmpty;
@@ -422,6 +437,7 @@ final class MutableHeaders {
   void set(String name, String value) {
     final key = _validateHeaderName(name);
     _validateHeaderValue(key, value);
+    _detachIfFrozen();
     _values[key] = [value];
   }
 
@@ -431,6 +447,7 @@ final class MutableHeaders {
     final key = _validateHeaderName(name);
     if (_values.containsKey(key)) return;
     _validateHeaderValue(key, value);
+    _detachIfFrozen();
     _values[key] = [value];
   }
 
@@ -438,6 +455,7 @@ final class MutableHeaders {
   void add(String name, String value) {
     final key = _validateHeaderName(name);
     _validateHeaderValue(key, value);
+    _detachIfFrozen();
     (_values[key] ??= <String>[]).add(value);
   }
 
@@ -479,11 +497,65 @@ final class MutableHeaders {
 
   /// Removes all values for [name] (case-insensitive).
   void remove(String name) {
-    _values.remove(name.toLowerCase());
+    final key = name.toLowerCase();
+    if (!_values.containsKey(key)) return;
+    _detachIfFrozen();
+    _values.remove(key);
   }
 
-  /// Produces an immutable [Headers] snapshot.
-  Headers toImmutable() => Headers.validated(_values);
+  /// Merges these already-validated headers onto [base] without re-validating
+  /// or allocating throwaway immutable copies.
+  Headers mergeOnto(Headers base) {
+    if (_values.isEmpty) return base;
+    if (identical(base, Headers.empty)) return toImmutable();
+    final List<String>? defaultCt;
+    if (identical(base, Headers.defaultJson)) {
+      defaultCt = const ['application/json; charset=utf-8'];
+    } else if (identical(base, Headers.defaultTextPlain)) {
+      defaultCt = const ['text/plain; charset=utf-8'];
+    } else if (identical(base, Headers.defaultTextHtml)) {
+      defaultCt = const ['text/html; charset=utf-8'];
+    } else if (identical(base, Headers.defaultOctetStream)) {
+      defaultCt = const ['application/octet-stream'];
+    } else if (identical(base, Headers.defaultProblemJson)) {
+      defaultCt = const ['application/problem+json; charset=utf-8'];
+    } else {
+      defaultCt = null;
+    }
+    if (defaultCt != null) {
+      if (!_values.containsKey(HeaderNames.contentType)) {
+        _detachIfFrozen();
+        _values[HeaderNames.contentType] = defaultCt;
+      }
+      return toImmutable();
+    }
+
+    final baseValues = base._values;
+    if (baseValues.isEmpty) return toImmutable();
+    final merged = MutableHeaders._({
+      for (final e in baseValues.entries) e.key: List<String>.of(e.value),
+    });
+    _values.forEach((key, vals) {
+      if (key == HeaderNames.setCookie) {
+        (merged._values[key] ??= <String>[]).addAll(vals);
+      } else if (key == HeaderNames.vary) {
+        for (final v in vals) {
+          merged.addVary(v);
+        }
+      } else {
+        merged._values[key] = List<String>.of(vals);
+      }
+    });
+    return merged.toImmutable();
+  }
+
+  /// Produces an immutable [Headers] snapshot (zero-copy via copy-on-write
+  /// freeze if this [MutableHeaders] is not mutated afterward).
+  Headers toImmutable() {
+    if (_values.isEmpty) return Headers.empty;
+    _frozen = true;
+    return Headers._(_values);
+  }
 }
 
 String _validateHeaderName(String raw) {

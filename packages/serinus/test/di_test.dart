@@ -48,7 +48,7 @@ final class _DynamicConfigModule extends DiModule {
     await Future<void>.delayed(const Duration(milliseconds: 5));
     return DynamicDiModule(
       providers: [
-        Provider.value<String>('loaded-async', token: const Token<String>('dyn.val')),
+        provideValue<String>('loaded-async', token: const Token<String>('dyn.val')),
       ],
     );
   }
@@ -56,15 +56,15 @@ final class _DynamicConfigModule extends DiModule {
 
 void main() {
   group('serinus_di — Polymorphism, Tokens, Encapsulation & Lifetimes', () {
-    test('polymorphic interface binding & Provider.alias work (fixing v2 ClassProvider)', () async {
+    test('polymorphic interface binding & provideAlias work (fixing v2 ClassProvider)', () async {
       const dbUrl = Token<String>('db.url');
       final module = DiModule(
         providers: [
-          Provider.value<String>('postgres://local', token: dbUrl),
-          Provider.singleton<PostgresUserRepo>(
-            (ref) => PostgresUserRepo(ref.readKey(dbUrl)),
+          provideValue<String>('postgres://local', token: dbUrl),
+          provide<PostgresUserRepo>(
+            () => PostgresUserRepo(inject(dbUrl)),
           ),
-          Provider.alias<UserRepo, PostgresUserRepo>(),
+          provideAlias<UserRepo, PostgresUserRepo>(),
         ],
         exports: [UserRepo],
       );
@@ -86,8 +86,8 @@ void main() {
 
       final leaf = DiModule(
         providers: [
-          Provider.value<String>('hidden', token: secretToken),
-          Provider.value<String>('visible', token: publicToken),
+          provideValue<String>('hidden', token: secretToken),
+          provideValue<String>('visible', token: publicToken),
         ],
         exports: [publicToken],
       );
@@ -115,11 +115,11 @@ void main() {
       const replica = Token<String>('replica');
 
       final dbPrimary = DiModule(
-        providers: [Provider.value<String>('p-host', token: primary)],
+        providers: [provideValue<String>('p-host', token: primary)],
         exports: [primary],
       );
       final dbReplica = DiModule(
-        providers: [Provider.value<String>('r-host', token: replica)],
+        providers: [provideValue<String>('r-host', token: replica)],
         exports: [replica],
       );
 
@@ -138,7 +138,7 @@ void main() {
         imports: [dynMod],
         providers: [
           LegacyV2Service(),
-          Provider.asyncSingleton<_AsyncDb>((ref) async {
+          provideAsync<_AsyncDb>((ref) async {
             final v = ref.readKey(const Token<String>('dyn.val'));
             return _AsyncDb('db:$v');
           }),
@@ -159,8 +159,8 @@ void main() {
 
       final cycleMod = DiModule(
         providers: [
-          Provider.singleton<int>((ref) => ref.readKey(b), token: a),
-          Provider.singleton<int>((ref) => ref.readKey(a), token: b),
+          provide<int>(() => inject(b), token: a),
+          provide<int>(() => inject(a), token: b),
         ],
       );
       await expectLater(
@@ -177,7 +177,7 @@ void main() {
       const self = Token<int>('SELF');
       final selfMod = DiModule(
         providers: [
-          Provider.singleton<int>((ref) => ref.readKey(self), token: self),
+          provide<int>(() => inject(self), token: self),
         ],
       );
       await expectLater(
@@ -193,8 +193,8 @@ void main() {
 
       final mod = DiModule(
         providers: [
-          Provider.scoped<RequestTracker>((_) => RequestTracker(++nextId)),
-          Provider.transient<String>((_) => 't-${++transientCount}'),
+          provideScoped<RequestTracker>(() => RequestTracker(++nextId)),
+          provideTransient<String>(() => 't-${++transientCount}'),
         ],
       );
 
@@ -311,7 +311,7 @@ void main() {
     test('ContainerOverrides replaces providers cleanly for testing', () async {
       const token = Token<String>('greeting');
       final mod = DiModule(
-        providers: [Provider.value<String>('real', token: token)],
+        providers: [provideValue<String>('real', token: token)],
       );
 
       final overrides = ContainerOverrides()
@@ -327,7 +327,7 @@ void main() {
       const dsnToken = Token<String>('dsn');
       final result = await runWithDi(
         providers: [
-          provideValue(dsnToken, 'pg://sync-stack'),
+          provideValue('pg://sync-stack', token: dsnToken),
           provide<UserRepo>(_ZoneInjectedRepo.new),
           provide(_ZoneInjectedService.new),
           provideAsync<_AsyncDb>((ref) async {

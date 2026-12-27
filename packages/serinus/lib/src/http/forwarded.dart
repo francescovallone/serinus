@@ -215,7 +215,8 @@ final class TrustedProxies {
   }
 
   /// Resolves the effective client scheme (`http`/`https`) when [remoteIp] is
-  /// trusted.
+  /// trusted, walking right-to-left so client-spoofed leftmost entries cannot
+  /// override the trusted proxy's observation.
   String resolveScheme({
     required String defaultScheme,
     required String? remoteIp,
@@ -224,16 +225,21 @@ final class TrustedProxies {
   }) {
     if (!isTrusted(remoteIp)) return defaultScheme;
     if (forwardedHeaders.isNotEmpty) {
-      for (final h in forwardedHeaders) {
-        final elements = _parseForwardedElements(h);
-        if (elements.isNotEmpty) {
-          final proto = elements.first['proto']?.toLowerCase();
+      for (var i = forwardedHeaders.length - 1; i >= 0; i--) {
+        final elements = _parseForwardedElements(forwardedHeaders[i]);
+        for (var j = elements.length - 1; j >= 0; j--) {
+          final proto = elements[j]['proto']?.toLowerCase();
           if (proto == 'http' || proto == 'https') return proto!;
         }
       }
     }
-    final xfp = xForwardedProto?.split(',').first.trim().toLowerCase();
-    if (xfp == 'http' || xfp == 'https') return xfp!;
+    if (xForwardedProto != null) {
+      final parts = xForwardedProto.split(',');
+      for (var i = parts.length - 1; i >= 0; i--) {
+        final xfp = parts[i].trim().toLowerCase();
+        if (xfp == 'http' || xfp == 'https') return xfp;
+      }
+    }
     return defaultScheme;
   }
 

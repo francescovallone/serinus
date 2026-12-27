@@ -23,13 +23,13 @@ const ContextKey<Session> sessionKey = ContextKey<Session>('serinus.session');
 /// (the base64url JSON payload is readable by the client). Store opaque IDs
 /// and non-secret claims here, never raw secrets or passwords.
 final class Session {
-  String _id;
+  String? _id;
   final Map<String, Object?> _data;
   bool _dirty;
   bool _destroyed = false;
 
   Session._({
-    required this._id,
+    this._id,
     required this._data,
     this._dirty = false,
   });
@@ -41,8 +41,8 @@ final class Session {
     return base64Url.encode(bytes).replaceAll('=', '');
   }
 
-  /// Opaque session identifier.
-  String get id => _id;
+  /// Opaque session identifier (generated lazily on first access).
+  String get id => _id ??= _generateId();
 
   /// Whether the session has unsaved changes.
   bool get isDirty => _dirty;
@@ -160,11 +160,15 @@ final class SessionMiddleware extends Middleware {
     this.domain,
     this.jsonCodec,
     DateTime Function()? clock,
-  }) : assert(secrets.isNotEmpty, 'At least one signing secret is required'),
-       _secretBytes = secrets
+  }) : _secretBytes = secrets
            .map((s) => utf8.encode(s))
            .toList(growable: false),
        _now = clock ?? _defaultNow {
+    if (secrets.isEmpty) {
+      throw ArgumentError(
+        'SessionMiddleware requires at least one signing secret.',
+      );
+    }
     for (final secret in secrets) {
       if (secret.length < 16) {
         throw ArgumentError(
@@ -177,7 +181,7 @@ final class SessionMiddleware extends Middleware {
   static DateTime _defaultNow() => DateTime.now().toUtc();
 
   static String _sign(String payloadB64, List<int> key) {
-    final digest = Hmac(sha256, key).convert(ascii.encode(payloadB64)).bytes;
+    final digest = Hmac(sha256, key).convert(utf8.encode(payloadB64)).bytes;
     return base64Url.encode(digest).replaceAll('=', '');
   }
 
@@ -200,11 +204,11 @@ final class SessionMiddleware extends Middleware {
     Codec<Object?, List<int>>? codec,
   }) {
     if (raw == null || raw.isEmpty) {
-      return Session._(id: Session._generateId(), data: {});
+      return Session._(data: {});
     }
     final dot = raw.indexOf('.');
     if (dot <= 0 || dot == raw.length - 1 || raw.indexOf('.', dot + 1) != -1) {
-      return Session._(id: Session._generateId(), data: {});
+      return Session._(data: {});
     }
     final payloadB64 = raw.substring(0, dot);
     final providedSig = raw.substring(dot + 1);
@@ -218,23 +222,23 @@ final class SessionMiddleware extends Middleware {
       }
     }
     if (matchedIndex == -1) {
-      return Session._(id: Session._generateId(), data: {});
+      return Session._(data: {});
     }
 
     try {
       final payloadBytes = base64Url.decode(_padBase64(payloadB64));
       final decoded = decodeJsonUtf8(payloadBytes, codec: codec);
       if (decoded is! Map<String, Object?>) {
-        return Session._(id: Session._generateId(), data: {});
+        return Session._(data: {});
       }
       final expMs = decoded['e'];
       if (expMs is! int || _now().millisecondsSinceEpoch >= expMs) {
-        return Session._(id: Session._generateId(), data: {});
+        return Session._(data: {});
       }
       final id = decoded['i'];
       final data = decoded['d'];
       if (id is! String || data is! Map<String, Object?>) {
-        return Session._(id: Session._generateId(), data: {});
+        return Session._(data: {});
       }
       // Re-sign automatically when verified with a rotated (older) secret.
       return Session._(
@@ -243,7 +247,7 @@ final class SessionMiddleware extends Middleware {
         dirty: matchedIndex > 0,
       );
     } catch (_) {
-      return Session._(id: Session._generateId(), data: {});
+      return Session._(data: {});
     }
   }
 
@@ -265,7 +269,7 @@ final class SessionMiddleware extends Middleware {
   }
 
   static void _ensurePrivateSetCookieCacheControl(MutableHeaders headers) {
-    final existing = headers.toImmutable().all(HeaderNames.cacheControl);
+    final existing = headers.all(HeaderNames.cacheControl);
     if (existing.isEmpty) {
       headers.set(HeaderNames.cacheControl, 'private="Set-Cookie"');
       return;
@@ -289,11 +293,9 @@ final class SessionMiddleware extends Middleware {
   @override
   FutureOr<Response> use(RequestContext<Object?> ctx, Next next) {
     final effectiveCodec = jsonCodec ?? ctx.codecs.jsonCodec;
-    final hadCookie = ctx.request.cookies.containsKey(cookieName);
-    final session = _decodeCookie(
-      ctx.request.cookies[cookieName],
-      codec: effectiveCodec,
-    );
+    final rawCookie = ctx.request.cookies[cookieName];
+    final hadCookie = rawCookie != null;
+    final session = _decodeCookie(rawCookie, codec: effectiveCodec);
     ctx.set(sessionKey, session);
 
     Response commit(Response response) {

@@ -277,11 +277,22 @@ final class Response {
     Headers headers = Headers.empty,
     Codec<Object?, List<int>>? codec,
   }) {
-    final mutable = headers.toMutable();
-    exception.headers.forEach(mutable.add);
+    final Headers effectiveHeaders;
+    if (identical(headers, Headers.empty) &&
+        identical(exception.headers, Headers.empty)) {
+      effectiveHeaders = Headers.empty;
+    } else if (identical(headers, Headers.empty)) {
+      effectiveHeaders = exception.headers;
+    } else if (identical(exception.headers, Headers.empty)) {
+      effectiveHeaders = headers;
+    } else {
+      final mutable = headers.toMutable();
+      exception.headers.forEach(mutable.add);
+      effectiveHeaders = mutable.toImmutable();
+    }
     return Response.problem(
       exception.toProblemDetails(instance: instance),
-      headers: mutable.toImmutable(),
+      headers: effectiveHeaders,
       codec: codec,
     );
   }

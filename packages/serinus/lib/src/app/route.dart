@@ -239,22 +239,13 @@ final class Route {
          openApi: openApi,
        );
 
-  /// Collects this route's middlewares, guards, interceptors, and hooks in
-  /// canonical onion order.
-  List<MiddlewareFn> collectInnerMiddlewares() {
-    if (middlewares.isEmpty &&
-        guards.isEmpty &&
-        interceptors.isEmpty &&
-        hooks.isEmpty) {
-      return const [];
-    }
-    return <MiddlewareFn>[
-      ...middlewares,
-      for (final g in guards) g.toMiddlewareFn(),
-      for (final i in interceptors) i.toMiddlewareFn(),
-      for (final h in hooks) h.toMiddlewareFn(),
-    ];
-  }
+  /// Collects this route's middlewares, guards, and hooks in canonical onion
+  /// order (interceptors are compiled separately around the handler).
+  List<MiddlewareFn> collectInnerMiddlewares() => collectPipelineMiddlewares(
+    middlewares: middlewares,
+    guards: guards,
+    hooks: hooks,
+  );
 }
 
 /// Internal entry pairing a [Route] with its compiled handler and typed
@@ -262,6 +253,7 @@ final class Route {
 final class RouteEntry {
   final Route route;
   final RouteHandler handler;
+  final RouteHandler Function(List<Interceptor> interceptors)? _buildWithInterceptors;
   final Type? bodyType;
   final Type? responseType;
   final MediaType? bodyMediaType;
@@ -271,12 +263,22 @@ final class RouteEntry {
   const RouteEntry({
     required this.route,
     required this.handler,
+    this._buildWithInterceptors,
     this.bodyType,
     this.responseType,
     this.bodyMediaType,
     this.bodySchema,
     this.isStatic = false,
   });
+
+  /// Returns [handler] directly when [interceptors] is empty (zero overhead),
+  /// or builds a compiled handler with [interceptors] wrapping the raw handler
+  /// result after body decoding/validation and before response encoding.
+  RouteHandler resolveHandler(List<Interceptor> interceptors) {
+    if (interceptors.isEmpty) return handler;
+    final builder = _buildWithInterceptors;
+    return builder != null ? builder(interceptors) : handler;
+  }
 }
 
 /// Post-bootstrap introspectable metadata for every registered route in a

@@ -58,39 +58,31 @@ final class Request {
   final String protocolVersion;
 
   /// Underlying peer connection info (lazily resolved when constructed with
-  /// [Request.backed] or [Request.lazy]).
+  /// [Request.backed]).
   ConnectionInfo get connectionInfo =>
       _connectionInfo ??=
-          _backing?.buildConnectionInfo() ??
-          _connectionInfoLoader?.call() ??
-          const ConnectionInfo();
+          _backing?.buildConnectionInfo() ?? const ConnectionInfo();
 
   /// Lazy, bounded request body (lazily created on first access when
-  /// constructed with [Request.backed] or [Request.lazy]).
+  /// constructed with [Request.backed]).
   RequestBody get body =>
       _body ??=
-          _backing?.buildBody(headers) ??
-          _bodyLoader?.call() ??
-          RequestBody.empty(headers: headers);
+          _backing?.buildBody(headers) ?? RequestBody.empty(headers: headers);
 
   /// Cancellation signal for this request (Web Standards / WinterCG
   /// `AbortSignal` equivalent).
   ///
   /// Defaults to [AbortSignal.never] when no cancellation source is attached.
   AbortSignal get signal =>
-      _signal ??=
-          _backing?.buildSignal() ??
-          _signalLoader?.call() ??
-          AbortSignal.never;
+      _signal ??= _backing?.buildSignal() ?? AbortSignal.never;
 
   final RequestBacking? _backing;
   Headers? _headers;
   ConnectionInfo? _connectionInfo;
-  final ConnectionInfo Function()? _connectionInfoLoader;
   RequestBody? _body;
-  final RequestBody Function()? _bodyLoader;
   AbortSignal? _signal;
-  final AbortSignal Function()? _signalLoader;
+  Map<String, List<String>>? _cookiesAll;
+  Map<String, String>? _cookies;
 
   /// Reverse-proxy trust policy used for [clientIp] and [scheme].
   final TrustedProxies trustedProxies;
@@ -109,10 +101,7 @@ final class Request {
     AbortSignal? signal,
     this.id,
   }) : _backing = null,
-       _signal = signal ?? AbortSignal.never,
-       _bodyLoader = null,
-       _connectionInfoLoader = null,
-       _signalLoader = null;
+       _signal = signal ?? AbortSignal.never;
 
   /// Zero-closure transport constructor: [headers], [body], [connectionInfo],
   /// and [signal] are instantiated lazily via [backing] only when accessed.
@@ -124,27 +113,6 @@ final class Request {
     this.trustedProxies = TrustedProxies.none,
     this.id,
   }) : _headers = null,
-       _body = null,
-       _connectionInfo = null,
-       _signal = null,
-       _bodyLoader = null,
-       _connectionInfoLoader = null,
-       _signalLoader = null;
-
-  /// Zero-allocation transport constructor: [body], [connectionInfo], and
-  /// [signal] are instantiated only if actually accessed by a middleware or
-  /// route handler.
-  Request.lazy({
-    required this.method,
-    required this.uri,
-    required Headers this._headers,
-    required this._bodyLoader,
-    required this._connectionInfoLoader,
-    this._signalLoader,
-    this.protocolVersion = '1.1',
-    this.trustedProxies = TrustedProxies.none,
-    this.id,
-  }) : _backing = null,
        _body = null,
        _connectionInfo = null,
        _signal = null;
@@ -192,11 +160,18 @@ final class Request {
     xForwardedProto: headers.first(HeaderNames.xForwardedProto),
   );
 
-  /// First value for each request cookie (RFC 6265).
-  Map<String, String> get cookies => headers.cookies;
+  /// First value for each request cookie (RFC 6265), lazily cached.
+  Map<String, String> get cookies {
+    final cached = _cookies;
+    if (cached != null) return cached;
+    final all = cookiesAll;
+    if (all.isEmpty) return _cookies = const {};
+    return _cookies = {for (final e in all.entries) e.key: e.value.first};
+  }
 
-  /// All values for each request cookie preserving duplicate names (RFC 6265).
-  Map<String, List<String>> get cookiesAll => headers.cookiesAll;
+  /// All values for each request cookie preserving duplicate names (RFC 6265),
+  /// lazily cached.
+  Map<String, List<String>> get cookiesAll => _cookiesAll ??= headers.cookiesAll;
 
   /// `Last-Event-ID` header for SSE reconnection (WHATWG §9.2).
   String? get lastEventId => headers.first(HeaderNames.lastEventId);
@@ -244,6 +219,7 @@ final class Request {
     String? protocolVersion,
     ConnectionInfo? connectionInfo,
     TrustedProxies? trustedProxies,
+    AbortSignal? signal,
     String? id,
   }) {
     return Request(
@@ -254,6 +230,7 @@ final class Request {
       protocolVersion: protocolVersion ?? this.protocolVersion,
       connectionInfo: connectionInfo ?? this.connectionInfo,
       trustedProxies: trustedProxies ?? this.trustedProxies,
+      signal: signal ?? this.signal,
       id: id ?? this.id,
     );
   }

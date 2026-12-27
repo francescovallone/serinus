@@ -42,11 +42,11 @@ final class LogRecord {
 
   /// Serializes this record as a structured JSON object.
   Map<String, Object?> toJson() => {
+    if (fields.isNotEmpty) ...fields,
     'timestamp': timestamp.toUtc().toIso8601String(),
     'level': level.name,
     'logger': loggerName,
     'message': message,
-    if (fields.isNotEmpty) ...fields,
     if (error != null) 'error': error.toString(),
     if (stackTrace != null) 'stackTrace': stackTrace.toString(),
   };

@@ -83,6 +83,7 @@ final class SerinusApplication {
   platform.WebSocketMountHandle _wsHandle = const platform.WebSocketMountHandle();
 
   bool _initialized = false;
+  bool _hasRequestScopedProviders = false;
   bool _microservicesStarted = false;
   bool _closed = false;
 
@@ -208,7 +209,8 @@ final class SerinusApplication {
     _globalGuards.add(guard);
   }
 
-  /// Registers a global [Interceptor].
+  /// Registers a global [Interceptor] wrapping handler execution after body
+  /// decoding/validation and before response encoding.
   void useInterceptor(Interceptor interceptor) {
     _ensureMutable();
     _globalInterceptors.add(interceptor);
@@ -260,6 +262,7 @@ final class SerinusApplication {
     if (_initialized) return;
 
     _rootScope = await _container.initialize(entrypoint);
+    _hasRequestScopedProviders = _container.hasRequestScopedProviders;
 
     for (final (_, instance) in _container.singletons) {
       if (instance is SseRegistry) {
@@ -278,13 +281,14 @@ final class SerinusApplication {
         ? _router.defaultRouter
         : null;
 
+    // Outer global runs on EVERY request (including 404/405/OPTIONS);
+    // inner global runs only on matched routes before module/controller layers.
     final outerGlobal = <MiddlewareFn>[
       ..._globalMiddlewares,
       for (final h in _globalHooks) h.toMiddlewareFn(),
     ];
     final innerGlobal = <MiddlewareFn>[
       for (final g in _globalGuards) g.toMiddlewareFn(),
-      for (final i in _globalInterceptors) i.toMiddlewareFn(),
     ];
 
     if (outerGlobal.isNotEmpty || _globalExceptionFilters.isNotEmpty) {
@@ -306,6 +310,7 @@ final class SerinusApplication {
       codecs: _codecs,
       outerGlobal: outerGlobal,
       innerGlobal: innerGlobal,
+      globalInterceptors: _globalInterceptors,
       globalExceptionFilters: _globalExceptionFilters,
     );
     _registeredRoutes.addAll(compiled.routes);
@@ -326,16 +331,19 @@ final class SerinusApplication {
     );
 
     for (final (scope, route) in _wsHandle.routes) {
-      _router.add(
-        route.method,
-        route.fullPath,
-        CompiledRoute(
-          moduleScope: scope,
-          routePattern: route.fullPath,
-          metadata: route.metadata,
-          pipeline: (_) => _upgradeRequiredResponse,
-        ),
-      );
+      if (!route.metadata.containsKey('port')) {
+        _router.add(
+          route.method,
+          route.fullPath,
+          CompiledRoute(
+            moduleScope: scope,
+            routePattern: route.fullPath,
+            metadata: route.metadata,
+            pipeline: (_) => _upgradeRequiredResponse,
+          ),
+          versions: const [versionNeutral],
+        );
+      }
       _registeredRoutes.add(route);
     }
 
@@ -408,6 +416,14 @@ final class SerinusApplication {
         await transport.close();
       }
       _microservicesStarted = false;
+    }
+
+    // Close long-lived SSE streams first so engine.close() drains promptly
+    // instead of waiting out the full drainTimeout on open event streams.
+    for (final (_, instance) in _container.singletons) {
+      if (instance is SseRegistry) {
+        await instance.closeAll();
+      }
     }
 
     await engine.close(drainTimeout: drainTimeout);
@@ -490,6 +506,9 @@ final class SerinusApplication {
   }) {
     final tracer = _tracer;
     if (tracer == null) {
+      if (!_hasRequestScopedProviders) {
+        return pipeline(ctx);
+      }
       try {
         final result = pipeline(ctx);
         if (result is Future<Response>) {

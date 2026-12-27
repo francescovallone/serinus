@@ -57,19 +57,11 @@ class Module extends DiModule {
   /// controller-scoped middlewares via [MiddlewareConsumer].
   void configure(MiddlewareConsumer consumer) {}
 
-  /// Collects module-level middlewares, guards, interceptors, and hooks.
-  List<MiddlewareFn> collectModuleMiddlewares() {
-    if (middlewares.isEmpty &&
-        guards.isEmpty &&
-        interceptors.isEmpty &&
-        hooks.isEmpty) {
-      return const [];
-    }
-    return <MiddlewareFn>[
-      ...middlewares,
-      for (final g in guards) g.toMiddlewareFn(),
-      for (final i in interceptors) i.toMiddlewareFn(),
-      for (final h in hooks) h.toMiddlewareFn(),
-    ];
-  }
+  /// Collects module-level middlewares, guards, and hooks (interceptors are
+  /// compiled separately around the handler).
+  List<MiddlewareFn> collectModuleMiddlewares() => collectPipelineMiddlewares(
+    middlewares: middlewares,
+    guards: guards,
+    hooks: hooks,
+  );
 }

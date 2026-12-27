@@ -85,7 +85,7 @@ final class ContainerOverrides {
 
   /// Overrides a type-bound provider (`T`) with a replacement value.
   void overrideValue<T>(T value, {Token<T>? token}) {
-    final binding = Provider.value<T>(value, token: token);
+    final binding = provideValue<T>(value, token: token);
     _overrides[binding.key] = binding;
   }
 

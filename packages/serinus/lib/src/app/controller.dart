@@ -2,71 +2,24 @@ import 'dart:async';
 
 import '../../http.dart';
 
+import 'codecs.dart';
 import 'input.dart';
 import 'pipeline.dart';
 import 'request_context.dart';
 import 'route.dart';
 
-/// Groups related HTTP routes under a shared base [path].
-///
-/// Pass `MyController.new` to `Module(controllers: [MyController.new])` so the
-/// framework instantiates the controller inside the module's DI scope — enabling
-/// real Angular-style constructor DI directly on controllers, automatic body
-/// decoding from `RequestContext<MyDto>`, automatic response encoding, and
-/// automatic OpenAPI 3.1 type capture:
-///
-/// ```dart
-/// final class UsersController extends Controller {
-///   final UserRepo users = inject();
-///
-///   UsersController() : super('/users') {
-///     get('/:id', _getUser);
-///     post('/', _createUser, guards: const [BearerAuthGuard()]);
-///   }
-///
-///   Future<User> _getUser(HttpContext ctx) async => ...;
-///   Future<User> _createUser(RequestContext<CreateUserDto> ctx) async => ...;
-/// }
-/// ```
-abstract class Controller {
-  /// Base path prefix for all routes in this controller (e.g. `'/users'`).
-  final String path;
-
-  final List<RouteEntry> _entries = [];
-
-  Controller(this.path);
-
-  /// Unmodifiable list of routes registered on this controller.
-  List<RouteEntry> get routes => List<RouteEntry>.unmodifiable(_entries);
-
-  /// Optional controller-level API versions (inherited by routes unless
-  /// overridden on [Route.versions]).
-  List<String>? get versions => null;
-
-  /// Controller-level onion middlewares (run before guards & handlers).
-  List<MiddlewareFn> get middlewares => const [];
-
-  /// Controller-level guards (run BEFORE body decoding).
-  List<Guard> get guards => const [];
-
-  /// Controller-level interceptors.
-  List<Interceptor> get interceptors => const [];
-
-  /// Controller-level v2-compatible hooks.
-  List<Hook> get hooks => const [];
-
-  /// Controller-level polymorphic exception filters.
-  List<ExceptionFilter<Object>> get exceptionFilters => const [];
-
-  /// Controller-level immutable metadata merged into every route.
-  Map<String, Object?> get metadata => const {};
-
-  /// Optional OpenAPI tags applied to all routes in this controller.
-  List<String> get tags => const [];
-
-  // ---------------------------------------------------------------------------
-  // Concise HTTP Verb Shorthands (Auto-Decoding + Auto-Encoding + Type Capture)
-  // ---------------------------------------------------------------------------
+/// Shared HTTP verb shorthands (`get`, `post`, `put`, `patch`, `delete`,
+/// `all`) built on top of [on], ensuring identical route options across
+/// [Controller], `RouteGroup`, and `SerinusMinimalApplication`.
+mixin RouteRegistrar {
+  void on<TBody, TResult>(
+    Route route,
+    FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
+    BodyDecoder<TBody>? body,
+    List<InputValidator<TBody>> validators = const [],
+    FutureOr<void> Function(TBody value)? validate,
+    StatusCode? status,
+  });
 
   void get<TResult>(
     String path,
@@ -269,6 +222,64 @@ abstract class Controller {
     validate: validate,
     status: status,
   );
+}
+
+/// Groups related HTTP routes under a shared base [path].
+///
+/// Pass `MyController.new` to `Module(controllers: [MyController.new])` so the
+/// framework instantiates the controller inside the module's DI scope — enabling
+/// real Angular-style constructor DI directly on controllers, automatic body
+/// decoding from `RequestContext<MyDto>`, automatic response encoding, and
+/// automatic OpenAPI 3.1 type capture:
+///
+/// ```dart
+/// final class UsersController extends Controller {
+///   final UserRepo users = inject();
+///
+///   UsersController() : super('/users') {
+///     get('/:id', _getUser);
+///     post('/', _createUser, guards: const [BearerAuthGuard()]);
+///   }
+///
+///   Future<User> _getUser(HttpContext ctx) async => ...;
+///   Future<User> _createUser(RequestContext<CreateUserDto> ctx) async => ...;
+/// }
+/// ```
+abstract class Controller with RouteRegistrar {
+  /// Base path prefix for all routes in this controller (e.g. `'/users'`).
+  final String path;
+
+  final List<RouteEntry> _entries = [];
+
+  Controller(this.path);
+
+  /// Unmodifiable list of routes registered on this controller.
+  List<RouteEntry> get routes => List<RouteEntry>.unmodifiable(_entries);
+
+  /// Optional controller-level API versions (inherited by routes unless
+  /// overridden on [Route.versions]).
+  List<String>? get versions => null;
+
+  /// Controller-level onion middlewares (run before guards & handlers).
+  List<MiddlewareFn> get middlewares => const [];
+
+  /// Controller-level guards (run BEFORE body decoding).
+  List<Guard> get guards => const [];
+
+  /// Controller-level interceptors.
+  List<Interceptor> get interceptors => const [];
+
+  /// Controller-level v2-compatible hooks.
+  List<Hook> get hooks => const [];
+
+  /// Controller-level polymorphic exception filters.
+  List<ExceptionFilter<Object>> get exceptionFilters => const [];
+
+  /// Controller-level immutable metadata merged into every route.
+  Map<String, Object?> get metadata => const {};
+
+  /// Optional OpenAPI tags applied to all routes in this controller.
+  List<String> get tags => const [];
 
   // ---------------------------------------------------------------------------
   // General Route Registration
@@ -285,6 +296,7 @@ abstract class Controller {
   /// - **Auto-encoding**: Return any `Map`, `List`, `String`, `JsonEncodable`,
   ///   registered model, `Uint8List`, `null`, OR `Response`. Set custom headers,
   ///   cookies, or status via `ctx.res`.
+  @override
   void on<TBody, TResult>(
     Route route,
     FutureOr<TResult> Function(RequestContext<TBody> ctx) handler, {
@@ -299,13 +311,41 @@ abstract class Controller {
     final needsAutoDecode = body == null && _shouldAutoDecode<TBody>();
     final hasBodyStage = body != null || needsAutoDecode;
 
+    FutureOr<Response> encodeRawResult(
+      Object? res,
+      RequestContext<Object?> ctx,
+    ) {
+      if (res case final Response response) {
+        final mut = ctx.existingResponseMutator;
+        return mut != null ? mut.applyTo(response) : response;
+      }
+      if (res is Future<Object?>) {
+        return res.then(
+          (v) => encodeHandlerResultForRequest(
+            v,
+            ctx.request,
+            defaultStatus: defaultStatus,
+            codecs: ctx.codecs,
+            mutator: ctx.existingResponseMutator,
+            context: ctx,
+          ),
+        );
+      }
+      return encodeHandlerResultForRequest(
+        res,
+        ctx.request,
+        defaultStatus: defaultStatus,
+        codecs: ctx.codecs,
+        mutator: ctx.existingResponseMutator,
+        context: ctx,
+      );
+    }
+
     if (!hasBodyStage) {
       // Zero-overhead fast path: no body decoding, sync when handler is sync!
-      _entries.add(
-        RouteEntry(
-          route: route,
-          responseType: _meaningfulType<TResult>(),
-          handler: (ctx) {
+      RouteHandler buildNoBody(List<Interceptor> interceptors) {
+        if (interceptors.isEmpty) {
+          return (ctx) {
             final res = handler(ctx as RequestContext<TBody>);
             if (res case final Response response) {
               final mut = ctx.existingResponseMutator;
@@ -331,32 +371,124 @@ abstract class Controller {
               mutator: ctx.existingResponseMutator,
               context: ctx,
             );
-          },
+          };
+        }
+        final chain = compileInterceptorChain(
+          (c) => handler(c as RequestContext<TBody>),
+          interceptors,
+        );
+        return (ctx) => encodeRawResult(chain(ctx), ctx);
+      }
+
+      _entries.add(
+        RouteEntry(
+          route: route,
+          responseType: _meaningfulType<TResult>(),
+          handler: buildNoBody(const []),
+          buildWithInterceptors: buildNoBody,
         ),
       );
       return;
     }
 
-    Future<Response> wrapped(RequestContext<Object?> ctx) async {
-      final TBody decoded = body != null
-          ? await body.decode(ctx)
-          : await ctx.codecs.decodeBody<TBody>(ctx);
-      for (var i = 0; i < validators.length; i++) {
-        await validators[i].validate(ctx, decoded);
+    final FutureOr<TBody> Function(RequestContext<Object?> ctx) decodeFn =
+        body != null ? body.decode : CodecRegistry.compileBodyDecoder<TBody>();
+    final hasValidators = validators.isNotEmpty || validate != null;
+
+    RouteHandler buildWithBody(List<Interceptor> interceptors) {
+      final HandlerNext? interceptorChain = interceptors.isEmpty
+          ? null
+          : compileInterceptorChain(
+              (c) => handler(c as RequestContext<TBody>),
+              interceptors,
+            );
+
+      FutureOr<Response> runHandler(
+        RequestContext<Object?> ctx,
+        TBody decoded,
+      ) {
+        final typedCtx = ctx.withBody<TBody>(decoded);
+        if (interceptorChain != null) {
+          return encodeRawResult(interceptorChain(typedCtx), typedCtx);
+        }
+        final res = handler(typedCtx);
+        if (res case final Response response) {
+          final mut = typedCtx.existingResponseMutator;
+          return mut != null ? mut.applyTo(response) : response;
+        }
+        if (res is Future<TResult>) {
+          return res.then(
+            (v) => encodeHandlerResultForRequest(
+              v,
+              ctx.request,
+              defaultStatus: defaultStatus,
+              codecs: ctx.codecs,
+              mutator: typedCtx.existingResponseMutator,
+              context: typedCtx,
+            ),
+          );
+        }
+        return encodeHandlerResultForRequest(
+          res,
+          ctx.request,
+          defaultStatus: defaultStatus,
+          codecs: ctx.codecs,
+          mutator: typedCtx.existingResponseMutator,
+          context: typedCtx,
+        );
       }
-      if (validate != null) {
-        await validate(decoded);
+
+      Future<Response> finishValidatorsAsync(
+        RequestContext<Object?> ctx,
+        TBody decoded,
+        Future<void> pending,
+        int nextIndex,
+        bool runValidateCallback,
+      ) async {
+        await pending;
+        for (var i = nextIndex; i < validators.length; i++) {
+          await validators[i].validate(ctx, decoded);
+        }
+        if (runValidateCallback && validate != null) {
+          await validate(decoded);
+        }
+        return await runHandler(ctx, decoded);
       }
-      final typedCtx = ctx.withBody<TBody>(decoded);
-      final res = await handler(typedCtx);
-      return await encodeHandlerResultForRequest(
-        res,
-        ctx.request,
-        defaultStatus: defaultStatus,
-        codecs: ctx.codecs,
-        mutator: typedCtx.existingResponseMutator ?? ctx.existingResponseMutator,
-        context: typedCtx,
-      );
+
+      FutureOr<Response> validateAndRun(
+        RequestContext<Object?> ctx,
+        TBody decoded,
+      ) {
+        if (hasValidators) {
+          for (var i = 0; i < validators.length; i++) {
+            final r = validators[i].validate(ctx, decoded);
+            if (r is Future<void>) {
+              return finishValidatorsAsync(ctx, decoded, r, i + 1, true);
+            }
+          }
+          if (validate != null) {
+            final r = validate(decoded);
+            if (r is Future<void>) {
+              return finishValidatorsAsync(
+                ctx,
+                decoded,
+                r,
+                validators.length,
+                false,
+              );
+            }
+          }
+        }
+        return runHandler(ctx, decoded);
+      }
+
+      return (ctx) {
+        final decoded = decodeFn(ctx);
+        if (decoded is Future<TBody>) {
+          return decoded.then((v) => validateAndRun(ctx, v));
+        }
+        return validateAndRun(ctx, decoded);
+      };
     }
 
     OpenApiSchemaDescribable? schema = body?.schemaDescriber;
@@ -372,7 +504,8 @@ abstract class Controller {
     _entries.add(
       RouteEntry(
         route: route,
-        handler: wrapped,
+        handler: buildWithBody(const []),
+        buildWithInterceptors: buildWithBody,
         bodyType: _meaningfulType<TBody>(),
         responseType: _meaningfulType<TResult>(),
         bodyMediaType: body?.mediaType ?? MediaType.json,
@@ -405,21 +538,14 @@ abstract class Controller {
     );
   }
 
-  /// Collects controller-level middlewares, guards, interceptors, and hooks.
-  List<MiddlewareFn> collectControllerMiddlewares() {
-    if (middlewares.isEmpty &&
-        guards.isEmpty &&
-        interceptors.isEmpty &&
-        hooks.isEmpty) {
-      return const [];
-    }
-    return <MiddlewareFn>[
-      ...middlewares,
-      for (final g in guards) g.toMiddlewareFn(),
-      for (final i in interceptors) i.toMiddlewareFn(),
-      for (final h in hooks) h.toMiddlewareFn(),
-    ];
-  }
+  /// Collects controller-level middlewares, guards, and hooks (interceptors
+  /// are compiled separately around the handler).
+  List<MiddlewareFn> collectControllerMiddlewares() =>
+      collectPipelineMiddlewares(
+        middlewares: middlewares,
+        guards: guards,
+        hooks: hooks,
+      );
 
   static bool _shouldAutoDecode<TBody>() {
     if (TBody == dynamic || TBody == Object || TBody == _typeOf<Object?>()) {

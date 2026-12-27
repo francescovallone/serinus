@@ -120,9 +120,13 @@ final class InMemoryHttpEngine implements HttpEngine {
       throw StateError('InMemoryHttpEngine is not running. Call start() first.');
     }
 
+    final effectiveRequest = request.body.maxBytes > maxBodySize
+        ? request.copyWith(body: request.body.withMaxBytes(maxBodySize))
+        : request;
+
     Response response;
     try {
-      response = await handler(request);
+      response = await handler(effectiveRequest);
     } on HttpException catch (e) {
       response = Response.fromException(
         e,

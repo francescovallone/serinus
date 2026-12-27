@@ -59,7 +59,7 @@ final class AsyncProviderAccessError extends DiError {
   AsyncProviderAccessError(this.key)
     : super(
         'Provider ${key.debugName} is asynchronous and has not been '
-        'initialized yet. Use ref.readAsync() inside an asyncSingleton '
+        'initialized yet. Use ref.readAsync() inside `provideAsync` '
         'or await container.initialize() before reading synchronously.',
       );
 }

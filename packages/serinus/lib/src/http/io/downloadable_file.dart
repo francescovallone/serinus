@@ -49,13 +49,11 @@ final class LocalFile extends DownloadableFile {
     this.file, {
     super.filename,
     super.contentType,
+    super.disposition,
     this.enableETag = true,
     this.enableRanges = true,
     super.headers = Headers.empty,
-  }) : super(
-         inline: true,
-         disposition: ContentDisposition.inline(filename: filename),
-       );
+  }) : super(inline: true);
 
   @override
   Future<Response> toResponse(Request request) => fileResponse(
@@ -97,6 +95,7 @@ extension IoFileDownloadable on io.File {
   LocalFile toInlineFile({
     String? filename,
     MediaType? contentType,
+    ContentDisposition? disposition,
     bool enableETag = true,
     bool enableRanges = true,
     Headers headers = Headers.empty,
@@ -104,6 +103,7 @@ extension IoFileDownloadable on io.File {
     this,
     filename: filename,
     contentType: contentType,
+    disposition: disposition,
     enableETag: enableETag,
     enableRanges: enableRanges,
     headers: headers,

@@ -179,6 +179,12 @@ void main() {
         Request(method: HttpMethod.get, uri: Uri.parse('/health')),
       );
       expect((health as FoundRoute<String>).handler, 'health');
+
+      // Wildcard exclude '/health/*' excludes both '/health' and '/health/live'
+      const wildcardPrefix = GlobalPrefix('/api', exclude: ['/health/*']);
+      expect(wildcardPrefix.apply('/health'), '/health');
+      expect(wildcardPrefix.apply('/health/live'), '/health/live');
+      expect(wildcardPrefix.apply('/healthcheck'), '/api/healthcheck');
     });
 
     test('Header versioning works (fixing v2 unimplemented header versioning)', () {

@@ -25,8 +25,8 @@ abstract mixin class OnApplicationShutdown {
 }
 
 /// Resource disposal interface automatically invoked by `serinus_di` when a
-/// [RequestScope] ends (for `Provider.scoped`) or when the [DiContainer]
-/// shuts down (for singletons).
+/// [RequestScope] ends (for `provideScoped` / `provideTransient`) or when the
+/// [DiContainer] shuts down (for singletons).
 abstract interface class Disposable {
   FutureOr<void> dispose();
 }

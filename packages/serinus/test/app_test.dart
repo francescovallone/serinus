@@ -490,6 +490,121 @@ void main() {
       }
     });
 
+    test('SerinusMinimalApplication supports on(), autoHead/autoOptions flags, and enableShutdownHooks', () async {
+      final engine = InMemoryHttpEngine();
+      final minimal = serinus.createMinimalApplication(
+        engine: engine,
+        autoHead: false,
+        autoOptions: false,
+      );
+      minimal.on<Object?, String>(const Route.get('/direct'), (_) => 'ok');
+      final app = await minimal.serve();
+      addTearDown(app.close);
+
+      final getRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/direct')),
+      );
+      expect(getRes.status, StatusCode.ok);
+      expect(getRes.bodyText, 'ok');
+
+      final headRes = await engine.dispatch(
+        Request(method: HttpMethod.head, uri: Uri.parse('/direct')),
+      );
+      expect(headRes.status, StatusCode.methodNotAllowed);
+
+      final optRes = await engine.dispatch(
+        Request(method: HttpMethod.options, uri: Uri.parse('/direct')),
+      );
+      expect(optRes.status, StatusCode.methodNotAllowed);
+    });
+
+    test('Interceptor runs after guards/body decode and transforms raw return values before encoding', () async {
+      final trace = <String>[];
+      final engine = InMemoryHttpEngine();
+      final minimal = serinus.createMinimalApplication(engine: engine)
+        ..useInterceptor(_TraceEnvelopeInterceptor('global', trace))
+        ..post<Map<String, Object?>, Map<String, Object?>>(
+          '/items',
+          (ctx) {
+            trace.add('handler:${ctx.body['name']}');
+            return {'created': ctx.body['name']};
+          },
+          guards: const [_HeaderGuard()],
+          interceptors: [_TraceEnvelopeInterceptor('route', trace)],
+          status: StatusCode.ok,
+        )
+        ..get<String>(
+          '/cached',
+          (_) {
+            trace.add('should-not-run');
+            return 'fresh';
+          },
+          interceptors: const [_CacheShortCircuitInterceptor()],
+        );
+
+      final app = await minimal.serve();
+      addTearDown(app.close);
+
+      // 1. Guard rejection prevents body decode and interceptor execution
+      final denied = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/items'),
+          body: RequestBody.bytes(Uint8List.fromList(utf8.encode('{bad'))),
+        ),
+      );
+      expect(denied.status, StatusCode.forbidden);
+      expect(trace, isEmpty);
+
+      // 2. Malformed JSON fails BEFORE interceptor runs
+      final badJson = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/items'),
+          headers: Headers.from(const {'x-allow': '1'}),
+          body: RequestBody.bytes(Uint8List.fromList(utf8.encode('{bad'))),
+        ),
+      );
+      expect(badJson.status, StatusCode.badRequest);
+      expect(trace, isEmpty);
+
+      // 3. Valid POST: interceptor sees decoded ctx.body and wraps raw Map before JSON encode
+      final ok = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/items'),
+          headers: Headers.from(const {'x-allow': '1'}),
+          body: RequestBody.bytes(
+            Uint8List.fromList(utf8.encode('{"name":"book"}')),
+          ),
+        ),
+      );
+      expect(ok.status, StatusCode.ok);
+      expect(ok.bodyJson, {
+        'global': {
+          'route': {'created': 'book'},
+        },
+      });
+      expect(trace, [
+        'before:global:book',
+        'before:route:book',
+        'handler:book',
+        'after:route',
+        'after:global',
+      ]);
+
+      // 4. Short-circuit interceptor skips handler and still gets encoded
+      trace.clear();
+      final cached = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/cached')),
+      );
+      expect(cached.status, StatusCode.ok);
+      expect(cached.bodyJson, {
+        'global': {'cached': true},
+      });
+      expect(trace, ['before:global:null', 'after:global']);
+    });
+
     test(
       'DownloadableFile supports disk (attachment/inline/Range/304/404), bytes, stream, ctx.res merge, and OpenAPI responseType capture',
       () async {
@@ -927,4 +1042,41 @@ final class _SpyEncoder extends Converter<Object?, List<int>> {
     _owner.encodeCalls++;
     return _owner._innerEncoder.convert(input);
   }
+}
+
+final class _HeaderGuard extends Guard {
+  const _HeaderGuard();
+
+  @override
+  bool canActivate(RequestContext<Object?> ctx) => ctx.header('x-allow') == '1';
+}
+
+final class _TraceEnvelopeInterceptor extends Interceptor {
+  final String label;
+  final List<String> trace;
+  const _TraceEnvelopeInterceptor(this.label, this.trace);
+
+  @override
+  FutureOr<Object?> intercept(RequestContext<Object?> ctx, HandlerNext next) {
+    final body = ctx.body;
+    final name = body is Map ? body['name'] : null;
+    trace.add('before:$label:$name');
+    final result = next(ctx);
+    if (result is Future<Object?>) {
+      return result.then((v) {
+        trace.add('after:$label');
+        return {label: v};
+      });
+    }
+    trace.add('after:$label');
+    return {label: result};
+  }
+}
+
+final class _CacheShortCircuitInterceptor extends Interceptor {
+  const _CacheShortCircuitInterceptor();
+
+  @override
+  Object? intercept(RequestContext<Object?> ctx, HandlerNext next) =>
+      const {'cached': true};
 }

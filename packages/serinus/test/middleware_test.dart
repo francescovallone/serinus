@@ -254,6 +254,26 @@ void main() {
       final r4 = await engine.dispatch(reqFrom('10.0.0.1'));
       expect(r4.status, StatusCode.ok);
     });
+
+    test('InMemoryRateLimitStore evicts expired tail entries instead of refreshed front key', () {
+      var now = DateTime.utc(2026, 6, 1, 12);
+      final store = InMemoryRateLimitStore(maxEntries: 2, clock: () => now);
+      const win = Duration(seconds: 60);
+
+      // Fill map: [A (exp 12:01), B (exp 12:01:10)]
+      expect(store.consume('A', 1, win).allowed, isTrue);
+      now = now.add(const Duration(seconds: 10));
+      expect(store.consume('B', 1, win).allowed, isTrue);
+
+      // Both A and B expire; A refreshes first, then C arrives.
+      // B (expired) must be evicted, NOT freshly refreshed A!
+      now = now.add(const Duration(seconds: 65));
+      expect(store.consume('A', 1, win).allowed, isTrue);
+      expect(store.consume('C', 1, win).allowed, isTrue);
+
+      // A's quota must still be enforced (not evicted).
+      expect(store.consume('A', 1, win).allowed, isFalse);
+    });
   });
 
   // ===========================================================================

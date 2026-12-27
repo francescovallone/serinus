@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import '../../di.dart';
 import '../../http.dart';
 import '../../router.dart';
@@ -54,28 +56,14 @@ final class ResponseMutator {
   /// Merges any mutated status/headers/cookies onto [response].
   Response applyTo(Response response) {
     if (!hasMutations) return response;
-    final mergedHeaders = _headers == null || _headers!.isEmpty
+    final h = _headers;
+    final mergedHeaders = (h == null || h.isEmpty)
         ? response.headers
-        : _mergeHeaders(response.headers, _headers!);
+        : h.mergeOnto(response.headers);
     return response.copyWith(
       status: status ?? response.status,
       headers: mergedHeaders,
     );
-  }
-
-  static Headers _mergeHeaders(Headers base, MutableHeaders extra) {
-    if (base.isEmpty) return extra.toImmutable();
-    final mutable = base.toMutable();
-    extra.toImmutable().forEach((name, value) {
-      if (name == HeaderNames.setCookie) {
-        mutable.add(name, value);
-      } else if (name == HeaderNames.vary) {
-        mutable.addVary(value);
-      } else {
-        mutable.set(name, value);
-      }
-    });
-    return mutable.toImmutable();
   }
 }
 
@@ -193,13 +181,175 @@ FutureOr<Response> encodeHandlerResultForRequest(
   );
 }
 
+/// Shared DI resolution, typed [ContextKey] storage, OpenTelemetry child-span
+/// helpers, and request-scope disposal used by [RequestContext], `RpcContext`,
+/// and `WebSocketConnection`.
+mixin ScopedContextMixin {
+  ModuleScope? get moduleScope;
+  RequestScope get requestScope;
+
+  @internal
+  ScopedContextMixin get contextStoreOwner => this;
+
+  @internal
+  RequestScope? get existingScopeForDispose;
+
+  @internal
+  Tracer? get contextTracer => null;
+
+  Map<ContextKey<Object?>, Object?>? _values;
+
+  @internal
+  Map<ContextKey<Object?>, Object?>? get contextValues =>
+      contextStoreOwner._values;
+
+  @internal
+  void initContextValues(Map<ContextKey<Object?>, Object?>? values) {
+    _values = values;
+  }
+
+  ModuleScope _requireModuleScope() {
+    final scope = moduleScope;
+    if (scope == null) {
+      throw StateError('No ModuleScope attached to $runtimeType.');
+    }
+    return scope;
+  }
+
+  /// Synchronously resolves a dependency by [Type] (`ctx.read<UsersService>()`).
+  T read<T extends Object>() => readKey<T>(TypeToken<T>());
+
+  /// Familiar Serinus v2 alias for [read<T>()].
+  T use<T extends Object>() => read<T>();
+
+  /// Synchronously resolves a dependency by typed [InjectionKey] / [Token].
+  T readKey<T>(InjectionKey<T> key) {
+    final scope = _requireModuleScope();
+    final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
+    if (hit) return value as T;
+    return requestScope.readKey<T>(key);
+  }
+
+  /// Synchronously resolves [T], returning `null` if not visible in scope.
+  T? tryRead<T extends Object>() => tryReadKey<T>(TypeToken<T>());
+
+  /// Synchronously resolves [key], returning `null` if not visible in scope.
+  T? tryReadKey<T>(InjectionKey<T> key) {
+    final scope = moduleScope;
+    if (scope == null) return null;
+    final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
+    if (hit) return value;
+    return requestScope.tryReadKey<T>(key);
+  }
+
+  /// Asynchronously resolves a dependency by [Type] (supports
+  /// `provideAsyncScoped` and `provideAsyncTransient`).
+  Future<T> readAsync<T extends Object>() => readKeyAsync<T>(TypeToken<T>());
+
+  /// Familiar async alias for [readAsync<T>()].
+  Future<T> useAsync<T extends Object>() => readAsync<T>();
+
+  /// Asynchronously resolves a dependency by typed [InjectionKey] / [Token].
+  Future<T> readKeyAsync<T>(InjectionKey<T> key) {
+    final scope = _requireModuleScope();
+    final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
+    if (hit) return Future<T>.value(value as T);
+    return requestScope.readKeyAsync<T>(key);
+  }
+
+  /// Asynchronously resolves [T], returning `null` if not visible in scope.
+  Future<T?> tryReadAsync<T extends Object>() =>
+      tryReadKeyAsync<T>(TypeToken<T>());
+
+  /// Asynchronously resolves [key], returning `null` if not visible in scope.
+  Future<T?> tryReadKeyAsync<T>(InjectionKey<T> key) {
+    final scope = moduleScope;
+    if (scope == null) return Future<T?>.value();
+    final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
+    if (hit) return Future<T?>.value(value);
+    return requestScope.tryReadKeyAsync<T>(key);
+  }
+
+  /// Stores a strongly-typed per-request value under [key].
+  void set<T>(ContextKey<T> key, T value) {
+    (contextStoreOwner._values ??=
+            Map<ContextKey<Object?>, Object?>.identity())[key] =
+        value;
+  }
+
+  /// Reads a strongly-typed per-request value, or `null` if absent.
+  T? get<T>(ContextKey<T> key) {
+    final map = contextStoreOwner._values;
+    if (map == null) return null;
+    final value = map[key];
+    if (value != null) return value as T;
+    return map.containsKey(key) ? value as T : null;
+  }
+
+  /// Reads a required per-request value or throws [StateError].
+  T require<T>(ContextKey<T> key) {
+    final map = contextStoreOwner._values;
+    if (map != null) {
+      final value = map[key];
+      if (value != null) return value as T;
+      if (map.containsKey(key)) return value as T;
+    }
+    throw StateError('Required ContextKey ${key.name} ($T) was not set.');
+  }
+
+  /// Whether a value has been stored under [key].
+  bool hasKey(ContextKey<Object?> key) =>
+      contextStoreOwner._values?.containsKey(key) ?? false;
+
+  /// Active OpenTelemetry-compatible [Span] for this context, if tracing is enabled.
+  Span? get activeSpan => get(activeSpanKey);
+
+  /// Executes synchronous [fn] inside a child [Span] under [activeSpan].
+  T trace<T>(
+    String name,
+    T Function(Span? span) fn, {
+    SpanKind kind = SpanKind.internal,
+    Map<String, Object> attributes = const {},
+  }) => runWithSpan(
+    contextTracer,
+    name,
+    fn,
+    kind: kind,
+    parent: activeSpan,
+    attributes: attributes,
+  );
+
+  /// Executes asynchronous [fn] inside a child [Span] under [activeSpan].
+  Future<T> traceAsync<T>(
+    String name,
+    FutureOr<T> Function(Span? span) fn, {
+    SpanKind kind = SpanKind.internal,
+    Map<String, Object> attributes = const {},
+  }) => runWithSpanAsync(
+    contextTracer,
+    name,
+    fn,
+    kind: kind,
+    parent: activeSpan,
+    attributes: attributes,
+  );
+
+  /// Disposes any request-scoped and disposable transient providers
+  /// instantiated during this context's lifetime.
+  FutureOr<void> dispose() {
+    final scope = existingScopeForDispose;
+    if (scope == null || !scope.hasInstances) return null;
+    return scope.dispose();
+  }
+}
+
 /// Per-request execution context passed through the onion middleware pipeline
 /// and route handlers.
 ///
 /// Generic [TBody] carries the statically typed auto-decoded body when a route
 /// handler accepts `RequestContext<MyDto>` — zero `ModelProvider`, zero
 /// `type.toString()`, zero `dynamic`!
-final class RequestContext<TBody> {
+final class RequestContext<TBody> with ScopedContextMixin {
   /// The incoming transport-agnostic HTTP request.
   final Request request;
 
@@ -225,7 +375,6 @@ final class RequestContext<TBody> {
   final TBody _body;
   final RequestContext<Object?>? _root;
   RequestScope? _requestScope;
-  Map<ContextKey<Object?>, Object?>? _values;
   ResponseMutator? _res;
 
   RequestContext({
@@ -240,11 +389,22 @@ final class RequestContext<TBody> {
     required this._body,
     this._root,
     this._requestScope,
-    this._values,
+    Map<ContextKey<Object?>, Object?>? values,
     this._res,
-  });
+  }) {
+    if (values != null) initContextValues(values);
+  }
 
   RequestContext<Object?> get _owner => _root ?? this;
+
+  @override
+  ScopedContextMixin get contextStoreOwner => _owner;
+
+  @override
+  RequestScope? get existingScopeForDispose => _owner._requestScope;
+
+  @override
+  Tracer? get contextTracer => tracer;
 
   /// Creates an untyped [RequestContext<Object?>] (zero body read).
   static RequestContext<Object?> untyped({
@@ -303,47 +463,16 @@ final class RequestContext<TBody> {
   RequestScope? get existingRequestScope => _owner._requestScope;
 
   /// Internal access to an already-allocated context bag (for protocol upgrades).
-  Map<ContextKey<Object?>, Object?>? get existingValues => _owner._values;
-
-  /// Active OpenTelemetry-compatible [Span] for this request, if tracing is enabled.
-  Span? get activeSpan => get(activeSpanKey);
-
-  /// Executes synchronous [fn] inside a child [Span] under [activeSpan].
-  T trace<T>(
-    String name,
-    T Function(Span? span) fn, {
-    SpanKind kind = SpanKind.internal,
-    Map<String, Object> attributes = const {},
-  }) => runWithSpan(
-    tracer,
-    name,
-    fn,
-    kind: kind,
-    parent: activeSpan,
-    attributes: attributes,
-  );
-
-  /// Executes asynchronous [fn] inside a child [Span] under [activeSpan].
-  Future<T> traceAsync<T>(
-    String name,
-    FutureOr<T> Function(Span? span) fn, {
-    SpanKind kind = SpanKind.internal,
-    Map<String, Object> attributes = const {},
-  }) => runWithSpanAsync(
-    tracer,
-    name,
-    fn,
-    kind: kind,
-    parent: activeSpan,
-    attributes: attributes,
-  );
+  Map<ContextKey<Object?>, Object?>? get existingValues => _owner.contextValues;
 
   /// Owning module scope for this route (or root module on global 404/405).
+  @override
   ModuleScope get moduleScope => _moduleScope;
 
   /// Lazily initialized per-request DI scope with `Request` and
   /// `RequestContext<Object?>` automatically bound for scoped/transient
   /// providers.
+  @override
   RequestScope get requestScope {
     final owner = _owner;
     return owner._requestScope ??= _moduleScope.createRequestScope(
@@ -353,87 +482,6 @@ final class RequestContext<TBody> {
       },
     );
   }
-
-  // ---------------------------------------------------------------------------
-  // Dependency Injection (zero-allocation singleton fast path + lazy scoped)
-  // ---------------------------------------------------------------------------
-
-  /// Synchronously resolves a dependency by [Type] (`ctx.read<UsersService>()`).
-  T read<T extends Object>() => readKey<T>(TypeToken<T>());
-
-  /// Familiar Serinus v2 alias for [read<T>()].
-  T use<T extends Object>() => read<T>();
-
-  /// Synchronously resolves a dependency by typed [InjectionKey] / [Token].
-  T readKey<T>(InjectionKey<T> key) {
-    final (hit, value) = _moduleScope.tryReadInitializedSingleton<T>(key);
-    if (hit) return value as T;
-    return requestScope.readKey<T>(key);
-  }
-
-  /// Synchronously resolves [T], returning `null` if not visible in scope.
-  T? tryRead<T extends Object>() => tryReadKey<T>(TypeToken<T>());
-
-  /// Synchronously resolves [key], returning `null` if not visible in scope.
-  T? tryReadKey<T>(InjectionKey<T> key) {
-    final (hit, value) = _moduleScope.tryReadInitializedSingleton<T>(key);
-    if (hit) return value;
-    return requestScope.tryReadKey<T>(key);
-  }
-
-  /// Asynchronously resolves a dependency by [Type] (supports
-  /// `provideAsyncScoped` and `provideAsyncTransient`).
-  Future<T> readAsync<T extends Object>() => readKeyAsync<T>(TypeToken<T>());
-
-  /// Familiar async alias for [readAsync<T>()].
-  Future<T> useAsync<T extends Object>() => readAsync<T>();
-
-  /// Asynchronously resolves a dependency by typed [InjectionKey] / [Token].
-  Future<T> readKeyAsync<T>(InjectionKey<T> key) {
-    final (hit, value) = _moduleScope.tryReadInitializedSingleton<T>(key);
-    if (hit) return Future<T>.value(value as T);
-    return requestScope.readKeyAsync<T>(key);
-  }
-
-  /// Asynchronously resolves [T], returning `null` if not visible in scope.
-  Future<T?> tryReadAsync<T extends Object>() =>
-      tryReadKeyAsync<T>(TypeToken<T>());
-
-  /// Asynchronously resolves [key], returning `null` if not visible in scope.
-  Future<T?> tryReadKeyAsync<T>(InjectionKey<T> key) {
-    final (hit, value) = _moduleScope.tryReadInitializedSingleton<T>(key);
-    if (hit) return Future<T?>.value(value);
-    return requestScope.tryReadKeyAsync<T>(key);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Typed per-request bag (replaces untyped `context['magic_string']`)
-  // ---------------------------------------------------------------------------
-
-  /// Stores a strongly-typed per-request value under [key].
-  void set<T>(ContextKey<T> key, T value) {
-    (_owner._values ??= <ContextKey<Object?>, Object?>{})[key] = value;
-  }
-
-  /// Reads a strongly-typed per-request value, or `null` if absent.
-  T? get<T>(ContextKey<T> key) {
-    final map = _owner._values;
-    if (map == null || !map.containsKey(key)) return null;
-    return map[key] as T;
-  }
-
-  /// Reads a required per-request value or throws [StateError].
-  T require<T>(ContextKey<T> key) {
-    final map = _owner._values;
-    if (map == null || !map.containsKey(key)) {
-      throw StateError('Required ContextKey ${key.name} ($T) was not set.');
-    }
-    return map[key] as T;
-  }
-
-  /// Whether a value has been stored under [key].
-  bool hasKey(ContextKey<Object?> key) =>
-      _owner._values?.containsKey(key) ?? false;
 
   // ---------------------------------------------------------------------------
   // Codec-powered Route Params & Query Params (inferred from context type!)
@@ -483,12 +531,4 @@ final class RequestContext<TBody> {
   /// Reads query parameter [name] and transforms it through [pipe].
   FutureOr<TOut> queryWith<TOut>(String name, Pipe<String?, TOut> pipe) =>
       pipe.transform(request.query[name], _owner);
-
-  /// Disposes any request-scoped and disposable transient providers
-  /// instantiated during this request.
-  FutureOr<void> dispose() {
-    final scope = _owner._requestScope;
-    if (scope == null || !scope.hasInstances) return null;
-    return scope.dispose();
-  }
 }

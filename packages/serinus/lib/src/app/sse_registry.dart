@@ -84,6 +84,49 @@ final class SseClient {
   }
 }
 
+/// Bidirectional room-to-member index shared by [SseRegistry] and
+/// `WebSocketRegistry`.
+final class RoomIndex {
+  final Map<String, Set<String>> _rooms = {};
+  final Map<String, Set<String>> _memberRooms = {};
+
+  void join(String room, String memberId) {
+    (_rooms[room] ??= <String>{}).add(memberId);
+    (_memberRooms[memberId] ??= <String>{}).add(room);
+  }
+
+  void leave(String room, String memberId) {
+    final members = _rooms[room];
+    if (members != null) {
+      members.remove(memberId);
+      if (members.isEmpty) _rooms.remove(room);
+    }
+    final joined = _memberRooms[memberId];
+    if (joined != null) {
+      joined.remove(room);
+      if (joined.isEmpty) _memberRooms.remove(memberId);
+    }
+  }
+
+  void removeMember(String memberId) {
+    final joined = _memberRooms.remove(memberId);
+    if (joined == null) return;
+    for (final room in joined) {
+      final members = _rooms[room];
+      if (members == null) continue;
+      members.remove(memberId);
+      if (members.isEmpty) _rooms.remove(room);
+    }
+  }
+
+  Iterable<String> memberIds(String room) => _rooms[room] ?? const [];
+
+  void clear() {
+    _rooms.clear();
+    _memberRooms.clear();
+  }
+}
+
 /// DI-managed hub tracking active SSE clients and named rooms for targeted
 /// emission and broadcasting (portable SSE counterpart to `WebSocketRegistry`).
 ///
@@ -92,7 +135,7 @@ final class SseClient {
 /// server shutdown.
 final class SseRegistry extends Provider with OnApplicationShutdown {
   final Map<String, SseClient> _clients = {};
-  final Map<String, Set<String>> _rooms = {};
+  final RoomIndex _rooms = RoomIndex();
 
   /// Optional UTF-8 JSON codec used by [broadcastJson] / [SseClient.sendJson].
   Codec<Object?, List<int>>? jsonCodec;
@@ -128,7 +171,9 @@ final class SseRegistry extends Provider with OnApplicationShutdown {
     void cleanup() {
       if (cleanedUp) return;
       cleanedUp = true;
-      remove(clientId);
+      if (identical(_clients[clientId], client)) {
+        remove(clientId);
+      }
       client._markDone();
       onDisconnect?.call(client);
     }
@@ -144,6 +189,7 @@ final class SseRegistry extends Provider with OnApplicationShutdown {
     // Replace any stale connection sharing the same explicit ID.
     final previous = _clients[clientId];
     if (previous != null) {
+      remove(clientId);
       unawaited(previous.close());
     }
     _clients[clientId] = client;
@@ -165,31 +211,21 @@ final class SseRegistry extends Provider with OnApplicationShutdown {
   /// Removes [clientId] and clears its room memberships.
   void remove(String clientId) {
     _clients.remove(clientId);
-    _rooms.removeWhere((_, members) {
-      members.remove(clientId);
-      return members.isEmpty;
-    });
+    _rooms.removeMember(clientId);
   }
 
   /// Adds an active [clientId] to [room].
   void join(String room, String clientId) {
     if (!_clients.containsKey(clientId)) return;
-    (_rooms[room] ??= <String>{}).add(clientId);
+    _rooms.join(room, clientId);
   }
 
   /// Removes [clientId] from [room].
-  void leave(String room, String clientId) {
-    final members = _rooms[room];
-    if (members == null) return;
-    members.remove(clientId);
-    if (members.isEmpty) _rooms.remove(room);
-  }
+  void leave(String room, String clientId) => _rooms.leave(room, clientId);
 
   /// Active clients currently subscribed to [room].
   Iterable<SseClient> roomMembers(String room) sync* {
-    final members = _rooms[room];
-    if (members == null) return;
-    for (final id in members) {
+    for (final id in _rooms.memberIds(room)) {
       final client = _clients[id];
       if (client != null) yield client;
     }

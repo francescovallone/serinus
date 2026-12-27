@@ -188,7 +188,15 @@ Future<(_WorkerHandle, int)> _spawnWorker<TConfig>({
   );
 
   try {
-    final first = await readyPort.first;
+    final first = await Future.any<Object?>([
+      readyPort.first,
+      exited.future.then<Object?>(
+        (_) => const _WorkerError(
+          'Worker isolate exited before signaling ready',
+          '',
+        ),
+      ),
+    ]);
     readyPort.close();
     if (first is _WorkerReady) {
       unawaited(exited.future.whenComplete(() {

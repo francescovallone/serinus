@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:typed_data';
 
 import 'package:serinus/io.dart';
 import 'package:test/test.dart';
@@ -301,7 +302,7 @@ void main() {
         entrypoint: Module(
           providers: [
             _SimpleGateway('/ws'),
-            Provider.value(
+            provideValue(
               _SimpleGateway('/ws'),
               token: const Token<_SimpleGateway>('second'),
             ),
@@ -393,5 +394,146 @@ void main() {
       await app.close();
       expect(svc.events, ['init', 'bootstrap', 'ready', 'shutdown']);
     });
+
+    test('WebSocketGateway 426 works under UriVersioning and dedicated gateway exposes clientIp & GraphInspector route', () async {
+      final sharedGw = _MinimalWsGateway('/ws');
+      final dedicatedGw = _ClientIpDedicatedGateway();
+      final engine = DartIoHttpEngine(
+        host: '127.0.0.1',
+        port: 0,
+        trustedProxies: TrustedProxies.loopback,
+      );
+      final app = serinus.createApplication(
+        entrypoint: Module(
+          providers: [
+            provideValue<_MinimalWsGateway>(sharedGw),
+            provideValue<_ClientIpDedicatedGateway>(dedicatedGw),
+          ],
+        ),
+        engine: engine,
+        versioning: const UriVersioning(prefix: 'v', defaultVersion: '1'),
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      // GraphInspector includes both shared and dedicated WS gateways
+      final paths = GraphInspector.inspect(app).routes.map((r) => r.path).toList();
+      expect(paths, containsAll(['/ws', '/dedicated-ws']));
+
+      // Under UriVersioning, plain GET /ws still gets 426 (not 404)
+      final client = io.HttpClient();
+      addTearDown(() => client.close(force: true));
+      final plain = await (await client.get('127.0.0.1', engine.port, '/ws')).close();
+      expect(plain.statusCode, 426);
+      await plain.drain<void>();
+
+      // Dedicated gateway populates connectionInfo & resolves trusted X-Forwarded-For
+      final ws = await io.WebSocket.connect(
+        'ws://127.0.0.1:${dedicatedGw.boundPort}/dedicated-ws',
+        headers: const {'x-forwarded-for': '203.0.113.9'},
+      );
+      addTearDown(ws.close);
+      final msg = await ws.first;
+      expect(msg, '127.0.0.1|203.0.113.9');
+    });
+
+    test('LogRecord.toJson protects core fields and WS filter streams Response.stream via writeIoResponse', () async {
+      // Core log keys cannot be overwritten by colliding fields
+      final record = LogRecord(
+        level: LogLevel.error,
+        message: 'real-msg',
+        loggerName: 'Serinus',
+        timestamp: DateTime.utc(2026, 6, 1, 12),
+        fields: const {
+          'level': 'debug',
+          'message': 'spoofed',
+          'logger': 'fake',
+          'timestamp': 'nope',
+          'extra': 'kept',
+        },
+      );
+      final json = record.toJson();
+      expect(json['level'], 'error');
+      expect(json['message'], 'real-msg');
+      expect(json['logger'], 'Serinus');
+      expect(json['timestamp'], '2026-06-01T12:00:00.000Z');
+      expect(json['extra'], 'kept');
+
+      // WebSocket ExceptionFilter returning Response.stream uses writeIoResponse
+      final gw = _StreamingRejectGateway();
+      final engine = DartIoHttpEngine(host: '127.0.0.1', port: 0);
+      final app = serinus.createApplication(
+        entrypoint: Module(providers: [provideValue(gw)]),
+        engine: engine,
+      );
+      await app.serve();
+      addTearDown(app.close);
+
+      final client = io.HttpClient();
+      addTearDown(() => client.close(force: true));
+      final req = await client.get('127.0.0.1', engine.port, '/stream-reject');
+      req.headers
+        ..set('upgrade', 'websocket')
+        ..set('connection', 'Upgrade')
+        ..set('sec-websocket-key', 'dGhlIHNhbXBsZSBub25jZQ==')
+        ..set('sec-websocket-version', '13');
+      final res = await req.close();
+      expect(res.statusCode, 403);
+      expect(await utf8.decodeStream(res), 'stream-denied');
+    });
   });
+}
+
+final class _StreamingRejectFilter extends ExceptionFilter<ForbiddenException> {
+  const _StreamingRejectFilter();
+
+  @override
+  Response onException(
+    RequestContext<Object?> ctx,
+    ForbiddenException exception,
+    StackTrace stackTrace,
+  ) => Response.stream(
+    Stream<Uint8List>.fromIterable([
+      Uint8List.fromList(utf8.encode('stream-')),
+      Uint8List.fromList(utf8.encode('denied')),
+    ]),
+    status: StatusCode.forbidden,
+    contentType: MediaType.textPlain,
+  );
+}
+
+final class _StreamingRejectGateway extends WebSocketGateway {
+  _StreamingRejectGateway() : super('/stream-reject');
+
+  @override
+  List<ExceptionFilter<Object>> get exceptionFilters => const [
+    _StreamingRejectFilter(),
+  ];
+
+  @override
+  bool canUpgrade(Request request) => false;
+
+  @override
+  void onMessage(WebSocketConnection socket, Object? data) {}
+}
+
+final class _MinimalWsGateway extends WebSocketGateway {
+  _MinimalWsGateway(super.path);
+
+  @override
+  void onMessage(WebSocketConnection socket, Object? data) {}
+}
+
+final class _ClientIpDedicatedGateway extends WebSocketGateway {
+  _ClientIpDedicatedGateway() : super('/dedicated-ws', port: 0);
+
+  @override
+  void onConnect(WebSocketConnection socket) {
+    socket.sendText(
+      '${socket.request.connectionInfo.remoteAddress}|${socket.request.clientIp}',
+    );
+  }
+
+  @override
+  void onMessage(WebSocketConnection socket, Object? data) {}
 }

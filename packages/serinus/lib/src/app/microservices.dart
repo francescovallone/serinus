@@ -10,6 +10,8 @@ import 'codecs.dart';
 import 'controller.dart';
 import 'module.dart';
 import 'platform_stub.dart' if (dart.library.io) 'platform_io.dart' as platform;
+import 'request_context.dart';
+import 'route_compiler.dart';
 
 /// Base transport packet shared by RPC request, response, and event messages.
 @immutable
@@ -174,13 +176,12 @@ class RpcException implements Exception {
 ///
 /// Mirrors `RequestContext`'s DI (`read`/`use`/`readKey`), lazy per-message
 /// `RequestScope` disposal, typed `ContextKey` bag, and active OTel [Span].
-final class RpcContext {
+final class RpcContext with ScopedContextMixin {
   final MessagePacket packet;
   final CodecRegistry codecs;
   final ModuleScope _moduleScope;
   final Tracer? _tracer;
   RequestScope? _requestScope;
-  Map<ContextKey<Object?>, Object?>? _values;
 
   RpcContext({
     required this.packet,
@@ -193,8 +194,11 @@ final class RpcContext {
   Object? get payload => packet.payload;
   Uint8List? get rawPayload => packet.rawPayload;
   Map<String, Object?> get headers => packet.headers;
+
+  @override
   ModuleScope get moduleScope => _moduleScope;
 
+  @override
   RequestScope get requestScope =>
       _requestScope ??= _moduleScope.createRequestScope(
         locals: {
@@ -203,94 +207,11 @@ final class RpcContext {
         },
       );
 
-  Span? get activeSpan => get(activeSpanKey);
+  @override
+  RequestScope? get existingScopeForDispose => _requestScope;
 
-  T read<T extends Object>() => readKey<T>(TypeToken<T>());
-  T use<T extends Object>() => read<T>();
-
-  T readKey<T>(InjectionKey<T> key) {
-    final (hit, value) = _moduleScope.tryReadInitializedSingleton<T>(key);
-    if (hit) return value as T;
-    return requestScope.readKey<T>(key);
-  }
-
-  T? tryRead<T extends Object>() => tryReadKey<T>(TypeToken<T>());
-
-  T? tryReadKey<T>(InjectionKey<T> key) {
-    final (hit, value) = _moduleScope.tryReadInitializedSingleton<T>(key);
-    if (hit) return value;
-    return requestScope.tryReadKey<T>(key);
-  }
-
-  Future<T> readAsync<T extends Object>() => readKeyAsync<T>(TypeToken<T>());
-  Future<T> useAsync<T extends Object>() => readAsync<T>();
-
-  Future<T> readKeyAsync<T>(InjectionKey<T> key) {
-    final (hit, value) = _moduleScope.tryReadInitializedSingleton<T>(key);
-    if (hit) return Future<T>.value(value as T);
-    return requestScope.readKeyAsync<T>(key);
-  }
-
-  Future<T?> tryReadAsync<T extends Object>() =>
-      tryReadKeyAsync<T>(TypeToken<T>());
-
-  Future<T?> tryReadKeyAsync<T>(InjectionKey<T> key) {
-    final (hit, value) = _moduleScope.tryReadInitializedSingleton<T>(key);
-    if (hit) return Future<T?>.value(value);
-    return requestScope.tryReadKeyAsync<T>(key);
-  }
-
-  void set<T>(ContextKey<T> key, T value) {
-    (_values ??= <ContextKey<Object?>, Object?>{})[key] = value;
-  }
-
-  T? get<T>(ContextKey<T> key) {
-    final map = _values;
-    if (map == null || !map.containsKey(key)) return null;
-    return map[key] as T;
-  }
-
-  T require<T>(ContextKey<T> key) {
-    final map = _values;
-    if (map == null || !map.containsKey(key)) {
-      throw StateError('Required ContextKey ${key.name} ($T) was not set.');
-    }
-    return map[key] as T;
-  }
-
-  T trace<T>(
-    String name,
-    T Function(Span? span) fn, {
-    SpanKind kind = SpanKind.internal,
-    Map<String, Object> attributes = const {},
-  }) => runWithSpan(
-    _tracer,
-    name,
-    fn,
-    kind: kind,
-    parent: activeSpan,
-    attributes: attributes,
-  );
-
-  Future<T> traceAsync<T>(
-    String name,
-    FutureOr<T> Function(Span? span) fn, {
-    SpanKind kind = SpanKind.internal,
-    Map<String, Object> attributes = const {},
-  }) => runWithSpanAsync(
-    _tracer,
-    name,
-    fn,
-    kind: kind,
-    parent: activeSpan,
-    attributes: attributes,
-  );
-
-  FutureOr<void> dispose() {
-    final scope = _requestScope;
-    if (scope == null || !scope.hasInstances) return null;
-    return scope.dispose();
-  }
+  @override
+  Tracer? get contextTracer => _tracer;
 }
 
 /// Request/response RPC handler signature.
@@ -605,22 +526,14 @@ final class MicroserviceApplication {
     if (_initialized) return;
     _rootScope = await _container.initialize(entrypoint);
 
-    final controllers = <(ModuleScope, Controller)>[];
-    for (final scope in _container.scopes) {
-      final mod = scope.module;
-      if (mod is! Module) continue;
-      if (mod.codecs.isNotEmpty) _codecs.registerAll(mod.codecs);
-      for (final raw in mod.controllers) {
-        final ctrl = switch (raw) {
-          final Controller c => c,
-          final ControllerFactory f => scope.instantiate(f),
-          _ => throw ArgumentError(
-            'Invalid controller "$raw" in module "${scope.debugName}".',
-          ),
-        };
-        controllers.add((scope, ctrl));
-      }
-    }
+    final moduleControllers = resolveModuleControllers(
+      container: _container,
+      codecs: _codecs,
+    );
+    final controllers = <(ModuleScope, Controller)>[
+      for (final (scope, _, resolved) in moduleControllers)
+        for (final ctrl in resolved) (scope, ctrl),
+    ];
 
     _dispatcher = MicroserviceDispatcher.fromControllers(
       controllers: controllers,
