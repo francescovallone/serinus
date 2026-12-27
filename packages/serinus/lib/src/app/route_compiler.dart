@@ -196,10 +196,7 @@ RouteCompilationResult compileApplicationRoutes({
     }
   }
 
-  return RouteCompilationResult(
-    routes: registered,
-    controllers: controllers,
-  );
+  return RouteCompilationResult(routes: registered, controllers: controllers);
 }
 
 Controller _resolveController(ModuleScope scope, Object rawController) {

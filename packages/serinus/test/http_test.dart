@@ -90,54 +90,63 @@ void main() {
   });
 
   group('HttpCookie (RFC 6265 / 6265bis)', () {
-    test('enforces __Host-, __Secure-, SameSite=None, and Partitioned rules', () {
-      expect(
-        () => HttpCookie('__Host-sid', 'abc', secure: false),
-        throwsArgumentError,
-      );
-      expect(
-        () => HttpCookie('__Host-sid', 'abc', secure: true, domain: 'ex.com'),
-        throwsArgumentError,
-      );
-      expect(
-        () => HttpCookie('__Host-sid', 'abc', secure: true, path: '/api'),
-        throwsArgumentError,
-      );
-      expect(
-        () => HttpCookie('a', '1', sameSite: SameSite.none, secure: false),
-        throwsArgumentError,
-      );
-      expect(
-        () => HttpCookie('a', '1', partitioned: true, secure: false),
-        throwsArgumentError,
-      );
+    test(
+      'enforces __Host-, __Secure-, SameSite=None, and Partitioned rules',
+      () {
+        expect(
+          () => HttpCookie('__Host-sid', 'abc', secure: false),
+          throwsArgumentError,
+        );
+        expect(
+          () => HttpCookie('__Host-sid', 'abc', secure: true, domain: 'ex.com'),
+          throwsArgumentError,
+        );
+        expect(
+          () => HttpCookie('__Host-sid', 'abc', secure: true, path: '/api'),
+          throwsArgumentError,
+        );
+        expect(
+          () => HttpCookie('a', '1', sameSite: SameSite.none, secure: false),
+          throwsArgumentError,
+        );
+        expect(
+          () => HttpCookie('a', '1', partitioned: true, secure: false),
+          throwsArgumentError,
+        );
 
-      final valid = HttpCookie(
-        '__Host-sid',
-        'xyz',
-        secure: true,
-        httpOnly: true,
-        sameSite: SameSite.lax,
-        partitioned: true,
-      );
-      expect(
-        valid.toSetCookieHeader(),
-        '__Host-sid=xyz; Path=/; Secure; HttpOnly; SameSite=Lax; Partitioned',
-      );
-    });
+        final valid = HttpCookie(
+          '__Host-sid',
+          'xyz',
+          secure: true,
+          httpOnly: true,
+          sameSite: SameSite.lax,
+          partitioned: true,
+        );
+        expect(
+          valid.toSetCookieHeader(),
+          '__Host-sid=xyz; Path=/; Secure; HttpOnly; SameSite=Lax; Partitioned',
+        );
+      },
+    );
   });
 
   group('ContentDisposition (RFC 6266 / 5987)', () {
-    test('formats unquoted percent-encoded UTF-8 filename* + ASCII fallback', () {
-      final cd = ContentDisposition.attachment(filename: 'résumé 2026.pdf');
-      final header = cd.toHeaderValue();
-      expect(header, contains('filename="r_sum_ 2026.pdf"'));
-      expect(header, contains("filename*=UTF-8''r%C3%A9sum%C3%A9%202026.pdf"));
-      expect(header, isNot(contains('filename*=UTF-8\'\'"')));
+    test(
+      'formats unquoted percent-encoded UTF-8 filename* + ASCII fallback',
+      () {
+        final cd = ContentDisposition.attachment(filename: 'résumé 2026.pdf');
+        final header = cd.toHeaderValue();
+        expect(header, contains('filename="r_sum_ 2026.pdf"'));
+        expect(
+          header,
+          contains("filename*=UTF-8''r%C3%A9sum%C3%A9%202026.pdf"),
+        );
+        expect(header, isNot(contains('filename*=UTF-8\'\'"')));
 
-      final parsed = ContentDisposition.tryParse(header);
-      expect(parsed?.filename, 'résumé 2026.pdf');
-    });
+        final parsed = ContentDisposition.tryParse(header);
+        expect(parsed?.filename, 'résumé 2026.pdf');
+      },
+    );
   });
 
   group('Conditional Requests & Ranges (RFC 9110 §13-14)', () {
@@ -192,15 +201,24 @@ void main() {
     test('evaluates byte ranges including open-ended, suffix, and 416', () {
       final p1 = evaluateByteRange(rangeHeader: 'bytes=0-9', totalLength: 100);
       expect(p1, isA<PartialRangeResult>());
-      expect((p1 as PartialRangeResult).range.toContentRangeHeader(), 'bytes 0-9/100');
+      expect(
+        (p1 as PartialRangeResult).range.toContentRangeHeader(),
+        'bytes 0-9/100',
+      );
 
       final p2 = evaluateByteRange(rangeHeader: 'bytes=-20', totalLength: 100);
       expect((p2 as PartialRangeResult).range.start, 80);
       expect(p2.range.end, 99);
 
-      final p3 = evaluateByteRange(rangeHeader: 'bytes=500-600', totalLength: 100);
+      final p3 = evaluateByteRange(
+        rangeHeader: 'bytes=500-600',
+        totalLength: 100,
+      );
       expect(p3, isA<UnsatisfiableRangeResult>());
-      expect((p3 as UnsatisfiableRangeResult).toContentRangeHeader(), 'bytes */100');
+      expect(
+        (p3 as UnsatisfiableRangeResult).toContentRangeHeader(),
+        'bytes */100',
+      );
     });
   });
 
@@ -263,10 +281,7 @@ void main() {
 
     test('enforces maxBodySize on streamed bodies AND multipart uploads', () async {
       final oversized = RequestBody.stream(
-        Stream<Uint8List>.fromIterable([
-          Uint8List(60),
-          Uint8List(60),
-        ]),
+        Stream<Uint8List>.fromIterable([Uint8List(60), Uint8List(60)]),
         headers: Headers.empty,
         maxBytes: 100,
       );
@@ -296,89 +311,97 @@ void main() {
       );
     });
 
-    test('parses multi-value multipart fields and RFC 5987 filenames', () async {
-      const boundary = '----SerinusBoundary';
-      final payload =
-          '--$boundary\r\n'
-          'Content-Disposition: form-data; name="tag"\r\n\r\n'
-          'dart\r\n'
-          '--$boundary\r\n'
-          'Content-Disposition: form-data; name="tag"\r\n\r\n'
-          'http\r\n'
-          '--$boundary\r\n'
-          "Content-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"; filename*=UTF-8''caff%C3%A8.txt\r\n"
-          'Content-Type: text/plain\r\n\r\n'
-          'hello\r\n'
-          '--$boundary--\r\n';
+    test(
+      'parses multi-value multipart fields and RFC 5987 filenames',
+      () async {
+        const boundary = '----SerinusBoundary';
+        final payload =
+            '--$boundary\r\n'
+            'Content-Disposition: form-data; name="tag"\r\n\r\n'
+            'dart\r\n'
+            '--$boundary\r\n'
+            'Content-Disposition: form-data; name="tag"\r\n\r\n'
+            'http\r\n'
+            '--$boundary\r\n'
+            "Content-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"; filename*=UTF-8''caff%C3%A8.txt\r\n"
+            'Content-Type: text/plain\r\n\r\n'
+            'hello\r\n'
+            '--$boundary--\r\n';
 
-      final body = RequestBody.bytes(
-        utf8.encode(payload),
-        headers: Headers.from({
-          'content-type': 'multipart/form-data; boundary=$boundary',
-        }),
-      );
-      final form = await body.readMultipartFormData();
-      expect(form.fields['tag'], ['dart', 'http']);
-      expect(form.file('doc')?.filename, 'caffè.txt');
-      expect(utf8.decode(form.file('doc')!.bytes), 'hello');
-    });
+        final body = RequestBody.bytes(
+          utf8.encode(payload),
+          headers: Headers.from({
+            'content-type': 'multipart/form-data; boundary=$boundary',
+          }),
+        );
+        final form = await body.readMultipartFormData();
+        expect(form.fields['tag'], ['dart', 'http']);
+        expect(form.file('doc')?.filename, 'caffè.txt');
+        expect(utf8.decode(form.file('doc')!.bytes), 'hello');
+      },
+    );
   });
 
   group('InMemoryHttpEngine', () {
-    test('handles UTF-8 Content-Length, HEAD, redirects with cookies, and panics', () async {
-      final engine = InMemoryHttpEngine();
-      await engine.start((req) {
-        if (req.rawPath == '/utf8') {
-          return Response.text('héllo 🚀');
-        }
-        if (req.rawPath == '/login') {
-          return Response.redirect(
-            '/home',
-            cookies: [HttpCookie('sid', '123', httpOnly: true)],
-          );
-        }
-        if (req.rawPath == '/panic') {
-          throw StateError('boom');
-        }
-        return Response.noContent();
-      });
+    test(
+      'handles UTF-8 Content-Length, HEAD, redirects with cookies, and panics',
+      () async {
+        final engine = InMemoryHttpEngine();
+        await engine.start((req) {
+          if (req.rawPath == '/utf8') {
+            return Response.text('héllo 🚀');
+          }
+          if (req.rawPath == '/login') {
+            return Response.redirect(
+              '/home',
+              cookies: [HttpCookie('sid', '123', httpOnly: true)],
+            );
+          }
+          if (req.rawPath == '/panic') {
+            throw StateError('boom');
+          }
+          return Response.noContent();
+        });
 
-      final utf8Res = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('/utf8')),
-      );
-      // 'héllo 🚀' is 11 UTF-8 bytes, NOT 8 UTF-16 code units!
-      expect(utf8Res.bodyBytes.length, 11);
-      expect(utf8Res.headers['content-length'], '11');
+        final utf8Res = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/utf8')),
+        );
+        // 'héllo 🚀' is 11 UTF-8 bytes, NOT 8 UTF-16 code units!
+        expect(utf8Res.bodyBytes.length, 11);
+        expect(utf8Res.headers['content-length'], '11');
 
-      final headRes = await engine.dispatch(
-        Request(method: HttpMethod.head, uri: Uri.parse('/utf8')),
-      );
-      expect(headRes.bodyBytes, isEmpty);
-      expect(headRes.headers['content-length'], '11');
+        final headRes = await engine.dispatch(
+          Request(method: HttpMethod.head, uri: Uri.parse('/utf8')),
+        );
+        expect(headRes.bodyBytes, isEmpty);
+        expect(headRes.headers['content-length'], '11');
 
-      final redir = await engine.dispatch(
-        Request(method: HttpMethod.post, uri: Uri.parse('/login')),
-      );
-      expect(redir.status, StatusCode.found);
-      expect(redir.headers['location'], '/home');
-      expect(redir.headers.all('set-cookie').first, contains('sid=123'));
+        final redir = await engine.dispatch(
+          Request(method: HttpMethod.post, uri: Uri.parse('/login')),
+        );
+        expect(redir.status, StatusCode.found);
+        expect(redir.headers['location'], '/home');
+        expect(redir.headers.all('set-cookie').first, contains('sid=123'));
 
-      final panic = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('/panic')),
-      );
-      expect(panic.status, StatusCode.internalServerError);
-      expect(panic.headers.contentType?.mimeType, 'application/problem+json');
-      final json = panic.bodyJson as Map<String, Object?>;
-      expect(json['status'], 500);
-      expect(json['detail'], isNot(contains('boom'))); // Redacted in prod!
+        final panic = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/panic')),
+        );
+        expect(panic.status, StatusCode.internalServerError);
+        expect(panic.headers.contentType?.mimeType, 'application/problem+json');
+        final json = panic.bodyJson as Map<String, Object?>;
+        expect(json['status'], 500);
+        expect(json['detail'], isNot(contains('boom'))); // Redacted in prod!
 
-      await engine.close();
-    });
+        await engine.close();
+      },
+    );
   });
 
   group('DartIoHttpEngine & fileResponse (Real TCP)', () {
     test('serves UTF-8, isolates panics, supports Range/304/HEAD files, and drains gracefully', () async {
-      final tempDir = await io.Directory.systemTemp.createTemp('serinus_http_test_');
+      final tempDir = await io.Directory.systemTemp.createTemp(
+        'serinus_http_test_',
+      );
       final sampleFile = io.File('${tempDir.path}/hello.txt');
       await sampleFile.writeAsString('0123456789ABCDEF');
 
@@ -407,7 +430,10 @@ void main() {
         final panicReq = await client.get('127.0.0.1', engine.port, '/panic');
         final panicRes = await panicReq.close();
         expect(panicRes.statusCode, 500);
-        expect(panicRes.headers.contentType?.mimeType, 'application/problem+json');
+        expect(
+          panicRes.headers.contentType?.mimeType,
+          'application/problem+json',
+        );
         await panicRes.drain<void>();
 
         // Server still healthy after panic!
@@ -422,7 +448,10 @@ void main() {
         expect(fRes.statusCode, 200);
         expect(fRes.headers.value('x-content-type-options'), 'nosniff');
         expect(fRes.headers.value('accept-ranges'), 'bytes');
-        expect(fRes.headers.value('content-disposition'), contains("filename*=UTF-8''caff%C3%A8.txt"));
+        expect(
+          fRes.headers.value('content-disposition'),
+          contains("filename*=UTF-8''caff%C3%A8.txt"),
+        );
         final etag = fRes.headers.value('etag');
         expect(etag, isNotNull);
         expect(await utf8.decodeStream(fRes), '0123456789ABCDEF');
@@ -459,7 +488,9 @@ void main() {
         }();
         await slowStarted.future;
 
-        final closeFuture = engine.close(drainTimeout: const Duration(seconds: 5));
+        final closeFuture = engine.close(
+          drainTimeout: const Duration(seconds: 5),
+        );
         expect(engine.isRunning, isFalse);
         releaseSlow.complete();
 
@@ -485,7 +516,9 @@ void main() {
       signal.throwIfAborted(); // no-op
 
       final received = <Object?>[];
-      final disposeRemoved = signal.addListener((r) => received.add('removed:$r'));
+      final disposeRemoved = signal.addListener(
+        (r) => received.add('removed:$r'),
+      );
       signal.addListener((r) => received.add(r));
       disposeRemoved();
 
@@ -509,7 +542,9 @@ void main() {
     });
 
     test('AbortSignal.aborted, AbortSignal.timeout, and AbortSignal.any compose cleanly', () async {
-      final preAborted = AbortSignal.aborted(const TimeoutAbortException(Duration(seconds: 1)));
+      final preAborted = AbortSignal.aborted(
+        const TimeoutAbortException(Duration(seconds: 1)),
+      );
       expect(preAborted.isAborted, isTrue);
       expect(preAborted.throwIfAborted, throwsA(isA<TimeoutAbortException>()));
 
@@ -520,7 +555,11 @@ void main() {
 
       final c1 = AbortController();
       final c2 = AbortController();
-      final combined = AbortSignal.any([AbortSignal.never, c1.signal, c2.signal]);
+      final combined = AbortSignal.any([
+        AbortSignal.never,
+        c1.signal,
+        c2.signal,
+      ]);
       expect(combined.isAborted, isFalse);
 
       c2.abort('second-won');
@@ -549,7 +588,9 @@ void main() {
       await started.future;
 
       await engine.close(drainTimeout: const Duration(milliseconds: 30));
-      final reason = await signalAborted.future.timeout(const Duration(seconds: 2));
+      final reason = await signalAborted.future.timeout(
+        const Duration(seconds: 2),
+      );
       expect(reason, isA<AbortException>());
       await socket.close();
     });
@@ -616,10 +657,16 @@ void main() {
 
       // Oversized streaming body rejects with 413 and cancels upstream
       var cancelled = false;
-      final ctrl = StreamController<Uint8List>(onCancel: () {
-        cancelled = true;
-      });
-      final b3 = RequestBody.stream(ctrl.stream, headers: Headers.empty, maxBytes: 4);
+      final ctrl = StreamController<Uint8List>(
+        onCancel: () {
+          cancelled = true;
+        },
+      );
+      final b3 = RequestBody.stream(
+        ctrl.stream,
+        headers: Headers.empty,
+        maxBytes: 4,
+      );
       final future = b3.bytes();
       ctrl.add(Uint8List.fromList([1, 2, 3, 4, 5]));
       await expectLater(future, throwsA(isA<ContentTooLargeException>()));

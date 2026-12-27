@@ -75,11 +75,8 @@ sealed class ProviderBinding<T> {
 final class ValueBinding<T> extends ProviderBinding<T> {
   final T value;
 
-  const ValueBinding({
-    required super.key,
-    required this.value,
-    super.onDispose,
-  }) : super(lifetime: ProviderLifetime.singleton);
+  const ValueBinding({required super.key, required this.value, super.onDispose})
+    : super(lifetime: ProviderLifetime.singleton);
 }
 
 /// Binds a synchronous factory function with configurable [lifetime].
@@ -114,10 +111,8 @@ final class AliasBinding<TBase, TImpl extends TBase>
     extends ProviderBinding<TBase> {
   final InjectionKey<TImpl> targetKey;
 
-  const AliasBinding({
-    required super.key,
-    required this.targetKey,
-  }) : super(lifetime: ProviderLifetime.singleton);
+  const AliasBinding({required super.key, required this.targetKey})
+    : super(lifetime: ProviderLifetime.singleton);
 }
 
 /// Optional marker base class for v2-style `class MyService extends Provider`

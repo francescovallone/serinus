@@ -31,13 +31,7 @@ final class ServerEvent {
   /// Optional comment line (`: ...`), commonly used for keep-alive heartbeats.
   final String? comment;
 
-  ServerEvent({
-    this.data,
-    this.id,
-    this.event,
-    this.retry,
-    this.comment,
-  }) {
+  ServerEvent({this.data, this.id, this.event, this.retry, this.comment}) {
     if (id != null && id!.contains('\u0000')) {
       throw ArgumentError.value(
         id,

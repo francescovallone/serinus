@@ -4,6 +4,7 @@ import 'dart:io' as io;
 import 'dart:isolate';
 
 import 'package:meta/meta.dart';
+
 import '../../io.dart';
 
 /// Configuration passed into each worker isolate spawned by [serveCluster].
@@ -58,8 +59,9 @@ final class ClusterWorkerConfig<TConfig> {
 ///
 /// Must be a top-level or static function (cannot close over non-sendable
 /// services like DB pools, sockets, or already-constructed providers).
-typedef ClusterAppBuilder<TConfig> =
-    FutureOr<SerinusApplication> Function(ClusterWorkerConfig<TConfig> config);
+typedef ClusterAppBuilder<TConfig> = FutureOr<SerinusApplication> Function(
+  ClusterWorkerConfig<TConfig> config,
+);
 
 /// Running multi-isolate Serinus cluster handle.
 final class SerinusCluster {
@@ -85,9 +87,7 @@ final class SerinusCluster {
     if (_closed) return;
     _closed = true;
 
-    await Future.wait(
-      _workers.map((w) => w.shutdown(drainTimeout)),
-    );
+    await Future.wait(_workers.map((w) => w.shutdown(drainTimeout)));
   }
 }
 
@@ -157,11 +157,7 @@ Future<SerinusCluster> serveCluster<TConfig>(
     rethrow;
   }
 
-  return SerinusCluster._(
-    workers: workers,
-    host: host,
-    port: resolvedPort,
-  );
+  return SerinusCluster._(workers: workers, host: host, port: resolvedPort);
 }
 
 Future<(_WorkerHandle, int)> _spawnWorker<TConfig>({
@@ -199,10 +195,12 @@ Future<(_WorkerHandle, int)> _spawnWorker<TConfig>({
     ]);
     readyPort.close();
     if (first is _WorkerReady) {
-      unawaited(exited.future.whenComplete(() {
-        exitSub.cancel();
-        exitPort.close();
-      }));
+      unawaited(
+        exited.future.whenComplete(() {
+          exitSub.cancel();
+          exitPort.close();
+        }),
+      );
       return (
         _WorkerHandle(
           isolate: isolate,

@@ -84,11 +84,7 @@ final class ValidationIssue {
   final String message;
   final String? code;
 
-  const ValidationIssue({
-    required this.path,
-    required this.message,
-    this.code,
-  });
+  const ValidationIssue({required this.path, required this.message, this.code});
 
   Map<String, Object?> toJson() => <String, Object?>{
     'path': path,
@@ -134,14 +130,8 @@ class HttpException implements Exception {
 }
 
 final class BadRequestException extends HttpException {
-  const BadRequestException([
-    String message = 'Bad Request',
-    Object? cause,
-  ]) : super(
-         status: StatusCode.badRequest,
-         message: message,
-         cause: cause,
-       );
+  const BadRequestException([String message = 'Bad Request', Object? cause])
+    : super(status: StatusCode.badRequest, message: message, cause: cause);
 }
 
 final class UnauthorizedException extends HttpException {
@@ -181,7 +171,9 @@ final class MethodNotAllowedException extends HttpException {
          headers: allowedMethods.isEmpty
              ? Headers.empty
              : Headers.from({
-                 HeaderNames.allow: allowedMethods.map((m) => m.value).join(', '),
+                 HeaderNames.allow: allowedMethods
+                     .map((m) => m.value)
+                     .join(', '),
                }),
        );
 }
@@ -218,7 +210,8 @@ final class ContentTooLargeException extends HttpException {
   ContentTooLargeException({this.maxBytes, String? message})
     : super(
         status: StatusCode.contentTooLarge,
-        message: message ??
+        message:
+            message ??
             (maxBytes != null
                 ? 'Request body exceeds maximum allowed size of $maxBytes bytes'
                 : 'Content Too Large'),
@@ -255,7 +248,9 @@ final class UnprocessableContentException extends HttpException {
          status: StatusCode.unprocessableContent,
          extensions: issues.isEmpty
              ? const {}
-             : {'errors': [for (final i in issues) i.toJson()]},
+             : {
+                 'errors': [for (final i in issues) i.toJson()],
+               },
        );
 }
 

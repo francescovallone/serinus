@@ -70,7 +70,8 @@ Future<Response> fileResponse(
   }
 
   // Determine MediaType (safe application/octet-stream fallback, never text/plain)
-  final resolvedType = contentType ?? DownloadableFile.detectMediaType(file.path);
+  final resolvedType =
+      contentType ?? DownloadableFile.detectMediaType(file.path);
 
   final mutable = headers.toMutable();
   mutable.setIfAbsent(HeaderNames.contentType, resolvedType.toHeaderValue());
@@ -86,7 +87,8 @@ Future<Response> fileResponse(
     mutable.setIfAbsent(HeaderNames.acceptRanges, 'bytes');
   }
 
-  final effectiveDisp = disposition ??
+  final effectiveDisp =
+      disposition ??
       (downloadFilename != null
           ? ContentDisposition.attachment(filename: downloadFilename)
           : null);

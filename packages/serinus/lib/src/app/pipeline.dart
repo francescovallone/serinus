@@ -20,8 +20,10 @@ typedef RouteHandler = FutureOr<Response> Function(RequestContext<Object?> ctx);
 /// decoders, and the route handler, returning the resulting [Response] so the
 /// middleware can inspect/modify headers, log timing, catch errors, or
 /// short-circuit BEFORE body reading!
-typedef MiddlewareFn =
-    FutureOr<Response> Function(RequestContext<Object?> ctx, Next next);
+typedef MiddlewareFn = FutureOr<Response> Function(
+  RequestContext<Object?> ctx,
+  Next next,
+);
 
 /// Stateless OOP onion middleware class (compiles directly to [MiddlewareFn]).
 abstract class Middleware {
@@ -206,10 +208,7 @@ abstract class Hook {
       return resHook != null ? resHook.onResponse(ctx, response) : response;
     }
 
-    FutureOr<Response> runDownstream(
-      RequestContext<Object?> ctx,
-      Next next,
-    ) {
+    FutureOr<Response> runDownstream(RequestContext<Object?> ctx, Next next) {
       final result = next(ctx);
       if (result is Future<Response>) {
         if (resHook == null) {
@@ -311,10 +310,7 @@ mixin OnAfterHandle on Hook {
 
 /// Runs on the unwind path for BOTH successful and error responses.
 mixin OnResponse on Hook {
-  FutureOr<Response> onResponse(
-    RequestContext<Object?> ctx,
-    Response response,
-  );
+  FutureOr<Response> onResponse(RequestContext<Object?> ctx, Response response);
 }
 
 // =============================================================================
@@ -346,7 +342,9 @@ RouteHandler compileRoutePipeline({
   // so outer CORS, tracing, rate-limit, and logging headers ALWAYS attach to
   // filtered error responses too!
   if (exceptionFilters.isNotEmpty) {
-    final filters = List<ExceptionFilter<Object>>.unmodifiable(exceptionFilters);
+    final filters = List<ExceptionFilter<Object>>.unmodifiable(
+      exceptionFilters,
+    );
     final inner = pipeline;
     pipeline = (ctx) {
       try {

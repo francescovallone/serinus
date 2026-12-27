@@ -80,7 +80,8 @@ final class SerinusApplication {
   RouteHandler? _notFoundPipeline;
   RouteHandler? _unmatchedPipeline;
   MicroserviceDispatcher? _microserviceDispatcher;
-  platform.WebSocketMountHandle _wsHandle = const platform.WebSocketMountHandle();
+  platform.WebSocketMountHandle _wsHandle =
+      const platform.WebSocketMountHandle();
 
   bool _initialized = false;
   bool _hasRequestScopedProviders = false;
@@ -101,7 +102,8 @@ final class SerinusApplication {
     Logger? logger,
     this._viewEngine,
     this._tracer,
-  }) : engine = engine ?? platform.createDefaultHttpEngine(jsonCodec: jsonCodec),
+  }) : engine =
+           engine ?? platform.createDefaultHttpEngine(jsonCodec: jsonCodec),
        logger = logger ?? ConsoleLogger(),
        _container = DiContainer(overrides: overrides),
        _codecs = CodecRegistry(codecs, jsonCodec);
@@ -540,16 +542,18 @@ final class SerinusApplication {
     try {
       final result = pipeline(ctx);
       if (result is Future<Response>) {
-        return result.then(
-          (res) {
-            _finishSpanSuccess(span, res);
-            return res;
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            _finishSpanError(span, error, stackTrace);
-            Error.throwWithStackTrace(error, stackTrace);
-          },
-        ).whenComplete(ctx.dispose);
+        return result
+            .then(
+              (res) {
+                _finishSpanSuccess(span, res);
+                return res;
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                _finishSpanError(span, error, stackTrace);
+                Error.throwWithStackTrace(error, stackTrace);
+              },
+            )
+            .whenComplete(ctx.dispose);
       }
       _finishSpanSuccess(span, result);
       final cleanup = ctx.dispose();

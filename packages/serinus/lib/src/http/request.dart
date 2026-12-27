@@ -59,15 +59,13 @@ final class Request {
 
   /// Underlying peer connection info (lazily resolved when constructed with
   /// [Request.backed]).
-  ConnectionInfo get connectionInfo =>
-      _connectionInfo ??=
-          _backing?.buildConnectionInfo() ?? const ConnectionInfo();
+  ConnectionInfo get connectionInfo => _connectionInfo ??=
+      _backing?.buildConnectionInfo() ?? const ConnectionInfo();
 
   /// Lazy, bounded request body (lazily created on first access when
   /// constructed with [Request.backed]).
-  RequestBody get body =>
-      _body ??=
-          _backing?.buildBody(headers) ?? RequestBody.empty(headers: headers);
+  RequestBody get body => _body ??=
+      _backing?.buildBody(headers) ?? RequestBody.empty(headers: headers);
 
   /// Cancellation signal for this request (Web Standards / WinterCG
   /// `AbortSignal` equivalent).
@@ -134,7 +132,10 @@ final class Request {
 
   /// Parsed RFC 9110 `Host` header (IPv6-safe), falling back to URI host.
   HostHeader? get hostHeader =>
-      headers.host ?? (uri.host.isNotEmpty ? HostHeader(uri.host, uri.hasPort ? uri.port : null) : null);
+      headers.host ??
+      (uri.host.isNotEmpty
+          ? HostHeader(uri.host, uri.hasPort ? uri.port : null)
+          : null);
 
   /// Effective hostname from the `Host` header (brackets stripped for IPv6),
   /// NOT the server bind address (`0.0.0.0`).
@@ -171,17 +172,15 @@ final class Request {
 
   /// All values for each request cookie preserving duplicate names (RFC 6265),
   /// lazily cached.
-  Map<String, List<String>> get cookiesAll => _cookiesAll ??= headers.cookiesAll;
+  Map<String, List<String>> get cookiesAll =>
+      _cookiesAll ??= headers.cookiesAll;
 
   /// `Last-Event-ID` header for SSE reconnection (WHATWG §9.2).
   String? get lastEventId => headers.first(HeaderNames.lastEventId);
 
   /// Evaluates RFC 9110 §13.2.2 conditional preconditions against [etag] and/or
   /// [lastModified].
-  PreconditionResult evaluateConditional({
-    ETag? etag,
-    DateTime? lastModified,
-  }) {
+  PreconditionResult evaluateConditional({ETag? etag, DateTime? lastModified}) {
     return evaluatePreconditions(
       method: method,
       currentETag: etag,

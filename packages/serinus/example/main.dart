@@ -44,10 +44,8 @@ final class CreateUserDto {
 
   const CreateUserDto({required this.email, required this.age});
 
-  factory CreateUserDto.fromJson(Map<String, Object?> json) => CreateUserDto(
-    email: json['email'] as String,
-    age: json['age'] as int,
-  );
+  factory CreateUserDto.fromJson(Map<String, Object?> json) =>
+      CreateUserDto(email: json['email'] as String, age: json['age'] as int);
 
   static void validate(CreateUserDto dto) {
     final issues = <ValidationIssue>[
@@ -159,12 +157,15 @@ final class DomainErrorFilter extends ExceptionFilter<DomainError> {
 
 final class HealthController extends Controller {
   HealthController() : super('/health') {
-    onStatic(const Route.get('/', versions: [versionNeutral]), {'status': 'ok'});
+    onStatic(const Route.get('/', versions: [versionNeutral]), {
+      'status': 'ok',
+    });
   }
 }
 
 final class UsersController extends Controller {
-  final UserRepo users = inject(); // new DI system allows zero boilerplate in controllers!
+  final UserRepo users =
+      inject(); // new DI system allows zero boilerplate in controllers!
 
   UsersController() : super('/users') {
     get('/:id(\\d+)', _getUser);
@@ -231,10 +232,7 @@ final class UsersModule extends Module {
 final class AppModule extends Module {
   AppModule()
     : super(
-        imports: [
-          DatabaseModule.forRoot('memory://primary'),
-          UsersModule(),
-        ],
+        imports: [DatabaseModule.forRoot('memory://primary'), UsersModule()],
         controllers: [HealthController.new],
       );
 }
@@ -266,7 +264,9 @@ Future<void> main(List<String> args) async {
     final health = await inMemory.dispatch(
       Request(method: .get, uri: Uri.parse('/health')),
     );
-    io.stdout.writeln('GET /health -> ${health.status.code} ${health.bodyText}');
+    io.stdout.writeln(
+      'GET /health -> ${health.status.code} ${health.bodyText}',
+    );
 
     final user = await inMemory.dispatch(
       Request(method: .get, uri: Uri.parse('/api/v1/users/1')),

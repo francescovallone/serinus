@@ -46,36 +46,28 @@ final class MediaType {
   }
 
   // Canonical constants
-  static const MediaType json = MediaType._(
-    'application',
-    'json',
-    {'charset': 'utf-8'},
-  );
+  static const MediaType json = MediaType._('application', 'json', {
+    'charset': 'utf-8',
+  });
   static const MediaType problemJson = MediaType._(
     'application',
     'problem+json',
     {'charset': 'utf-8'},
   );
-  static const MediaType textPlain = MediaType._(
-    'text',
-    'plain',
-    {'charset': 'utf-8'},
-  );
-  static const MediaType textHtml = MediaType._(
-    'text',
-    'html',
-    {'charset': 'utf-8'},
-  );
+  static const MediaType textPlain = MediaType._('text', 'plain', {
+    'charset': 'utf-8',
+  });
+  static const MediaType textHtml = MediaType._('text', 'html', {
+    'charset': 'utf-8',
+  });
   static const MediaType octetStream = MediaType._(
     'application',
     'octet-stream',
     {},
   );
-  static const MediaType eventStream = MediaType._(
-    'text',
-    'event-stream',
-    {'charset': 'utf-8'},
-  );
+  static const MediaType eventStream = MediaType._('text', 'event-stream', {
+    'charset': 'utf-8',
+  });
   static const MediaType formUrlEncoded = MediaType._(
     'application',
     'x-www-form-urlencoded',
@@ -86,16 +78,12 @@ final class MediaType {
     'form-data',
     {},
   );
-  static const MediaType yaml = MediaType._(
-    'application',
-    'yaml',
-    {'charset': 'utf-8'},
-  );
-  static const MediaType xml = MediaType._(
-    'application',
-    'xml',
-    {'charset': 'utf-8'},
-  );
+  static const MediaType yaml = MediaType._('application', 'yaml', {
+    'charset': 'utf-8',
+  });
+  static const MediaType xml = MediaType._('application', 'xml', {
+    'charset': 'utf-8',
+  });
   static const MediaType any = MediaType._('*', '*', {});
 
   /// Parses an RFC 9110 `media-type` header value.
@@ -115,10 +103,8 @@ final class MediaType {
     if (trimmed.isEmpty) return null;
 
     final semiIndex = trimmed.indexOf(';');
-    final essence = (semiIndex == -1
-            ? trimmed
-            : trimmed.substring(0, semiIndex))
-        .trim();
+    final essence =
+        (semiIndex == -1 ? trimmed : trimmed.substring(0, semiIndex)).trim();
     final slashIndex = essence.indexOf('/');
     if (slashIndex <= 0 ||
         slashIndex == essence.length - 1 ||
@@ -157,7 +143,8 @@ final class MediaType {
 
     while (i < len) {
       // Skip whitespace and stray semicolons
-      while (i < len && (raw.codeUnitAt(i) <= 0x20 || raw.codeUnitAt(i) == 0x3B)) {
+      while (i < len &&
+          (raw.codeUnitAt(i) <= 0x20 || raw.codeUnitAt(i) == 0x3B)) {
         i++;
       }
       if (i >= len) break;
@@ -233,8 +220,7 @@ final class MediaType {
   /// Whether this is `application/json` or a `+json` structured syntax suffix
   /// (e.g. `application/problem+json`, `application/vnd.api+json`).
   bool get isJson =>
-      (type == 'application' && subtype == 'json') ||
-      subtype.endsWith('+json');
+      (type == 'application' && subtype == 'json') || subtype.endsWith('+json');
 
   bool get isText => type == 'text';
   bool get isMultipart => type == 'multipart';

@@ -1,4 +1,5 @@
 import 'package:meta/meta.dart';
+
 import '../../http.dart';
 
 import 'atlas.dart';
@@ -27,10 +28,7 @@ sealed class VersioningStrategy {
 final class UriVersioning extends VersioningStrategy {
   final String prefix;
 
-  const UriVersioning({
-    this.prefix = 'v',
-    super.defaultVersion,
-  });
+  const UriVersioning({this.prefix = 'v', super.defaultVersion});
 
   /// Formats [version] as a URI segment (e.g. `v1`).
   String formatSegment(String version) => '$prefix$version';
@@ -41,10 +39,7 @@ final class UriVersioning extends VersioningStrategy {
 final class HeaderVersioning extends VersioningStrategy {
   final String header;
 
-  const HeaderVersioning({
-    required this.header,
-    super.defaultVersion,
-  });
+  const HeaderVersioning({required this.header, super.defaultVersion});
 
   @override
   String? extractVersion(Request request) {
@@ -59,10 +54,7 @@ final class HeaderVersioning extends VersioningStrategy {
 final class MediaTypeVersioning extends VersioningStrategy {
   final String parameterName;
 
-  const MediaTypeVersioning({
-    this.parameterName = 'v',
-    super.defaultVersion,
-  });
+  const MediaTypeVersioning({this.parameterName = 'v', super.defaultVersion});
 
   @override
   String? extractVersion(Request request) {
@@ -82,15 +74,14 @@ final class MediaTypeVersioning extends VersioningStrategy {
 final class CustomVersioning extends VersioningStrategy {
   final String? Function(Request request) extractor;
 
-  const CustomVersioning({
-    required this.extractor,
-    super.defaultVersion,
-  });
+  const CustomVersioning({required this.extractor, super.defaultVersion});
 
   @override
   String? extractVersion(Request request) {
     final extracted = extractor(request)?.trim();
-    return (extracted == null || extracted.isEmpty) ? defaultVersion : extracted;
+    return (extracted == null || extracted.isEmpty)
+        ? defaultVersion
+        : extracted;
   }
 }
 
@@ -100,10 +91,7 @@ final class GlobalPrefix {
   final String prefix;
   final List<String> exclude;
 
-  const GlobalPrefix(
-    this.prefix, {
-    this.exclude = const [],
-  });
+  const GlobalPrefix(this.prefix, {this.exclude = const []});
 
   /// Normalized prefix without trailing slash (e.g. `'/api'`).
   String get normalizedPrefix {
@@ -185,7 +173,8 @@ final class VersionedRouter<T> {
     List<String>? versions,
   }) {
     final strategy = versioning;
-    final effectiveVersions = versions ??
+    final effectiveVersions =
+        versions ??
         (strategy?.defaultVersion != null
             ? [strategy!.defaultVersion!]
             : const <String>[]);

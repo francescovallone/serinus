@@ -1,4 +1,5 @@
- import 'package:meta/meta.dart';
+import 'package:meta/meta.dart';
+
 import '../../http.dart';
 
 import 'path_normalizer.dart';
@@ -290,7 +291,9 @@ final class AtlasRouter<T> {
         if (normStatic != null) {
           final direct = normStatic.direct.get(method);
           if (direct != null) return direct;
-          if (method == HttpMethod.head && autoHead && normStatic.headFallback != null) {
+          if (method == HttpMethod.head &&
+              autoHead &&
+              normStatic.headFallback != null) {
             return normStatic.headFallback!;
           }
         }
@@ -325,7 +328,9 @@ final class AtlasRouter<T> {
     if (staticEntry != null) {
       final direct = staticEntry.direct.get(method);
       if (direct != null) return direct;
-      if (method == HttpMethod.head && autoHead && staticEntry.headFallback != null) {
+      if (method == HttpMethod.head &&
+          autoHead &&
+          staticEntry.headFallback != null) {
         return staticEntry.headFallback!;
       }
     }
@@ -418,7 +423,10 @@ final class AtlasRouter<T> {
     }
 
     if (!state.isAllowEmpty) {
-      final allowed = _buildAllowedList(state.allowStandardMask, state.allowCustom);
+      final allowed = _buildAllowedList(
+        state.allowStandardMask,
+        state.allowCustom,
+      );
       if (method == HttpMethod.options && autoOptions) {
         return OptionsRoute<T>(allowed);
       }
@@ -748,9 +756,9 @@ final class AtlasRouter<T> {
     final rawSegments = normalized == '/'
         ? const <String>[]
         : (hasTrailingSlash
-                ? normalized.substring(1, normalized.length - 1)
-                : normalized.substring(1))
-            .split('/');
+                  ? normalized.substring(1, normalized.length - 1)
+                  : normalized.substring(1))
+              .split('/');
 
     var current = _root;
     for (var i = 0; i < rawSegments.length; i++) {
@@ -882,7 +890,9 @@ final class AtlasRouter<T> {
           isOptional: optional,
         );
       }
-      throw ArgumentError('Invalid angle-bracket parameter segment: "$segment"');
+      throw ArgumentError(
+        'Invalid angle-bracket parameter segment: "$segment"',
+      );
     }
     return _StaticSegmentSpec(segment);
   }
@@ -969,10 +979,7 @@ final class _MatchState<T> {
       return prev;
     }
     // Promote to Map on 2nd distinct parameter
-    params = <String, String>{
-      existingKey: _singleValue!,
-      key: value,
-    };
+    params = <String, String>{existingKey: _singleValue!, key: value};
     _singleKey = null;
     _singleValue = null;
     return null;

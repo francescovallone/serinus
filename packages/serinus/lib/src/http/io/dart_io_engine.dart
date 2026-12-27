@@ -273,11 +273,7 @@ final class DartIoHttpEngine implements HttpEngine {
       _finishResponse(
         ioReq,
         request,
-        Response.fromException(
-          error,
-          instance: instance,
-          codec: jsonCodec,
-        ),
+        Response.fromException(error, instance: instance, codec: jsonCodec),
         backing?.abortController,
       );
       return;
@@ -411,7 +407,12 @@ final class DartIoHttpEngine implements HttpEngine {
         _closeAndComplete(ioRes, abortController);
       case StreamBody():
         unawaited(
-          _writeStreamAndComplete(ioRes, body, hasContentLength, abortController),
+          _writeStreamAndComplete(
+            ioRes,
+            body,
+            hasContentLength,
+            abortController,
+          ),
         );
     }
   }
@@ -566,10 +567,8 @@ final class _DartIoRequestBacking implements RequestBacking, HeadersBacking {
   List<String>? lookupHeader(String lowerName) => _ioReq.headers[lowerName];
 
   @override
-  Map<String, List<String>> materializeHeaders() =>
-      _materializedHeaders ??= DartIoHttpEngine._extractHeadersMap(
-        _ioReq.headers,
-      );
+  Map<String, List<String>> materializeHeaders() => _materializedHeaders ??=
+      DartIoHttpEngine._extractHeadersMap(_ioReq.headers);
 
   void _onBodyStreamError(Object error) {
     abortController?.abort(AbortException('Request stream aborted', error));

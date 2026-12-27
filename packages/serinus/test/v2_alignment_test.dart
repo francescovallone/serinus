@@ -137,7 +137,11 @@ final class _HybridController extends Controller with RpcController {
     });
 
     onMessage('math.fail', (ctx) {
-      throw const RpcException('Division by zero', pattern: 'math.fail', code: 'DIV0');
+      throw const RpcException(
+        'Division by zero',
+        pattern: 'math.fail',
+        code: 'DIV0',
+      );
     });
 
     onEvent('audit.log', (ctx) {
@@ -169,26 +173,28 @@ final class _ScopedMiddlewareModule extends Module {
   @override
   void configure(MiddlewareConsumer consumer) {
     consumer
-      .apply([
-        (RequestContext<Object?> ctx, Next next) {
-          traceLog.add('admin-mw:${ctx.request.method.value}:${ctx.normalizedPath}');
-          return next(ctx);
-        },
-      ])
-      .exclude([
-        '/admin/public',
-        const MiddlewareRoute('/admin/stats', method: HttpMethod.post),
-      ])
-      .forRoutes(['/admin/*']);
+        .apply([
+          (RequestContext<Object?> ctx, Next next) {
+            traceLog.add(
+              'admin-mw:${ctx.request.method.value}:${ctx.normalizedPath}',
+            );
+            return next(ctx);
+          },
+        ])
+        .exclude([
+          '/admin/public',
+          const MiddlewareRoute('/admin/stats', method: HttpMethod.post),
+        ])
+        .forRoutes(['/admin/*']);
 
     consumer
-      .apply([
-        (RequestContext<Object?> ctx, Next next) {
-          traceLog.add('health-mw:${ctx.normalizedPath}');
-          return next(ctx);
-        },
-      ])
-      .forRoutes([_HealthController]);
+        .apply([
+          (RequestContext<Object?> ctx, Next next) {
+            traceLog.add('health-mw:${ctx.normalizedPath}');
+            return next(ctx);
+          },
+        ])
+        .forRoutes([_HealthController]);
   }
 }
 
@@ -220,10 +226,10 @@ final class _WsUpgradeFilter extends ExceptionFilter<UnauthorizedException> {
     RequestContext<Object?> ctx,
     UnauthorizedException exception,
     StackTrace stackTrace,
-  ) => Response.json(
-    {'custom': true, 'reason': exception.message},
-    status: StatusCode.unauthorized,
-  );
+  ) => Response.json({
+    'custom': true,
+    'reason': exception.message,
+  }, status: StatusCode.unauthorized);
 }
 
 final class _PrefixSerializer implements MessageSerializer<Object?> {
@@ -252,8 +258,9 @@ final class _GuardedGateway extends WebSocketGateway {
   List<Guard> get guards => const [_WsTokenGuard()];
 
   @override
-  List<ExceptionFilter<Object>> get exceptionFilters =>
-      const [_WsUpgradeFilter()];
+  List<ExceptionFilter<Object>> get exceptionFilters => const [
+    _WsUpgradeFilter(),
+  ];
 
   @override
   void onConnect(WebSocketConnection socket) {
@@ -279,7 +286,8 @@ final class _RequestIdentity {
   final Request req = inject();
   final RequestContext<Object?> ctx = inject();
 
-  String get summary => '${req.method.value}:${ctx.normalizedPath}:${req.headers['x-tenant'] ?? 'none'}';
+  String get summary =>
+      '${req.method.value}:${ctx.normalizedPath}:${req.headers['x-tenant'] ?? 'none'}';
 }
 
 final class _AsyncDbTx implements Disposable {
@@ -388,9 +396,12 @@ void main() {
       // ignore: deprecated_member_use_from_same_package
       final SerinusException alias1 = const BadRequestException('bad');
       // ignore: deprecated_member_use_from_same_package
-      final PayloadTooLargeException alias2 = ContentTooLargeException(maxBytes: 10);
+      final PayloadTooLargeException alias2 = ContentTooLargeException(
+        maxBytes: 10,
+      );
       // ignore: deprecated_member_use_from_same_package
-      final UnprocessableEntityException alias3 = UnprocessableContentException();
+      final UnprocessableEntityException alias3 =
+          UnprocessableContentException();
       expect(alias1, isA<HttpException>());
       expect(alias2.status, StatusCode.contentTooLarge);
       expect(alias3.status, StatusCode.unprocessableContent);
@@ -398,31 +409,43 @@ void main() {
   });
 
   group('ViewEngine & View', () {
-    test('renders View.template and View.string as HTML with ctx.res headers', () async {
-      final engine = InMemoryHttpEngine();
-      final ctrl = _ViewController();
-      final app = serinus.createApplication(
-        entrypoint: Module(controllers: [ctrl]),
-        engine: engine,
-        logger: const NoopLogger(),
-        viewEngine: const _SimpleViewEngine(),
-      );
-      await app.serve();
-      addTearDown(app.close);
+    test(
+      'renders View.template and View.string as HTML with ctx.res headers',
+      () async {
+        final engine = InMemoryHttpEngine();
+        final ctrl = _ViewController();
+        final app = serinus.createApplication(
+          entrypoint: Module(controllers: [ctrl]),
+          engine: engine,
+          logger: const NoopLogger(),
+          viewEngine: const _SimpleViewEngine(),
+        );
+        await app.serve();
+        addTearDown(app.close);
 
-      final r1 = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/view/file')),
-      );
-      expect(r1.status, StatusCode.ok);
-      expect(r1.headers[HeaderNames.contentType], contains('text/html'));
-      expect(r1.headers['x-rendered'], 'yes');
-      expect(r1.bodyText, '<html><body>[templates/home.html] Ada</body></html>');
+        final r1 = await engine.dispatch(
+          Request(
+            method: HttpMethod.get,
+            uri: Uri.parse('http://localhost/view/file'),
+          ),
+        );
+        expect(r1.status, StatusCode.ok);
+        expect(r1.headers[HeaderNames.contentType], contains('text/html'));
+        expect(r1.headers['x-rendered'], 'yes');
+        expect(
+          r1.bodyText,
+          '<html><body>[templates/home.html] Ada</body></html>',
+        );
 
-      final r2 = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/view/inline')),
-      );
-      expect(r2.bodyText, '<html><body>Hello World</body></html>');
-    });
+        final r2 = await engine.dispatch(
+          Request(
+            method: HttpMethod.get,
+            uri: Uri.parse('http://localhost/view/inline'),
+          ),
+        );
+        expect(r2.bodyText, '<html><body>Hello World</body></html>');
+      },
+    );
 
     test('fails cleanly when View is returned without a ViewEngine', () async {
       final engine = InMemoryHttpEngine(exposeErrorDetails: true);
@@ -435,7 +458,10 @@ void main() {
       addTearDown(app.close);
 
       final res = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/view/inline')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/view/inline'),
+        ),
       );
       expect(res.status, StatusCode.internalServerError);
       expect(res.bodyText, contains('ViewEngine'));
@@ -470,14 +496,20 @@ void main() {
 
       // Pure typed Renderable (no ViewEngine needed)
       final card = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/smart/card')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/smart/card'),
+        ),
       );
       expect(card.status, StatusCode.ok);
       expect(card.bodyText, '<article><h1>Typed</h1></article>');
 
       // Streaming SSR via Renderable.fn
       final streamRes = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/smart/stream')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/smart/stream'),
+        ),
       );
       expect(streamRes.status, StatusCode.ok);
       expect(streamRes.bodyText, '<p>part1</p><p>part2</p>');
@@ -509,57 +541,69 @@ void main() {
         ),
       );
       expect(userJson.status, StatusCode.ok);
-      expect(userJson.headers[HeaderNames.contentType], contains('application/json'));
+      expect(
+        userJson.headers[HeaderNames.contentType],
+        contains('application/json'),
+      );
       expect(userJson.headers[HeaderNames.vary], contains('Accept'));
       expect(userJson.bodyJson, {'name': 'Ada', 'role': 'admin'});
 
       // CodecRegistry DTO + custom MediaType (XML) + custom status
       final feed = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/smart/feed')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/smart/feed'),
+        ),
       );
       expect(feed.status, StatusCode.accepted);
-      expect(feed.headers[HeaderNames.contentType], contains('application/xml'));
+      expect(
+        feed.headers[HeaderNames.contentType],
+        contains('application/xml'),
+      );
       expect(feed.bodyText, '<feed><title>News</title></feed>');
     });
 
-    test('FileTemplateLoader caches, reloads, and blocks path traversal', () async {
-      final tmp = await io.Directory.systemTemp.createTemp('serinus_tpl_');
-      addTearDown(() => tmp.delete(recursive: true));
+    test(
+      'FileTemplateLoader caches, reloads, and blocks path traversal',
+      () async {
+        final tmp = await io.Directory.systemTemp.createTemp('serinus_tpl_');
+        addTearDown(() => tmp.delete(recursive: true));
 
-      final viewsDir = io.Directory('${tmp.path}/views')..createSync();
-      io.File('${tmp.path}/secret.mustache').writeAsStringSync('TOP_SECRET');
-      final homeFile = io.File('${viewsDir.path}/home.mustache')
-        ..writeAsStringSync('v1');
+        final viewsDir = io.Directory('${tmp.path}/views')..createSync();
+        io.File('${tmp.path}/secret.mustache').writeAsStringSync('TOP_SECRET');
+        final homeFile = io.File('${viewsDir.path}/home.mustache')
+          ..writeAsStringSync('v1');
 
-      final cachedLoader = FileTemplateLoader(
-        viewsDir.path,
-        extension: 'mustache',
-        cache: true,
-      );
+        final cachedLoader = FileTemplateLoader(
+          viewsDir.path,
+          extension: 'mustache',
+          cache: true,
+        );
 
-      expect(await cachedLoader.load('home'), 'v1');
-      homeFile.writeAsStringSync('v2');
-      // Still cached until clearCache()
-      expect(await cachedLoader.load('home'), 'v1');
-      cachedLoader.clearCache();
-      expect(await cachedLoader.load('home'), 'v2');
+        expect(await cachedLoader.load('home'), 'v1');
+        homeFile.writeAsStringSync('v2');
+        // Still cached until clearCache()
+        expect(await cachedLoader.load('home'), 'v1');
+        cachedLoader.clearCache();
+        expect(await cachedLoader.load('home'), 'v2');
 
-      // Uncached dev loader always reloads
-      final devLoader = FileTemplateLoader(
-        viewsDir.path,
-        extension: '.mustache',
-        cache: false,
-      );
-      homeFile.writeAsStringSync('v3');
-      expect(await devLoader.load('home'), 'v3');
+        // Uncached dev loader always reloads
+        final devLoader = FileTemplateLoader(
+          viewsDir.path,
+          extension: '.mustache',
+          cache: false,
+        );
+        homeFile.writeAsStringSync('v3');
+        expect(await devLoader.load('home'), 'v3');
 
-      // Path traversal & invalid paths rejected
-      expect(await cachedLoader.load('../secret'), isNull);
-      expect(await cachedLoader.load('sub/../../secret'), isNull);
-      expect(await cachedLoader.load('/etc/passwd'), isNull);
-      expect(await cachedLoader.load('C:/Windows/win.ini'), isNull);
-      expect(await cachedLoader.load('home\u0000.txt'), isNull);
-    });
+        // Path traversal & invalid paths rejected
+        expect(await cachedLoader.load('../secret'), isNull);
+        expect(await cachedLoader.load('sub/../../secret'), isNull);
+        expect(await cachedLoader.load('/etc/passwd'), isNull);
+        expect(await cachedLoader.load('C:/Windows/win.ini'), isNull);
+        expect(await cachedLoader.load('home\u0000.txt'), isNull);
+      },
+    );
   });
 
   group('SseRegistry', () {
@@ -637,7 +681,8 @@ void main() {
           method: HttpMethod.get,
           uri: Uri.parse('http://localhost/items/42'),
           headers: Headers.from(const {
-            'traceparent': '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+            'traceparent':
+                '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
           }),
         ),
       );
@@ -651,7 +696,10 @@ void main() {
       expect(serverSpan.attributes['http.route'], '/items/:id');
       expect(serverSpan.attributes['url.path'], '/items/42');
       expect(serverSpan.attributes['http.response.status_code'], 200);
-      expect(serverSpan.headers['traceparent'], startsWith('00-4bf92f3577b34da6'));
+      expect(
+        serverSpan.headers['traceparent'],
+        startsWith('00-4bf92f3577b34da6'),
+      );
       expect(serverSpan.status, SpanStatusCode.ok);
       expect(serverSpan.ended, isTrue);
 
@@ -661,7 +709,10 @@ void main() {
 
       // 500 error records exception and marks span error
       final errRes = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/items/boom')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/items/boom'),
+        ),
       );
       expect(errRes.status, StatusCode.internalServerError);
       final errSpan = tracer.spans.last;
@@ -683,107 +734,144 @@ void main() {
       await app.serve();
       addTearDown(app.close);
 
-      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/admin/stats')));
-      await engine.dispatch(Request(method: HttpMethod.post, uri: Uri.parse('http://localhost/admin/stats')));
-      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/admin/public')));
-      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/health')));
+      await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/admin/stats'),
+        ),
+      );
+      await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/admin/stats'),
+        ),
+      );
+      await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/admin/public'),
+        ),
+      );
+      await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/health'),
+        ),
+      );
 
-      expect(log, [
-        'admin-mw:GET:/admin/stats',
-        'health-mw:/health',
-      ]);
+      expect(log, ['admin-mw:GET:/admin/stats', 'health-mw:/health']);
     });
   });
 
   group('Microservices Host Seam', () {
-    test('hybrid app dispatches RPC messages/events with scoped DI & tracing', () async {
-      _ScopedTracker.disposedCount = 0;
-      final logs = <String>[];
-      final tracer = _FakeTracer();
-      final transport = _InMemoryTransport('tcp-mock');
-      final engine = InMemoryHttpEngine();
+    test(
+      'hybrid app dispatches RPC messages/events with scoped DI & tracing',
+      () async {
+        _ScopedTracker.disposedCount = 0;
+        final logs = <String>[];
+        final tracer = _FakeTracer();
+        final transport = _InMemoryTransport('tcp-mock');
+        final engine = InMemoryHttpEngine();
 
-      final app = serinus.createApplication(
-        entrypoint: Module(
-          providers: [
-            provideValue<List<String>>(logs),
-            provideScoped(() => _ScopedTracker('req')),
-          ],
-          controllers: [_HybridController.new],
-        ),
-        engine: engine,
-        logger: const NoopLogger(),
-        tracer: tracer,
-      );
-      app.connectMicroservice(transport);
-      await app.serve();
+        final app = serinus.createApplication(
+          entrypoint: Module(
+            providers: [
+              provideValue<List<String>>(logs),
+              provideScoped(() => _ScopedTracker('req')),
+            ],
+            controllers: [_HybridController.new],
+          ),
+          engine: engine,
+          logger: const NoopLogger(),
+          tracer: tracer,
+        );
+        app.connectMicroservice(transport);
+        await app.serve();
 
-      expect(transport.started, isTrue);
-      expect(app.microservices.messagePatterns, containsAll(['math.add', 'math.fail']));
+        expect(transport.started, isTrue);
+        expect(
+          app.microservices.messagePatterns,
+          containsAll(['math.add', 'math.fail']),
+        );
 
-      final httpRes = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/hybrid/ping')),
-      );
-      expect(httpRes.bodyText, 'pong');
+        final httpRes = await engine.dispatch(
+          Request(
+            method: HttpMethod.get,
+            uri: Uri.parse('http://localhost/hybrid/ping'),
+          ),
+        );
+        expect(httpRes.bodyText, 'pong');
 
-      final rpcRes = await transport.dispatcher!.dispatchMessage(
-        RequestPacket(pattern: 'math.add', id: '1', payload: {'a': 2, 'b': 3}),
-      );
-      expect(rpcRes.isError, isFalse);
-      expect(rpcRes.payload, {'sum': 5, 'tag': 'req'});
-      expect(_ScopedTracker.disposedCount, 1);
+        final rpcRes = await transport.dispatcher!.dispatchMessage(
+          RequestPacket(
+            pattern: 'math.add',
+            id: '1',
+            payload: {'a': 2, 'b': 3},
+          ),
+        );
+        expect(rpcRes.isError, isFalse);
+        expect(rpcRes.payload, {'sum': 5, 'tag': 'req'});
+        expect(_ScopedTracker.disposedCount, 1);
 
-      final rpcErr = await transport.dispatcher!.dispatchMessage(
-        RequestPacket(pattern: 'math.fail', id: '2'),
-      );
-      expect(rpcErr.isError, isTrue);
-      expect((rpcErr.payload! as Map)['code'], 'DIV0');
+        final rpcErr = await transport.dispatcher!.dispatchMessage(
+          RequestPacket(pattern: 'math.fail', id: '2'),
+        );
+        expect(rpcErr.isError, isTrue);
+        expect((rpcErr.payload! as Map)['code'], 'DIV0');
 
-      final notFound = await transport.dispatcher!.dispatchMessage(
-        RequestPacket(pattern: 'unknown.cmd', id: '3'),
-      );
-      expect(notFound.isError, isTrue);
+        final notFound = await transport.dispatcher!.dispatchMessage(
+          RequestPacket(pattern: 'unknown.cmd', id: '3'),
+        );
+        expect(notFound.isError, isTrue);
 
-      await transport.dispatcher!.dispatchEvent(
-        EventPacket(pattern: 'audit.log', payload: 'hello-event'),
-      );
-      expect(logs, ['hello-event']);
+        await transport.dispatcher!.dispatchEvent(
+          EventPacket(pattern: 'audit.log', payload: 'hello-event'),
+        );
+        expect(logs, ['hello-event']);
 
-      // Verify RPC + child span recorded
-      expect(tracer.spans.any((s) => s.name == 'rpc math.add'), isTrue);
-      expect(tracer.spans.any((s) => s.name == 'compute'), isTrue);
-      expect(tracer.spans.any((s) => s.name == 'event audit.log'), isTrue);
+        // Verify RPC + child span recorded
+        expect(tracer.spans.any((s) => s.name == 'rpc math.add'), isTrue);
+        expect(tracer.spans.any((s) => s.name == 'compute'), isTrue);
+        expect(tracer.spans.any((s) => s.name == 'event audit.log'), isTrue);
 
-      await app.close();
-      expect(transport.closed, isTrue);
-    });
+        await app.close();
+        expect(transport.closed, isTrue);
+      },
+    );
 
-    test('standalone serinus.createMicroservice starts and closes cleanly', () async {
-      final transport = _InMemoryTransport('standalone');
-      final ms = serinus.createMicroservice(
-        entrypoint: Module(
-          providers: [
-            provideValue<List<String>>(<String>[]),
-            provideScoped(() => _ScopedTracker('ms')),
-          ],
-          controllers: [_HybridController.new],
-        ),
-        transport: transport,
-        logger: const NoopLogger(),
-      );
+    test(
+      'standalone serinus.createMicroservice starts and closes cleanly',
+      () async {
+        final transport = _InMemoryTransport('standalone');
+        final ms = serinus.createMicroservice(
+          entrypoint: Module(
+            providers: [
+              provideValue<List<String>>(<String>[]),
+              provideScoped(() => _ScopedTracker('ms')),
+            ],
+            controllers: [_HybridController.new],
+          ),
+          transport: transport,
+          logger: const NoopLogger(),
+        );
 
-      await ms.serve();
-      expect(ms.isRunning, isTrue);
-      expect(transport.started, isTrue);
+        await ms.serve();
+        expect(ms.isRunning, isTrue);
+        expect(transport.started, isTrue);
 
-      final res = await transport.dispatcher!.dispatchMessage(
-        RequestPacket(pattern: 'math.add', id: '9', payload: {'a': 10, 'b': 20}),
-      );
-      expect(res.payload, {'sum': 30, 'tag': 'ms'});
+        final res = await transport.dispatcher!.dispatchMessage(
+          RequestPacket(
+            pattern: 'math.add',
+            id: '9',
+            payload: {'a': 10, 'b': 20},
+          ),
+        );
+        expect(res.payload, {'sum': 30, 'tag': 'ms'});
 
-      await ms.close();
-      expect(transport.closed, isTrue);
-    });
+        await ms.close();
+        expect(transport.closed, isTrue);
+      },
+    );
   });
 
   group('WebSocketGateway v2 Parity', () {
@@ -825,7 +913,10 @@ void main() {
       final deniedRes = await deniedReq.close();
       expect(deniedRes.statusCode, 401);
       final deniedBody = await utf8.decodeStream(deniedRes);
-      expect(jsonDecode(deniedBody), {'custom': true, 'reason': 'Missing WS user'});
+      expect(jsonDecode(deniedBody), {
+        'custom': true,
+        'reason': 'Missing WS user',
+      });
 
       // Authorized upgrade connects, gets ContextKey + scoped DI + serializer/deserializer
       final socket = await io.WebSocket.connect(
@@ -856,29 +947,31 @@ void main() {
         logger: ConsoleLogger(sink: logged.add),
       );
 
-      app.group(
-        '/items',
-        (g) {
-          g.onStatic(const Route.get('/static'), {'static': true});
-          g.post<_ItemDto, Map<String, Object?>>(
-            '/',
-            (ctx) => {'title': ctx.body.title, 'meta': ctx.metadata['role']},
-            versions: const ['1'],
-            metadata: const {'role': 'editor'},
-          );
-        },
-        hooks: [_HeaderHook()],
-      );
+      app.group('/items', (g) {
+        g.onStatic(const Route.get('/static'), {'static': true});
+        g.post<_ItemDto, Map<String, Object?>>(
+          '/',
+          (ctx) => {'title': ctx.body.title, 'meta': ctx.metadata['role']},
+          versions: const ['1'],
+          metadata: const {'role': 'editor'},
+        );
+      }, hooks: [_HeaderHook()]);
 
       final built = await app.serve();
       addTearDown(app.close);
 
       expect(built.url, 'http://localhost:0');
-      expect(logged.any((l) => l.contains('Server listening on http://localhost:0')), isTrue);
+      expect(
+        logged.any((l) => l.contains('Server listening on http://localhost:0')),
+        isTrue,
+      );
 
       final engine = app.engine as InMemoryHttpEngine;
       final r1 = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/items/static')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/items/static'),
+        ),
       );
       expect(r1.bodyJson, {'static': true});
       expect(r1.headers['x-group-hook'], '1');
@@ -919,7 +1012,8 @@ void main() {
               () => _TransientToken('s${++tokSeq}', log),
             ),
             provideAsyncTransient<String>(
-              (ref) async => 'a${++tokSeq}:${ref.read<Request>().headers['x-tenant']}',
+              (ref) async =>
+                  'a${++tokSeq}:${ref.read<Request>().headers['x-tenant']}',
               onDispose: (v) => log.add('async-transient-disposed:$v'),
             ),
           ],
@@ -974,7 +1068,10 @@ void main() {
       addTearDown(container.dispose);
 
       final ctx = RequestContext.untyped(
-        request: Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/')),
+        request: Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/'),
+        ),
         params: RouteParams.empty,
         normalizedPath: '/',
         moduleScope: scope,
@@ -990,7 +1087,10 @@ void main() {
       expect((syncErr as Response).status, StatusCode.notFound);
       expect(syncErr.headers['x-group-hook'], '1');
 
-      final asyncErr = await fn(ctx, (_) async => throw const ForbiddenException('nope'));
+      final asyncErr = await fn(
+        ctx,
+        (_) async => throw const ForbiddenException('nope'),
+      );
       expect(asyncErr.status, StatusCode.forbidden);
       expect(asyncErr.headers['x-group-hook'], '1');
     });
@@ -1016,7 +1116,10 @@ void main() {
       );
       expect(notFound.status, StatusCode.notFound);
       expect(notFound.headers['x-group-hook'], '1');
-      expect(notFound.headers[HeaderNames.accessControlAllowOrigin], 'https://app.test');
+      expect(
+        notFound.headers[HeaderNames.accessControlAllowOrigin],
+        'https://app.test',
+      );
 
       final methodNotAllowed = await engine.dispatch(
         Request(
@@ -1040,7 +1143,10 @@ void main() {
         ),
       );
       expect(preflight.status, StatusCode.noContent);
-      expect(preflight.headers[HeaderNames.accessControlAllowOrigin], 'https://app.test');
+      expect(
+        preflight.headers[HeaderNames.accessControlAllowOrigin],
+        'https://app.test',
+      );
     });
   });
 
@@ -1075,13 +1181,19 @@ void main() {
 
       // Custom methods subset only allows GET and POST
       final okSubset = await engine.dispatch(
-        Request(method: HttpMethod.post, uri: Uri.parse('http://localhost/any/subset')),
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('http://localhost/any/subset'),
+        ),
       );
       expect(okSubset.status, StatusCode.ok);
       expect(okSubset.bodyText, 'subset:POST');
 
       final blockedSubset = await engine.dispatch(
-        Request(method: HttpMethod.delete, uri: Uri.parse('http://localhost/any/subset')),
+        Request(
+          method: HttpMethod.delete,
+          uri: Uri.parse('http://localhost/any/subset'),
+        ),
       );
       expect(blockedSubset.status, StatusCode.methodNotAllowed);
 
@@ -1091,20 +1203,32 @@ void main() {
         engine: minEngine,
         logger: const NoopLogger(),
       );
-      minApp.all<Object?, String>('/ping', (ctx) => 'min:${ctx.request.method.value}');
+      minApp.all<Object?, String>(
+        '/ping',
+        (ctx) => 'min:${ctx.request.method.value}',
+      );
       minApp.group('/grp', (g) {
-        g.all<Object?, String>('/any', (ctx) => 'grp:${ctx.request.method.value}');
+        g.all<Object?, String>(
+          '/any',
+          (ctx) => 'grp:${ctx.request.method.value}',
+        );
       });
       await minApp.serve();
       addTearDown(minApp.close);
 
       final minPut = await minEngine.dispatch(
-        Request(method: HttpMethod.put, uri: Uri.parse('http://localhost/ping')),
+        Request(
+          method: HttpMethod.put,
+          uri: Uri.parse('http://localhost/ping'),
+        ),
       );
       expect(minPut.bodyText, 'min:PUT');
 
       final grpPatch = await minEngine.dispatch(
-        Request(method: HttpMethod.patch, uri: Uri.parse('http://localhost/grp/any')),
+        Request(
+          method: HttpMethod.patch,
+          uri: Uri.parse('http://localhost/grp/any'),
+        ),
       );
       expect(grpPatch.bodyText, 'grp:PATCH');
     });
@@ -1117,21 +1241,14 @@ void main() {
         logger: const NoopLogger(),
       );
 
-      app.group(
-        '/limited',
-        (g) {
-          g.post<String, String>(
-            '/text',
-            (ctx) => ctx.body,
-            body: BodyDecoder.text(),
-          );
-          g.post<_ItemDto, String>(
-            '/dto',
-            (ctx) => ctx.body.title,
-          );
-        },
-        middlewares: [const BodySizeLimitMiddleware(maxBytes: 16).use],
-      );
+      app.group('/limited', (g) {
+        g.post<String, String>(
+          '/text',
+          (ctx) => ctx.body,
+          body: BodyDecoder.text(),
+        );
+        g.post<_ItemDto, String>('/dto', (ctx) => ctx.body.title);
+      }, middlewares: [const BodySizeLimitMiddleware(maxBytes: 16).use]);
       await app.serve();
       addTearDown(app.close);
 
@@ -1182,7 +1299,9 @@ void main() {
           headers: Headers.defaultJson,
           body: RequestBody.stream(
             Stream.value(
-              Uint8List.fromList(utf8.encode('{"title":"this-exceeds-16-bytes"}')),
+              Uint8List.fromList(
+                utf8.encode('{"title":"this-exceeds-16-bytes"}'),
+              ),
             ),
             headers: Headers.defaultJson,
           ),
@@ -1201,40 +1320,36 @@ void main() {
       final trimmedUpperPipe = TransformPipe<String, String>((s) => s.trim())
           .then(TransformPipe<String, String>((s) => s.toUpperCase()));
 
-      app.post<String, Map<String, Object?>>(
-        '/pipes/:id',
-        (ctx) async {
-          final id = await ctx.paramWith('id', const ParseIntPipe());
-          final page = await ctx.queryWith(
-            'page',
-            const DefaultValuePipe<String>('1').then(const ParseIntPipe()),
-          );
-          final ratio = await ctx.queryWith(
-            'ratio',
-            const DefaultValuePipe<String>('0.5').then(const ParseDoublePipe()),
-          );
-          final active = await ctx.queryWith(
-            'active',
-            const DefaultValuePipe<String>('yes').then(const ParseBoolPipe()),
-          );
-          final since = await ctx.queryWith(
-            'since',
-            const DefaultValuePipe<String>('2026-01-02T00:00:00Z')
-                .then(const ParseDatePipe()),
-          );
-          final doubled = await ctx.pipe(id, Pipe<int, int>.fn((v, _) => v * 2));
-          return {
-            'id': id,
-            'doubled': doubled,
-            'page': page,
-            'ratio': ratio,
-            'active': active,
-            'year': since.year,
-            'body': ctx.body,
-          };
-        },
-        body: BodyDecoder.text().pipe(trimmedUpperPipe),
-      );
+      app.post<String, Map<String, Object?>>('/pipes/:id', (ctx) async {
+        final id = await ctx.paramWith('id', const ParseIntPipe());
+        final page = await ctx.queryWith(
+          'page',
+          const DefaultValuePipe<String>('1').then(const ParseIntPipe()),
+        );
+        final ratio = await ctx.queryWith(
+          'ratio',
+          const DefaultValuePipe<String>('0.5').then(const ParseDoublePipe()),
+        );
+        final active = await ctx.queryWith(
+          'active',
+          const DefaultValuePipe<String>('yes').then(const ParseBoolPipe()),
+        );
+        final since = await ctx.queryWith(
+          'since',
+          const DefaultValuePipe<String>('2026-01-02T00:00:00Z')
+              .then(const ParseDatePipe()),
+        );
+        final doubled = await ctx.pipe(id, Pipe<int, int>.fn((v, _) => v * 2));
+        return {
+          'id': id,
+          'doubled': doubled,
+          'page': page,
+          'ratio': ratio,
+          'active': active,
+          'year': since.year,
+          'body': ctx.body,
+        };
+      }, body: BodyDecoder.text().pipe(trimmedUpperPipe));
 
       await app.serve();
       addTearDown(app.close);
@@ -1329,7 +1444,9 @@ void main() {
         engine: engine,
         logger: const NoopLogger(),
       );
-      app.use(SessionMiddleware(secrets: const ['super-secret-signing-key-1234']));
+      app.use(
+        SessionMiddleware(secrets: const ['super-secret-signing-key-1234']),
+      );
       app.get<String>('/s', (ctx) => ctx.session.id);
       await app.serve();
       addTearDown(app.close);
@@ -1359,7 +1476,9 @@ void main() {
         proxies.resolveScheme(
           defaultScheme: 'http',
           remoteIp: '127.0.0.1',
-          forwardedHeaders: const ['for=1.2.3.4;proto=https, for=127.0.0.1;proto=http'],
+          forwardedHeaders: const [
+            'for=1.2.3.4;proto=https, for=127.0.0.1;proto=http',
+          ],
         ),
         'http',
       );
@@ -1373,33 +1492,38 @@ void main() {
       );
     });
 
-    test('malformed multipart upload returns 400 Bad Request instead of 500', () async {
-      final engine = InMemoryHttpEngine();
-      final app = serinus.createMinimalApplication(
-        engine: engine,
-        logger: const NoopLogger(),
-      );
-      app.post<MultipartFormData, String>('/upload', (ctx) => 'ok');
-      await app.serve();
-      addTearDown(app.close);
+    test(
+      'malformed multipart upload returns 400 Bad Request instead of 500',
+      () async {
+        final engine = InMemoryHttpEngine();
+        final app = serinus.createMinimalApplication(
+          engine: engine,
+          logger: const NoopLogger(),
+        );
+        app.post<MultipartFormData, String>('/upload', (ctx) => 'ok');
+        await app.serve();
+        addTearDown(app.close);
 
-      final headers = Headers.from(const {
-        'content-type': 'multipart/form-data; boundary=BOUND',
-      });
-      final res = await engine.dispatch(
-        Request(
-          method: HttpMethod.post,
-          uri: Uri.parse('http://localhost/upload'),
-          headers: headers,
-          // Truncated boundary without closing delimiter -> MimeMultipartException
-          body: RequestBody.bytes(
-            utf8.encode('--BOUND\r\nContent-Disposition: form-data; name="a"\r\n\r\nhello'),
+        final headers = Headers.from(const {
+          'content-type': 'multipart/form-data; boundary=BOUND',
+        });
+        final res = await engine.dispatch(
+          Request(
+            method: HttpMethod.post,
+            uri: Uri.parse('http://localhost/upload'),
             headers: headers,
+            // Truncated boundary without closing delimiter -> MimeMultipartException
+            body: RequestBody.bytes(
+              utf8.encode(
+                '--BOUND\r\nContent-Disposition: form-data; name="a"\r\n\r\nhello',
+              ),
+              headers: headers,
+            ),
           ),
-        ),
-      );
-      expect(res.status, StatusCode.badRequest);
-    });
+        );
+        expect(res.status, StatusCode.badRequest);
+      },
+    );
 
     test('SseRegistry reconnect with same id keeps new client, and app.close drains immediately', () async {
       final registry = SseRegistry();
@@ -1490,13 +1614,10 @@ void main() {
               token: r2Tok,
               onDispose: (_) => throw StateError('boom-scoped'),
             ),
-            provideAsyncScoped<double>(
-              (_) async {
-                await completer.future;
-                return 3.14;
-              },
-              onDispose: (_) => disposed.add('late-async'),
-            ),
+            provideAsyncScoped<double>((_) async {
+              await completer.future;
+              return 3.14;
+            }, onDispose: (_) => disposed.add('late-async')),
           ],
         ),
       );
@@ -1568,7 +1689,10 @@ void main() {
       addTearDown(app.close);
 
       final res = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/hook')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('http://localhost/hook'),
+        ),
       );
       expect(res.status, StatusCode.conflict);
       expect(res.headers['x-on-response'], 'ran');
@@ -1588,7 +1712,9 @@ void main() {
       // Dedicated WS gateway survives non-HttpException error in guard
       final gw = _FlakyDedicatedGateway();
       final app = serinus.createApplication(
-        entrypoint: Module(providers: [provideValue<_FlakyDedicatedGateway>(gw)]),
+        entrypoint: Module(
+          providers: [provideValue<_FlakyDedicatedGateway>(gw)],
+        ),
         port: 0,
         logger: const NoopLogger(),
       );
@@ -1597,7 +1723,11 @@ void main() {
 
       final client = io.HttpClient();
       addTearDown(() => client.close(force: true));
-      final crashReq = await client.get('127.0.0.1', gw.boundPort!, '/flaky?crash=1');
+      final crashReq = await client.get(
+        '127.0.0.1',
+        gw.boundPort!,
+        '/flaky?crash=1',
+      );
       crashReq.headers
         ..set('connection', 'Upgrade')
         ..set('upgrade', 'websocket')
@@ -1713,7 +1843,11 @@ final class _WsErrorGateway extends WebSocketGateway {
   }
 
   @override
-  void onError(WebSocketConnection client, Object error, StackTrace stackTrace) {
+  void onError(
+    WebSocketConnection client,
+    Object error,
+    StackTrace stackTrace,
+  ) {
     lastError = error;
   }
 }
@@ -1724,7 +1858,10 @@ final class _ViewController extends Controller {
       ctx.res.header('x-rendered', 'yes');
       return const View.template('home.html', {'name': 'Ada'});
     });
-    get<View>('/inline', (_) => const View.string('Hello {{name}}', {'name': 'World'}));
+    get<View>(
+      '/inline',
+      (_) => const View.string('Hello {{name}}', {'name': 'World'}),
+    );
   }
 }
 

@@ -159,9 +159,7 @@ final class HttpCookie {
         if (eq <= 0) continue;
         final name = pair.substring(0, eq).trim();
         var value = pair.substring(eq + 1).trim();
-        if (value.length >= 2 &&
-            value.startsWith('"') &&
-            value.endsWith('"')) {
+        if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
           value = value.substring(1, value.length - 1);
         }
         if (name.isEmpty) continue;

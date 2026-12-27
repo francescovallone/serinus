@@ -117,7 +117,9 @@ final class InMemoryHttpEngine implements HttpEngine {
   Future<InMemoryResponse> dispatch(Request request) async {
     final handler = _handler;
     if (!_running || handler == null) {
-      throw StateError('InMemoryHttpEngine is not running. Call start() first.');
+      throw StateError(
+        'InMemoryHttpEngine is not running. Call start() first.',
+      );
     }
 
     final effectiveRequest = request.body.maxBytes > maxBodySize

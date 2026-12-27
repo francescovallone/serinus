@@ -167,9 +167,7 @@ abstract class ViewEngine {
   FutureOr<String> renderWithContext(View view, RequestContext<Object?> ctx) {
     final resolved = resolveVariables(view, ctx);
     if (resolved is Future<Map<String, Object?>>) {
-      return resolved.then(
-        (vars) => render(view._withResolvedVariables(vars)),
-      );
+      return resolved.then((vars) => render(view._withResolvedVariables(vars)));
     }
     if (identical(resolved, view.data)) {
       return render(view);
@@ -275,11 +273,8 @@ final class View implements Renderable {
   ///
   /// Accepts either a `Map<String, Object?>` (v2 style) or any typed
   /// [JsonEncodable] / `CodecRegistry`-registered model.
-  const View.template(
-    String template, [
-    Object? data,
-    String? layout,
-  ]) : this._(template, data, true, layout: layout);
+  const View.template(String template, [Object? data, String? layout])
+    : this._(template, data, true, layout: layout);
 
   /// Renders a template file with full v3 options (`layout`, `fragment`,
   /// `contentType`, `status`, `negotiateJson`).
@@ -303,11 +298,8 @@ final class View implements Renderable {
        );
 
   /// Renders an inline template string.
-  const View.string(
-    String template, [
-    Object? data,
-    String? layout,
-  ]) : this._(template, data, false, layout: layout);
+  const View.string(String template, [Object? data, String? layout])
+    : this._(template, data, false, layout: layout);
 
   /// Renders HTML via [ViewEngine] for browsers OR JSON for API clients
   /// requesting `Accept: application/json`, automatically setting `Vary: Accept`.
@@ -404,7 +396,12 @@ final class View implements Renderable {
   }
 
   static Object? _jsonPayload(Object? data, RequestContext<Object?> ctx) {
-    if (data == null || data is Map || data is List || data is num || data is bool || data is String) {
+    if (data == null ||
+        data is Map ||
+        data is List ||
+        data is num ||
+        data is bool ||
+        data is String) {
       return data;
     }
     if (data is JsonEncodable) return data.toJson();

@@ -8,8 +8,9 @@ import 'multipart.dart';
 import 'problem_details.dart';
 
 /// Shared fused UTF-8 + JSON decoder (avoids intermediate UTF-16 `String`).
-final Converter<List<int>, Object?> _utf8JsonDecoder =
-    utf8.decoder.fuse(json.decoder);
+final Converter<List<int>, Object?> _utf8JsonDecoder = utf8.decoder.fuse(
+  json.decoder,
+);
 
 /// Fallback fused JSON + UTF-8 encoder for cyclic/custom/deep objects.
 final JsonUtf8Encoder _jsonUtf8Encoder = JsonUtf8Encoder(null, null, 4096);
@@ -284,10 +285,7 @@ void _jsonWriteStringSlow(String s, int start) {
 ///
 /// When [codec] is provided (e.g. `koch` or any `Codec<Object?, List<int>>`),
 /// encoding delegates to [codec.encode] instead of the built-in encoder.
-Uint8List encodeJsonUtf8(
-  Object? value, {
-  Codec<Object?, List<int>>? codec,
-}) {
+Uint8List encodeJsonUtf8(Object? value, {Codec<Object?, List<int>>? codec}) {
   if (codec != null) {
     final encoded = codec.encode(value);
     return encoded is Uint8List ? encoded : Uint8List.fromList(encoded);
@@ -308,10 +306,8 @@ Uint8List encodeJsonUtf8(
 /// When [codec] is provided (e.g. `koch` or any `Codec<Object?, List<int>>`),
 /// decoding delegates to [codec.decode] instead of `dart:convert`'s default
 /// fused UTF-8 JSON decoder.
-Object? decodeJsonUtf8(
-  List<int> bytes, {
-  Codec<Object?, List<int>>? codec,
-}) => codec != null ? codec.decode(bytes) : _utf8JsonDecoder.convert(bytes);
+Object? decodeJsonUtf8(List<int> bytes, {Codec<Object?, List<int>>? codec}) =>
+    codec != null ? codec.decode(bytes) : _utf8JsonDecoder.convert(bytes);
 
 /// Lazy, bounded, zero-copy HTTP request body.
 ///
@@ -434,7 +430,9 @@ final class RequestBody {
 
     final onError = _streamErrorHandler;
     final source = onError != null
-        ? _rawStream!.handleError((Object error, StackTrace _) => onError(error))
+        ? _rawStream!.handleError(
+            (Object error, StackTrace _) => onError(error),
+          )
         : _rawStream!;
     var received = 0;
     return source.transform<Uint8List>(
@@ -529,7 +527,9 @@ final class RequestBody {
       onDone: () {
         if (!completer.isCompleted) {
           completer.complete(
-            builder != null ? builder!.takeBytes() : (firstChunk ?? _emptyBytes),
+            builder != null
+                ? builder!.takeBytes()
+                : (firstChunk ?? _emptyBytes),
           );
         }
       },
@@ -548,20 +548,14 @@ final class RequestBody {
     try {
       return encoding.decode(data);
     } on FormatException catch (e) {
-      throw BadRequestException(
-        'Malformed ${encoding.name} request body',
-        e,
-      );
+      throw BadRequestException('Malformed ${encoding.name} request body', e);
     }
   }
 
   /// Decodes already-buffered [data] bytes as JSON using [codec] / [jsonCodec]
   /// (or the default fused UTF-8 JSON decoder), honoring `Content-Type` charset
   /// and converting [FormatException] into `400 Bad Request`.
-  Object? decodeJsonBytes(
-    Uint8List data, {
-    Codec<Object?, List<int>>? codec,
-  }) {
+  Object? decodeJsonBytes(Uint8List data, {Codec<Object?, List<int>>? codec}) {
     if (data.isEmpty) {
       throw const BadRequestException(
         'Expected JSON request body, got empty body',
@@ -592,10 +586,8 @@ final class RequestBody {
   /// - Invalid JSON ALWAYS throws [BadRequestException] (`400`), never silently
   ///   falling back to a raw `String`.
   /// - Valid JSON `null` returns `null` cleanly.
-  Future<Object?> json({
-    int? limit,
-    Codec<Object?, List<int>>? codec,
-  }) async => decodeJsonBytes(await bytes(limit: limit), codec: codec);
+  Future<Object?> json({int? limit, Codec<Object?, List<int>>? codec}) async =>
+      decodeJsonBytes(await bytes(limit: limit), codec: codec);
 
   /// Parses an `application/x-www-form-urlencoded` body preserving multi-value
   /// keys (e.g. `tag=a&tag=b` -> `{'tag': ['a', 'b']}`).
@@ -639,8 +631,9 @@ final class RequestBody {
         ),
       );
     }
-    final effectiveTotal =
-        limits.maxTotalBytes < maxBytes ? limits.maxTotalBytes : maxBytes;
+    final effectiveTotal = limits.maxTotalBytes < maxBytes
+        ? limits.maxTotalBytes
+        : maxBytes;
     final effectiveLimits = MultipartLimits(
       maxTotalBytes: effectiveTotal,
       maxPartBytes: limits.maxPartBytes,

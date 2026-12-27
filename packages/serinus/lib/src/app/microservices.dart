@@ -154,12 +154,7 @@ class RpcException implements Exception {
   final String? id;
   final String? code;
 
-  const RpcException(
-    this.message, {
-    this.pattern = '',
-    this.id,
-    this.code,
-  });
+  const RpcException(this.message, {this.pattern = '', this.id, this.code});
 
   Map<String, Object?> toJson() => {
     'message': message,
@@ -418,7 +413,9 @@ final class MicroserviceDispatcher {
     }
   }
 
-  static Map<String, String> _extractStringHeaders(Map<String, Object?> headers) {
+  static Map<String, String> _extractStringHeaders(
+    Map<String, Object?> headers,
+  ) {
     if (headers.isEmpty) return const {};
     return {
       for (final e in headers.entries)
@@ -556,9 +553,7 @@ final class MicroserviceApplication {
     await _container.notifyReady();
   }
 
-  void enableShutdownHooks({
-    void Function(int exitCode)? onShutdownComplete,
-  }) {
+  void enableShutdownHooks({void Function(int exitCode)? onShutdownComplete}) {
     _shutdownDisposers.add(
       platform.registerShutdownHooks(
         onShutdown: close,

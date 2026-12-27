@@ -30,9 +30,7 @@ Future<SerinusApplication> buildConformanceApp({
         exposeErrorDetails: false,
       );
 
-  final minimal = serinus.createMinimalApplication(
-    engine: effectiveEngine,
-  );
+  final minimal = serinus.createMinimalApplication(engine: effectiveEngine);
 
   // Echo endpoint (GET / POST / PUT / DELETE / PATCH)
   Future<Map<String, Object?>> echoHandler(HttpContext ctx) async {
@@ -86,10 +84,9 @@ Future<SerinusApplication> buildConformanceApp({
           sameSite: SameSite.strict,
         ),
       );
-    return Response.json(
-      const {'cookiesSet': 2},
-      headers: headers.toImmutable(),
-    );
+    return Response.json(const {
+      'cookiesSet': 2,
+    }, headers: headers.toImmutable());
   });
 
   // Redirect preserving multiple Set-Cookie headers
@@ -131,10 +128,10 @@ Future<SerinusApplication> buildConformanceApp({
           )
           ..set(HeaderNames.cacheControl, 'max-age=60')
           ..addVary('Accept-Encoding');
-        return Response.json(
-          {'etag': etag.toHeaderValue(), 'method': ctx.request.method.value},
-          headers: headers.toImmutable(),
-        );
+        return Response.json({
+          'etag': etag.toHeaderValue(),
+          'method': ctx.request.method.value,
+        }, headers: headers.toImmutable());
     }
   }
 

@@ -7,7 +7,6 @@ import '../middleware/body_size_limit.dart';
 
 import 'request_context.dart';
 
-
 /// Non-generic marker interface implemented by [JsonCodec<T>] and
 /// [ValueCodec<T>] so `List<ModelCodec>` never forces downward `T = Object`
 /// inference when calling `jsonCodec(...)` or `valueCodec(...)`.
@@ -23,11 +22,7 @@ final class JsonCodec<T extends Object> implements ModelCodec {
   final Map<String, Object?> Function(T value)? toJson;
   final FutureOr<void> Function(T value)? validate;
 
-  const JsonCodec({
-    this.fromJson,
-    this.toJson,
-    this.validate,
-  });
+  const JsonCodec({this.fromJson, this.toJson, this.validate});
 
   @override
   Type get type => T;
@@ -270,7 +265,7 @@ final class CodecRegistry {
   /// registration time, avoiding per-request `Type` comparisons and extra
   /// `async` frames.
   static Future<TBody> Function(RequestContext<Object?> ctx)
-      compileBodyDecoder<TBody>({int? maxBytes}) {
+  compileBodyDecoder<TBody>({int? maxBytes}) {
     final isNullable = null is TBody;
 
     if (TBody == Uint8List || TBody == _typeOf<Uint8List?>()) {

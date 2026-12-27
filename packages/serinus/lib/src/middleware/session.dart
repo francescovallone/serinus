@@ -28,11 +28,7 @@ final class Session {
   bool _dirty;
   bool _destroyed = false;
 
-  Session._({
-    this._id,
-    required this._data,
-    this._dirty = false,
-  });
+  Session._({this._id, required this._data, this._dirty = false});
 
   static final Random _random = Random.secure();
 
@@ -199,10 +195,7 @@ final class SessionMiddleware extends Middleware {
     return rem == 0 ? input : '$input${'=' * (4 - rem)}';
   }
 
-  Session _decodeCookie(
-    String? raw, {
-    Codec<Object?, List<int>>? codec,
-  }) {
+  Session _decodeCookie(String? raw, {Codec<Object?, List<int>>? codec}) {
     if (raw == null || raw.isEmpty) {
       return Session._(data: {});
     }
@@ -251,10 +244,7 @@ final class SessionMiddleware extends Middleware {
     }
   }
 
-  String _encodeSession(
-    Session session, {
-    Codec<Object?, List<int>>? codec,
-  }) {
+  String _encodeSession(Session session, {Codec<Object?, List<int>>? codec}) {
     final expiresAt = _now().add(maxAge).millisecondsSinceEpoch;
     final envelope = <String, Object?>{
       'i': session.id,

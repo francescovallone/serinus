@@ -57,37 +57,54 @@ void main() {
       expect(getId.params['id'], '42');
     });
 
-    test('405 returns accurate Allow methods; auto HEAD & OPTIONS & OPTIONS *', () {
-      final router = AtlasRouter<String>()
-        ..add(HttpMethod.get, '/items', 'list-items')
-        ..add(HttpMethod.post, '/items', 'create-item');
+    test(
+      '405 returns accurate Allow methods; auto HEAD & OPTIONS & OPTIONS *',
+      () {
+        final router = AtlasRouter<String>()
+          ..add(HttpMethod.get, '/items', 'list-items')
+          ..add(HttpMethod.post, '/items', 'create-item');
 
-      // 405 Method Not Allowed includes GET, HEAD, POST, OPTIONS
-      final mna = router.lookup(HttpMethod.delete, '/items');
-      expect(mna, isA<MethodNotAllowedRoute<String>>());
-      final allowed = (mna as MethodNotAllowedRoute<String>).allowedMethods;
-      expect(allowed, containsAll([HttpMethod.get, HttpMethod.head, HttpMethod.post, HttpMethod.options]));
+        // 405 Method Not Allowed includes GET, HEAD, POST, OPTIONS
+        final mna = router.lookup(HttpMethod.delete, '/items');
+        expect(mna, isA<MethodNotAllowedRoute<String>>());
+        final allowed = (mna as MethodNotAllowedRoute<String>).allowedMethods;
+        expect(
+          allowed,
+          containsAll([
+            HttpMethod.get,
+            HttpMethod.head,
+            HttpMethod.post,
+            HttpMethod.options,
+          ]),
+        );
 
-      // Custom unknown method -> 405, NEVER GET!
-      final propfind = router.lookup(HttpMethod.parse('PROPFIND'), '/items');
-      expect(propfind, isA<MethodNotAllowedRoute<String>>());
+        // Custom unknown method -> 405, NEVER GET!
+        final propfind = router.lookup(HttpMethod.parse('PROPFIND'), '/items');
+        expect(propfind, isA<MethodNotAllowedRoute<String>>());
 
-      // Automatic HEAD fallback to GET
-      final head = router.lookup(HttpMethod.head, '/items');
-      expect(head, isA<FoundRoute<String>>());
-      expect((head as FoundRoute<String>).handler, 'list-items');
-      expect(head.isHeadFallback, isTrue);
+        // Automatic HEAD fallback to GET
+        final head = router.lookup(HttpMethod.head, '/items');
+        expect(head, isA<FoundRoute<String>>());
+        expect((head as FoundRoute<String>).handler, 'list-items');
+        expect(head.isHeadFallback, isTrue);
 
-      // Automatic OPTIONS
-      final opt = router.lookup(HttpMethod.options, '/items');
-      expect(opt, isA<OptionsRoute<String>>());
-      expect((opt as OptionsRoute<String>).allowedMethods, contains(HttpMethod.post));
+        // Automatic OPTIONS
+        final opt = router.lookup(HttpMethod.options, '/items');
+        expect(opt, isA<OptionsRoute<String>>());
+        expect(
+          (opt as OptionsRoute<String>).allowedMethods,
+          contains(HttpMethod.post),
+        );
 
-      // Server-wide OPTIONS *
-      final optStar = router.lookup(HttpMethod.options, '*');
-      expect(optStar, isA<OptionsRoute<String>>());
-      expect((optStar as OptionsRoute<String>).allowedMethods, contains(HttpMethod.get));
-    });
+        // Server-wide OPTIONS *
+        final optStar = router.lookup(HttpMethod.options, '*');
+        expect(optStar, isA<OptionsRoute<String>>());
+        expect(
+          (optStar as OptionsRoute<String>).allowedMethods,
+          contains(HttpMethod.get),
+        );
+      },
+    );
 
     test('RFC 3986 percent-decoding, %2F preservation, dot collapse & malformed 400', () {
       final router = AtlasRouter<String>()
@@ -111,44 +128,68 @@ void main() {
       expect(bad, isA<BadPathRoute<String>>());
     });
 
-    test('multiple affix params, regex constraints, and multiple wildcards', () {
-      final router = AtlasRouter<String>()
-        ..add(HttpMethod.get, '/files/<name>.json', 'json-file')
-        ..add(HttpMethod.get, '/files/<name>.xml', 'xml-file')
-        ..add(HttpMethod.get, '/users/:id(\\d+)', 'user-by-id')
-        ..add(HttpMethod.get, '/users/:slug', 'user-by-slug')
-        ..add(HttpMethod.get, '/a/*/b/*', 'two-wildcards');
+    test(
+      'multiple affix params, regex constraints, and multiple wildcards',
+      () {
+        final router = AtlasRouter<String>()
+          ..add(HttpMethod.get, '/files/<name>.json', 'json-file')
+          ..add(HttpMethod.get, '/files/<name>.xml', 'xml-file')
+          ..add(HttpMethod.get, '/users/:id(\\d+)', 'user-by-id')
+          ..add(HttpMethod.get, '/users/:slug', 'user-by-slug')
+          ..add(HttpMethod.get, '/a/*/b/*', 'two-wildcards');
 
-      expect((router.lookup(HttpMethod.get, '/files/report.json') as FoundRoute<String>).handler, 'json-file');
-      expect((router.lookup(HttpMethod.get, '/files/report.xml') as FoundRoute<String>).handler, 'xml-file');
+        expect(
+          (router.lookup(
+            HttpMethod.get,
+            '/files/report.json',
+          ) as FoundRoute<String>).handler,
+          'json-file',
+        );
+        expect(
+          (router.lookup(
+            HttpMethod.get,
+            '/files/report.xml',
+          ) as FoundRoute<String>).handler,
+          'xml-file',
+        );
 
-      final numUser = router.lookup(HttpMethod.get, '/users/123') as FoundRoute<String>;
-      expect(numUser.handler, 'user-by-id');
-      expect(numUser.params.requireInt('id'), 123);
+        final numUser =
+            router.lookup(HttpMethod.get, '/users/123') as FoundRoute<String>;
+        expect(numUser.handler, 'user-by-id');
+        expect(numUser.params.requireInt('id'), 123);
 
-      final slugUser = router.lookup(HttpMethod.get, '/users/alice') as FoundRoute<String>;
-      expect(slugUser.handler, 'user-by-slug');
-      expect(slugUser.params['slug'], 'alice');
+        final slugUser =
+            router.lookup(HttpMethod.get, '/users/alice') as FoundRoute<String>;
+        expect(slugUser.handler, 'user-by-slug');
+        expect(slugUser.params['slug'], 'alice');
 
-      final wc = router.lookup(HttpMethod.get, '/a/foo/b/bar') as FoundRoute<String>;
-      expect(wc.params['*'], 'foo');
-      expect(wc.params['*1'], 'bar');
-    });
+        final wc =
+            router.lookup(HttpMethod.get, '/a/foo/b/bar') as FoundRoute<String>;
+        expect(wc.params['*'], 'foo');
+        expect(wc.params['*1'], 'bar');
+      },
+    );
 
     test('TrailingSlashPolicy strict, redirect (308), and normalize', () {
-      final strict = AtlasRouter<String>(trailingSlashPolicy: TrailingSlashPolicy.strict)
-        ..add(HttpMethod.get, '/admin', 'admin');
-      expect(strict.lookup(HttpMethod.get, '/admin/'), isA<NotFoundRoute<String>>());
+      final strict = AtlasRouter<String>(
+        trailingSlashPolicy: TrailingSlashPolicy.strict,
+      )..add(HttpMethod.get, '/admin', 'admin');
+      expect(
+        strict.lookup(HttpMethod.get, '/admin/'),
+        isA<NotFoundRoute<String>>(),
+      );
 
-      final redirect = AtlasRouter<String>(trailingSlashPolicy: TrailingSlashPolicy.redirect)
-        ..add(HttpMethod.get, '/admin', 'admin');
+      final redirect = AtlasRouter<String>(
+        trailingSlashPolicy: TrailingSlashPolicy.redirect,
+      )..add(HttpMethod.get, '/admin', 'admin');
       final r = redirect.lookup(HttpMethod.get, '/admin/');
       expect(r, isA<RedirectRoute<String>>());
       expect((r as RedirectRoute<String>).location, '/admin');
       expect(r.status, StatusCode.permanentRedirect);
 
-      final norm = AtlasRouter<String>(trailingSlashPolicy: TrailingSlashPolicy.normalize)
-        ..add(HttpMethod.get, '/admin', 'admin');
+      final norm = AtlasRouter<String>(
+        trailingSlashPolicy: TrailingSlashPolicy.normalize,
+      )..add(HttpMethod.get, '/admin', 'admin');
       final m = norm.lookup(HttpMethod.get, '/admin/') as FoundRoute<String>;
       expect(m.handler, 'admin');
       expect(m.normalizedPath, '/admin');
@@ -157,13 +198,19 @@ void main() {
 
   group('VersionedRouter & GlobalPrefix', () {
     test('URI versioning + GlobalPrefix with exclude', () {
-      final router = VersionedRouter<String>(
-        versioning: const UriVersioning(prefix: 'v', defaultVersion: '1'),
-        globalPrefix: const GlobalPrefix('/api', exclude: ['/health']),
-      )
-        ..add(HttpMethod.get, '/users', 'v1-users')
-        ..add(HttpMethod.get, '/users', 'v2-users', versions: ['2'])
-        ..add(HttpMethod.get, '/health', 'health', versions: [versionNeutral]);
+      final router =
+          VersionedRouter<String>(
+              versioning: const UriVersioning(prefix: 'v', defaultVersion: '1'),
+              globalPrefix: const GlobalPrefix('/api', exclude: ['/health']),
+            )
+            ..add(HttpMethod.get, '/users', 'v1-users')
+            ..add(HttpMethod.get, '/users', 'v2-users', versions: ['2'])
+            ..add(
+              HttpMethod.get,
+              '/health',
+              'health',
+              versions: [versionNeutral],
+            );
 
       final v1 = router.lookupRequest(
         Request(method: HttpMethod.get, uri: Uri.parse('/api/v1/users')),
@@ -187,34 +234,45 @@ void main() {
       expect(wildcardPrefix.apply('/healthcheck'), '/api/healthcheck');
     });
 
-    test('Header versioning works (fixing v2 unimplemented header versioning)', () {
-      final router = VersionedRouter<String>(
-        versioning: const HeaderVersioning(header: 'X-API-Version', defaultVersion: '1'),
-      )
-        ..add(HttpMethod.get, '/users', 'v1-users', versions: ['1'])
-        ..add(HttpMethod.get, '/users', 'v2-users', versions: ['2']);
+    test(
+      'Header versioning works (fixing v2 unimplemented header versioning)',
+      () {
+        final router =
+            VersionedRouter<String>(
+                versioning: const HeaderVersioning(
+                  header: 'X-API-Version',
+                  defaultVersion: '1',
+                ),
+              )
+              ..add(HttpMethod.get, '/users', 'v1-users', versions: ['1'])
+              ..add(HttpMethod.get, '/users', 'v2-users', versions: ['2']);
 
-      final defaultReq = router.lookupRequest(
-        Request(method: HttpMethod.get, uri: Uri.parse('/users')),
-      );
-      expect((defaultReq as FoundRoute<String>).handler, 'v1-users');
+        final defaultReq = router.lookupRequest(
+          Request(method: HttpMethod.get, uri: Uri.parse('/users')),
+        );
+        expect((defaultReq as FoundRoute<String>).handler, 'v1-users');
 
-      final v2Req = router.lookupRequest(
-        Request(
-          method: HttpMethod.get,
-          uri: Uri.parse('/users'),
-          headers: Headers.from({'x-api-version': '2'}),
-        ),
-      );
-      expect((v2Req as FoundRoute<String>).handler, 'v2-users');
-    });
+        final v2Req = router.lookupRequest(
+          Request(
+            method: HttpMethod.get,
+            uri: Uri.parse('/users'),
+            headers: Headers.from({'x-api-version': '2'}),
+          ),
+        );
+        expect((v2Req as FoundRoute<String>).handler, 'v2-users');
+      },
+    );
 
     test('MediaType versioning via Accept header parameter', () {
-      final router = VersionedRouter<String>(
-        versioning: const MediaTypeVersioning(parameterName: 'v', defaultVersion: '1'),
-      )
-        ..add(HttpMethod.get, '/orders', 'orders-v1', versions: ['1'])
-        ..add(HttpMethod.get, '/orders', 'orders-v2', versions: ['2']);
+      final router =
+          VersionedRouter<String>(
+              versioning: const MediaTypeVersioning(
+                parameterName: 'v',
+                defaultVersion: '1',
+              ),
+            )
+            ..add(HttpMethod.get, '/orders', 'orders-v1', versions: ['1'])
+            ..add(HttpMethod.get, '/orders', 'orders-v2', versions: ['2']);
 
       final v2 = router.lookupRequest(
         Request(

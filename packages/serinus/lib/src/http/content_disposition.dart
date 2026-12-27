@@ -163,7 +163,11 @@ final class ContentDisposition {
 
   static bool _needsRfc5987(String s) {
     for (final rune in s.runes) {
-      if (rune > 0x7E || rune < 0x20 || rune == 0x22 || rune == 0x5C || rune == 0x25) {
+      if (rune > 0x7E ||
+          rune < 0x20 ||
+          rune == 0x22 ||
+          rune == 0x5C ||
+          rune == 0x25) {
         return true;
       }
     }

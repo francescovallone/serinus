@@ -45,12 +45,8 @@ final class SseClient {
   }
 
   /// Convenience helper to send a plain text data event.
-  void sendData(
-    String data, {
-    String? id,
-    String? event,
-    Duration? retry,
-  }) => send(ServerEvent(data: data, id: id, event: event, retry: retry));
+  void sendData(String data, {String? id, String? event, Duration? retry}) =>
+      send(ServerEvent(data: data, id: id, event: event, retry: retry));
 
   /// Convenience helper to send a JSON-encoded event.
   void sendJson(

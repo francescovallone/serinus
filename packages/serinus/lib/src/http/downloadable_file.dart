@@ -128,7 +128,8 @@ final class _BytesDownloadableFile extends DownloadableFile {
 
   @override
   Response toResponse(Request request) {
-    final resolvedType = contentType ?? DownloadableFile.detectMediaType(filename);
+    final resolvedType =
+        contentType ?? DownloadableFile.detectMediaType(filename);
     final effectiveDisposition = resolveDisposition();
     final etag = enableETag ? ETag.fromBytes(bytes) : null;
 
@@ -185,7 +186,8 @@ final class _StreamDownloadableFile extends DownloadableFile {
 
   @override
   Response toResponse(Request request) {
-    final resolvedType = contentType ?? DownloadableFile.detectMediaType(filename);
+    final resolvedType =
+        contentType ?? DownloadableFile.detectMediaType(filename);
     final effectiveDisposition = resolveDisposition();
 
     final mutable = headers.toMutable();

@@ -85,8 +85,7 @@ extension type const HttpMethod._(String value) {
       value == 'TRACE';
 
   /// Whether this method is defined as idempotent per RFC 9110 §9.2.2.
-  bool get isIdempotent =>
-      isSafe || value == 'PUT' || value == 'DELETE';
+  bool get isIdempotent => isSafe || value == 'PUT' || value == 'DELETE';
 
   /// Whether request bodies have defined semantics for this method.
   bool get allowsRequestBody =>

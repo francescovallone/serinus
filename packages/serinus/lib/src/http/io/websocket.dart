@@ -72,8 +72,9 @@ final class MandatoryExtensionException extends WsException {
 
 /// RFC 6455 §7.4.1 `1011 Internal Server Error`.
 final class WsInternalServerErrorException extends WsException {
-  const WsInternalServerErrorException({super.message = 'Internal Server Error'})
-    : super(code: io.WebSocketStatus.internalServerError);
+  const WsInternalServerErrorException({
+    super.message = 'Internal Server Error',
+  }) : super(code: io.WebSocketStatus.internalServerError);
 }
 
 /// Serializes outbound WebSocket payloads into `String` or `List<int>` frames.
@@ -158,9 +159,7 @@ final class WebSocketConnection with ScopedContextMixin {
   RequestScope get requestScope {
     final scope = _moduleScope;
     if (scope == null) {
-      throw StateError(
-        'No ModuleScope attached to this WebSocketConnection.',
-      );
+      throw StateError('No ModuleScope attached to this WebSocketConnection.');
     }
     return _requestScope ??= scope.createRequestScope(
       locals: {
@@ -399,12 +398,7 @@ abstract class WebSocketGateway extends Provider with OnApplicationShutdown {
 
   /// Sends [data] (applying [serializer] / `CodecRegistry`) to a specific
   /// [clientId], a [room], or all connected clients.
-  void send(
-    Object? data, {
-    String? clientId,
-    String? room,
-    String? excludeId,
-  }) {
+  void send(Object? data, {String? clientId, String? room, String? excludeId}) {
     if (clientId != null) {
       registry.getById(clientId)?.send(data);
       return;
@@ -498,7 +492,9 @@ Future<void> _runGateway(
     await gateway.onConnect(socket);
     final deserializer = gateway.deserializer;
     await for (final data in socket.messages) {
-      final decoded = deserializer != null ? deserializer.deserialize(data) : data;
+      final decoded = deserializer != null
+          ? deserializer.deserialize(data)
+          : data;
       await gateway.onMessage(socket, decoded);
     }
   } on WsException catch (error, st) {

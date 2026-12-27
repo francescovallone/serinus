@@ -159,7 +159,7 @@ WebSocketMountHandle mountWebSocketGateways({
     engine.onUpgrade = previous == null
         ? gatewayHandler
         : (req, raw) async =>
-            await gatewayHandler(req, raw) || await previous(req, raw);
+              await gatewayHandler(req, raw) || await previous(req, raw);
   }
 
   if (dedicatedByPort.isEmpty) {

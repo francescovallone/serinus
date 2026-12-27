@@ -15,13 +15,11 @@ final class ProviderNotFoundError extends DiError {
   final InjectionKey<Object?> key;
   final String scopeName;
 
-  ProviderNotFoundError({
-    required this.key,
-    required this.scopeName,
-  }) : super(
-         'Provider ${key.debugName} is not registered or exported into '
-         'module scope "$scopeName".',
-       );
+  ProviderNotFoundError({required this.key, required this.scopeName})
+    : super(
+        'Provider ${key.debugName} is not registered or exported into '
+        'module scope "$scopeName".',
+      );
 }
 
 /// Thrown when resolving providers encounters a dependency cycle (including
@@ -41,13 +39,11 @@ final class DuplicateProviderError extends DiError {
   final InjectionKey<Object?> key;
   final String moduleName;
 
-  DuplicateProviderError({
-    required this.key,
-    required this.moduleName,
-  }) : super(
-         'Duplicate provider registration for ${key.debugName} in module '
-         '"$moduleName".',
-       );
+  DuplicateProviderError({required this.key, required this.moduleName})
+    : super(
+        'Duplicate provider registration for ${key.debugName} in module '
+        '"$moduleName".',
+      );
 }
 
 /// Thrown when an asynchronous singleton is read synchronously via `read()`

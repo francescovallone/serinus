@@ -15,11 +15,8 @@ final class FileTemplateLoader implements TemplateLoader {
   final Map<String, String> _cache = {};
   String? _canonicalRoot;
 
-  FileTemplateLoader(
-    this.directory, {
-    String? extension,
-    this.cache = true,
-  }) : extension = _normalizeExtension(extension);
+  FileTemplateLoader(this.directory, {String? extension, this.cache = true})
+    : extension = _normalizeExtension(extension);
 
   static String? _normalizeExtension(String? ext) {
     if (ext == null || ext.isEmpty) return null;
@@ -39,8 +36,7 @@ final class FileTemplateLoader implements TemplateLoader {
         : normalized;
   }
 
-  static String _normalizeSeparators(String path) =>
-      path.replaceAll('\\', '/');
+  static String _normalizeSeparators(String path) => path.replaceAll('\\', '/');
 
   String? _resolveSafeRelativePath(String rawName) {
     if (rawName.isEmpty || rawName.contains('\u0000')) return null;

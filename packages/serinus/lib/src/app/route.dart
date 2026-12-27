@@ -1,4 +1,5 @@
 import 'package:meta/meta.dart';
+
 import '../../http.dart';
 
 import 'input.dart';
@@ -253,7 +254,8 @@ final class Route {
 final class RouteEntry {
   final Route route;
   final RouteHandler handler;
-  final RouteHandler Function(List<Interceptor> interceptors)? _buildWithInterceptors;
+  final RouteHandler Function(List<Interceptor> interceptors)?
+  _buildWithInterceptors;
   final Type? bodyType;
   final Type? responseType;
   final MediaType? bodyMediaType;

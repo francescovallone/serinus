@@ -38,10 +38,7 @@ final class LocalFile extends DownloadableFile {
     this.enableETag = true,
     this.enableRanges = true,
     super.headers = Headers.empty,
-  }) : super(
-         filename: filename ?? _basename(file.path),
-         inline: false,
-       );
+  }) : super(filename: filename ?? _basename(file.path), inline: false);
 
   /// Serves [file] inline (`Content-Disposition: inline`) so browsers display
   /// PDFs/images directly rather than prompting a download.

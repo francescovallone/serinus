@@ -12,11 +12,15 @@ class AbortException implements Exception {
   /// Human-readable message describing why the operation was aborted.
   final String message;
 
-  const AbortException([this.message = 'The operation was aborted', this.reason]);
+  const AbortException([
+    this.message = 'The operation was aborted',
+    this.reason,
+  ]);
 
   @override
-  String toString() =>
-      reason != null ? 'AbortException: $message ($reason)' : 'AbortException: $message';
+  String toString() => reason != null
+      ? 'AbortException: $message ($reason)'
+      : 'AbortException: $message';
 }
 
 /// Exception raised when [AbortSignal.timeout] expires (WHATWG `TimeoutError`
@@ -25,8 +29,7 @@ class AbortException implements Exception {
 final class TimeoutAbortException extends AbortException {
   final Duration duration;
 
-  const TimeoutAbortException(this.duration)
-    : super('The operation timed out');
+  const TimeoutAbortException(this.duration) : super('The operation timed out');
 
   @override
   String toString() =>

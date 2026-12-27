@@ -18,7 +18,9 @@ final class _CreateUserDto {
     final email = json['email'];
     final age = json['age'];
     if (email is! String || age is! int) {
-      throw const BadRequestException('email (String) and age (int) are required');
+      throw const BadRequestException(
+        'email (String) and age (int) are required',
+      );
     }
     return _CreateUserDto(email: email, age: age);
   }
@@ -79,10 +81,9 @@ final class _PolymorphicFilter extends ExceptionFilter<_CustomError> {
     _CustomError exception,
     StackTrace stackTrace,
   ) {
-    return Response.json(
-      {'caught': exception.reason},
-      status: StatusCode.conflict,
-    );
+    return Response.json({
+      'caught': exception.reason,
+    }, status: StatusCode.conflict);
   }
 }
 
@@ -183,7 +184,8 @@ final class _ClusterPingController extends Controller {
 final class _UserId {
   final int value;
   const _UserId(this.value);
-  factory _UserId.parse(String raw) => _UserId(int.parse(raw.replaceFirst('u_', '')));
+  factory _UserId.parse(String raw) =>
+      _UserId(int.parse(raw.replaceFirst('u_', '')));
 }
 
 final class _UserPayload with JsonEncodable {
@@ -249,12 +251,13 @@ void main() {
       await app.serve();
 
       // 1. Guard rejects BEFORE body stream is consumed!
-      final unauthStream = Stream<Uint8List>.fromIterable([
-        utf8.encode('{"email":"a@b.com","age":20}'),
-      ]).map((chunk) {
-        bodyWasRead = true;
-        return chunk;
-      });
+      final unauthStream =
+          Stream<Uint8List>.fromIterable([
+            utf8.encode('{"email":"a@b.com","age":20}'),
+          ]).map((chunk) {
+            bodyWasRead = true;
+            return chunk;
+          });
       final unauthRes = await engine.dispatch(
         Request(
           method: HttpMethod.post,
@@ -270,7 +273,11 @@ void main() {
       expect(unauthRes.headers['www-authenticate'], 'Bearer');
       expect(unauthRes.headers['x-outer'], 'present');
       expect(unauthRes.headers['x-on-response'], 'always');
-      expect(bodyWasRead, isFalse, reason: 'Guard MUST reject before reading body!');
+      expect(
+        bodyWasRead,
+        isFalse,
+        reason: 'Guard MUST reject before reading body!',
+      );
 
       // 2. Controller DI works!
       final meRes = await engine.dispatch(
@@ -292,11 +299,16 @@ void main() {
             'content-type': 'application/json',
             'authorization': 'Bearer valid-token',
           }),
-          body: RequestBody.bytes(utf8.encode('{"email":"kid@ex.com","age":15}')),
+          body: RequestBody.bytes(
+            utf8.encode('{"email":"kid@ex.com","age":15}'),
+          ),
         ),
       );
       expect(invalidAge.status, StatusCode.unprocessableContent);
-      expect(invalidAge.headers.contentType?.mimeType, 'application/problem+json');
+      expect(
+        invalidAge.headers.contentType?.mimeType,
+        'application/problem+json',
+      );
       final prob = invalidAge.bodyJson as Map<String, Object?>;
       expect((prob['errors'] as List<Object?>).length, 1);
 
@@ -392,7 +404,9 @@ void main() {
           method: HttpMethod.post,
           uri: Uri.parse('/auto'),
           headers: Headers.from({'content-type': 'application/json'}),
-          body: RequestBody.bytes(utf8.encode('{"email":"auto@serinus.app","age":30}')),
+          body: RequestBody.bytes(
+            utf8.encode('{"email":"auto@serinus.app","age":30}'),
+          ),
         ),
       );
       expect(res.status, StatusCode.created);
@@ -436,13 +450,9 @@ void main() {
       final engine = InMemoryHttpEngine();
       final minimal = serinus.createMinimalApplication(engine: engine);
 
-      minimal.group(
-        '/api',
-        guards: const [_BearerAuthGuard()],
-        (g) {
-          g.get('/whoami', (ctx) => ctx.require(_authUserKey));
-        },
-      );
+      minimal.group('/api', guards: const [_BearerAuthGuard()], (g) {
+        g.get('/whoami', (ctx) => ctx.require(_authUserKey));
+      });
 
       final app = await minimal.serve();
 
@@ -480,7 +490,8 @@ void main() {
         final req = await client.get('127.0.0.1', cluster.port, '/ping');
         final res = await req.close();
         expect(res.statusCode, 200);
-        final body = jsonDecode(await utf8.decodeStream(res)) as Map<String, Object?>;
+        final body =
+            jsonDecode(await utf8.decodeStream(res)) as Map<String, Object?>;
         expect(body['ok'], isTrue);
         expect(body['env'], 'prod');
       } finally {
@@ -533,14 +544,10 @@ void main() {
           interceptors: [_TraceEnvelopeInterceptor('route', trace)],
           status: StatusCode.ok,
         )
-        ..get<String>(
-          '/cached',
-          (_) {
-            trace.add('should-not-run');
-            return 'fresh';
-          },
-          interceptors: const [_CacheShortCircuitInterceptor()],
-        );
+        ..get<String>('/cached', (_) {
+          trace.add('should-not-run');
+          return 'fresh';
+        }, interceptors: const [_CacheShortCircuitInterceptor()]);
 
       final app = await minimal.serve();
       addTearDown(app.close);
@@ -605,393 +612,391 @@ void main() {
       expect(trace, ['before:global:null', 'after:global']);
     });
 
-    test(
-      'DownloadableFile supports disk (attachment/inline/Range/304/404), bytes, stream, ctx.res merge, and OpenAPI responseType capture',
-      () async {
-        final tempDir = await io.Directory.systemTemp.createTemp(
-          'serinus_downloadable_test_',
-        );
-        addTearDown(() => tempDir.delete(recursive: true));
+    test('DownloadableFile supports disk (attachment/inline/Range/304/404), bytes, stream, ctx.res merge, and OpenAPI responseType capture', () async {
+      final tempDir = await io.Directory.systemTemp.createTemp(
+        'serinus_downloadable_test_',
+      );
+      addTearDown(() => tempDir.delete(recursive: true));
 
-        final sampleFile = io.File('${tempDir.path}/hello.txt');
-        await sampleFile.writeAsString('Hello DownloadableFile!');
+      final sampleFile = io.File('${tempDir.path}/hello.txt');
+      await sampleFile.writeAsString('Hello DownloadableFile!');
 
-        final engine = InMemoryHttpEngine();
-        final minimal = serinus.createMinimalApplication(engine: engine);
-
-        minimal.get<DownloadableFile>('/disk', (ctx) {
-          ctx.res.header('x-download', 'disk');
-          return LocalFile(sampleFile, filename: 'caffè.txt');
-        });
-        minimal.get<DownloadableFile>(
-          '/inline',
-          (_) => LocalFile.inline(sampleFile),
-        );
-        minimal.get<DownloadableFile>(
-          '/missing',
-          (_) => LocalFile(io.File('${tempDir.path}/nope.txt')),
-        );
-        minimal.get<DownloadableFile>(
-          '/csv',
-          (_) => DownloadableFile.bytes(
-            Uint8List.fromList(utf8.encode('id,name\n1,Ada\n')),
-            filename: 'users.csv',
-          ),
-        );
-        minimal.get<DownloadableFile>(
-          '/stream',
-          (_) => DownloadableFile.stream(
-            Stream<Uint8List>.fromIterable([
-              Uint8List.fromList(utf8.encode('chunk-1-')),
-              Uint8List.fromList(utf8.encode('chunk-2')),
-            ]),
-            filename: 'report.txt',
-            contentLength: 15,
-          ),
-        );
-
-        final app = await minimal.serve();
-        addTearDown(app.close);
-
-        // OpenAPI responseType capture
-        final diskRoute = app.routes.firstWhere((r) => r.fullPath == '/disk');
-        expect(diskRoute.responseType, DownloadableFile);
-
-        // 1. Disk attachment + RFC 5987 UTF-8 filename + ctx.res header merge
-        final diskRes = await engine.dispatch(
-          Request(method: HttpMethod.get, uri: Uri.parse('/disk')),
-        );
-        expect(diskRes.status, StatusCode.ok);
-        expect(diskRes.bodyText, 'Hello DownloadableFile!');
-        expect(diskRes.headers['x-download'], 'disk');
-        expect(diskRes.headers['x-content-type-options'], 'nosniff');
-        expect(
-          diskRes.headers['content-disposition'],
-          contains("filename*=UTF-8''caff%C3%A8.txt"),
-        );
-        final etag = diskRes.headers['etag'];
-        expect(etag, isNotNull);
-
-        // 2. Conditional 304 Not Modified on disk file
-        final notMod = await engine.dispatch(
-          Request(
-            method: HttpMethod.get,
-            uri: Uri.parse('/disk'),
-            headers: Headers.from({'if-none-match': etag!}),
-          ),
-        );
-        expect(notMod.status, StatusCode.notModified);
-        expect(notMod.bodyBytes, isEmpty);
-
-        // 3. Partial Range 206 on disk file
-        final ranged = await engine.dispatch(
-          Request(
-            method: HttpMethod.get,
-            uri: Uri.parse('/disk'),
-            headers: Headers.from({'range': 'bytes=0-4'}),
-          ),
-        );
-        expect(ranged.status, StatusCode.partialContent);
-        expect(ranged.bodyText, 'Hello');
-        expect(ranged.headers['content-range'], 'bytes 0-4/23');
-
-        // 4. Inline disk file
-        final inlineRes = await engine.dispatch(
-          Request(method: HttpMethod.get, uri: Uri.parse('/inline')),
-        );
-        expect(inlineRes.status, StatusCode.ok);
-        expect(inlineRes.headers['content-disposition'], 'inline');
-
-        // 5. Missing file -> 404 ProblemDetails
-        final missingRes = await engine.dispatch(
-          Request(method: HttpMethod.get, uri: Uri.parse('/missing')),
-        );
-        expect(missingRes.status, StatusCode.notFound);
-
-        // 6. In-memory bytes + MIME detection + ETag 304 + HEAD
-        final csvRes = await engine.dispatch(
-          Request(method: HttpMethod.get, uri: Uri.parse('/csv')),
-        );
-        expect(csvRes.status, StatusCode.ok);
-        expect(csvRes.bodyText, 'id,name\n1,Ada\n');
-        expect(csvRes.headers['content-type'], 'text/csv; charset=utf-8');
-        expect(
-          csvRes.headers['content-disposition'],
-          'attachment; filename="users.csv"',
-        );
-        final csvEtag = csvRes.headers['etag']!;
-        final csv304 = await engine.dispatch(
-          Request(
-            method: HttpMethod.get,
-            uri: Uri.parse('/csv'),
-            headers: Headers.from({'if-none-match': csvEtag}),
-          ),
-        );
-        expect(csv304.status, StatusCode.notModified);
-
-        final csvHead = await engine.dispatch(
-          Request(method: HttpMethod.head, uri: Uri.parse('/csv')),
-        );
-        expect(csvHead.status, StatusCode.ok);
-        expect(csvHead.headers['content-length'], '14');
-        expect(csvHead.bodyBytes, isEmpty);
-
-        // 7. Streamed file
-        final streamRes = await engine.dispatch(
-          Request(method: HttpMethod.get, uri: Uri.parse('/stream')),
-        );
-        expect(streamRes.status, StatusCode.ok);
-        expect(streamRes.bodyText, 'chunk-1-chunk-2');
-        expect(streamRes.headers['content-length'], '15');
-        expect(
-          streamRes.headers['content-disposition'],
-          'attachment; filename="report.txt"',
-        );
-      },
-    );
-
-    test('RequestContext exposes request AbortSignal cleanly across handlers', () async {
       final engine = InMemoryHttpEngine();
       final minimal = serinus.createMinimalApplication(engine: engine);
-      final abortedInHandler = Completer<Object?>();
 
-      minimal.get<String>('/watch', (ctx) async {
-        ctx.signal.addListener((reason) {
-          if (!abortedInHandler.isCompleted) abortedInHandler.complete(reason);
-        });
-        await ctx.signal.onAbort;
-        return 'cancelled:${ctx.signal.reason}';
+      minimal.get<DownloadableFile>('/disk', (ctx) {
+        ctx.res.header('x-download', 'disk');
+        return LocalFile(sampleFile, filename: 'caffè.txt');
       });
+      minimal.get<DownloadableFile>(
+        '/inline',
+        (_) => LocalFile.inline(sampleFile),
+      );
+      minimal.get<DownloadableFile>(
+        '/missing',
+        (_) => LocalFile(io.File('${tempDir.path}/nope.txt')),
+      );
+      minimal.get<DownloadableFile>(
+        '/csv',
+        (_) => DownloadableFile.bytes(
+          Uint8List.fromList(utf8.encode('id,name\n1,Ada\n')),
+          filename: 'users.csv',
+        ),
+      );
+      minimal.get<DownloadableFile>(
+        '/stream',
+        (_) => DownloadableFile.stream(
+          Stream<Uint8List>.fromIterable([
+            Uint8List.fromList(utf8.encode('chunk-1-')),
+            Uint8List.fromList(utf8.encode('chunk-2')),
+          ]),
+          filename: 'report.txt',
+          contentLength: 15,
+        ),
+      );
 
       final app = await minimal.serve();
       addTearDown(app.close);
 
-      final ctrl = AbortController();
-      final resFuture = engine.dispatch(
+      // OpenAPI responseType capture
+      final diskRoute = app.routes.firstWhere((r) => r.fullPath == '/disk');
+      expect(diskRoute.responseType, DownloadableFile);
+
+      // 1. Disk attachment + RFC 5987 UTF-8 filename + ctx.res header merge
+      final diskRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/disk')),
+      );
+      expect(diskRes.status, StatusCode.ok);
+      expect(diskRes.bodyText, 'Hello DownloadableFile!');
+      expect(diskRes.headers['x-download'], 'disk');
+      expect(diskRes.headers['x-content-type-options'], 'nosniff');
+      expect(
+        diskRes.headers['content-disposition'],
+        contains("filename*=UTF-8''caff%C3%A8.txt"),
+      );
+      final etag = diskRes.headers['etag'];
+      expect(etag, isNotNull);
+
+      // 2. Conditional 304 Not Modified on disk file
+      final notMod = await engine.dispatch(
         Request(
           method: HttpMethod.get,
-          uri: Uri.parse('/watch'),
-          signal: ctrl.signal,
+          uri: Uri.parse('/disk'),
+          headers: Headers.from({'if-none-match': etag!}),
         ),
       );
-      ctrl.abort('upstream-timeout');
+      expect(notMod.status, StatusCode.notModified);
+      expect(notMod.bodyBytes, isEmpty);
 
-      final res = await resFuture;
-      expect(await abortedInHandler.future, 'upstream-timeout');
-      expect(res.status, StatusCode.ok);
-      expect(res.bodyText, 'cancelled:upstream-timeout');
+      // 3. Partial Range 206 on disk file
+      final ranged = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/disk'),
+          headers: Headers.from({'range': 'bytes=0-4'}),
+        ),
+      );
+      expect(ranged.status, StatusCode.partialContent);
+      expect(ranged.bodyText, 'Hello');
+      expect(ranged.headers['content-range'], 'bytes 0-4/23');
+
+      // 4. Inline disk file
+      final inlineRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/inline')),
+      );
+      expect(inlineRes.status, StatusCode.ok);
+      expect(inlineRes.headers['content-disposition'], 'inline');
+
+      // 5. Missing file -> 404 ProblemDetails
+      final missingRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/missing')),
+      );
+      expect(missingRes.status, StatusCode.notFound);
+
+      // 6. In-memory bytes + MIME detection + ETag 304 + HEAD
+      final csvRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/csv')),
+      );
+      expect(csvRes.status, StatusCode.ok);
+      expect(csvRes.bodyText, 'id,name\n1,Ada\n');
+      expect(csvRes.headers['content-type'], 'text/csv; charset=utf-8');
+      expect(
+        csvRes.headers['content-disposition'],
+        'attachment; filename="users.csv"',
+      );
+      final csvEtag = csvRes.headers['etag']!;
+      final csv304 = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/csv'),
+          headers: Headers.from({'if-none-match': csvEtag}),
+        ),
+      );
+      expect(csv304.status, StatusCode.notModified);
+
+      final csvHead = await engine.dispatch(
+        Request(method: HttpMethod.head, uri: Uri.parse('/csv')),
+      );
+      expect(csvHead.status, StatusCode.ok);
+      expect(csvHead.headers['content-length'], '14');
+      expect(csvHead.bodyBytes, isEmpty);
+
+      // 7. Streamed file
+      final streamRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/stream')),
+      );
+      expect(streamRes.status, StatusCode.ok);
+      expect(streamRes.bodyText, 'chunk-1-chunk-2');
+      expect(streamRes.headers['content-length'], '15');
+      expect(
+        streamRes.headers['content-disposition'],
+        'attachment; filename="report.txt"',
+      );
     });
 
     test(
-      'pluggable jsonCodec intercepts decode and encode across typed bodies, BodyDecoder, auto-encoding, and DartIoHttpEngine',
+      'RequestContext exposes request AbortSignal cleanly across handlers',
       () async {
-        final spy = _SpyJsonCodec();
         final engine = InMemoryHttpEngine();
-        final minimal = serinus.createMinimalApplication(
-          engine: engine,
-          jsonCodec: spy,
-        );
+        final minimal = serinus.createMinimalApplication(engine: engine);
+        final abortedInHandler = Completer<Object?>();
 
-        minimal.post<Map<String, Object?>, Map<String, Object?>>(
-          '/auto',
-          (ctx) => {'echo': ctx.body['msg']},
-        );
-        minimal.post<Map<String, Object?>, Map<String, Object?>>(
-          '/decoder',
-          (ctx) => {'echo': ctx.body['msg']},
-          body: BodyDecoder.jsonMap(),
-        );
-        minimal.get<Map<String, Object?>>('/get', (_) => {'ok': true});
+        minimal.get<String>('/watch', (ctx) async {
+          ctx.signal.addListener((reason) {
+            if (!abortedInHandler.isCompleted)
+              abortedInHandler.complete(reason);
+          });
+          await ctx.signal.onAbort;
+          return 'cancelled:${ctx.signal.reason}';
+        });
 
         final app = await minimal.serve();
         addTearDown(app.close);
 
-        // 1. Auto-decoded Map body + auto-encoded Map response
-        final autoRes = await engine.dispatch(
-          Request(
-            method: HttpMethod.post,
-            uri: Uri.parse('/auto'),
-            headers: Headers.defaultJson,
-            body: RequestBody.bytes(
-              Uint8List.fromList(utf8.encode('{"msg":"hi"}')),
-              headers: Headers.defaultJson,
-            ),
-          ),
-        );
-        expect(autoRes.status, StatusCode.created);
-        expect(autoRes.bodyJson, {'echo': 'hi'});
-        expect(spy.decodeCalls, 1);
-        expect(spy.encodeCalls, 1);
-
-        // 2. Explicit BodyDecoder.jsonMap
-        final decRes = await engine.dispatch(
-          Request(
-            method: HttpMethod.post,
-            uri: Uri.parse('/decoder'),
-            headers: Headers.defaultJson,
-            body: RequestBody.bytes(
-              Uint8List.fromList(utf8.encode('{"msg":"ok"}')),
-              headers: Headers.defaultJson,
-            ),
-          ),
-        );
-        expect(decRes.status, StatusCode.created);
-        expect(decRes.bodyJson, {'echo': 'ok'});
-        expect(spy.decodeCalls, 2);
-        expect(spy.encodeCalls, 2);
-
-        // 3. Invalid JSON through custom codec still maps FormatException -> 400
-        final badRes = await engine.dispatch(
-          Request(
-            method: HttpMethod.post,
-            uri: Uri.parse('/auto'),
-            headers: Headers.defaultJson,
-            body: RequestBody.bytes(
-              Uint8List.fromList(utf8.encode('{bad')),
-              headers: Headers.defaultJson,
-            ),
-          ),
-        );
-        expect(badRes.status, StatusCode.badRequest);
-        expect(spy.decodeCalls, 3);
-
-        // 4. GET auto-encoded JSON uses custom encoder only
-        final getRes = await engine.dispatch(
-          Request(method: HttpMethod.get, uri: Uri.parse('/get')),
-        );
-        expect(getRes.status, StatusCode.ok);
-        expect(getRes.bodyJson, {'ok': true});
-        expect(spy.decodeCalls, 3);
-        expect(spy.encodeCalls, 3);
-
-        // 5. DartIoHttpEngine forwards jsonCodec to direct ctx.request.body.json()
-        final ioSpy = _SpyJsonCodec();
-        final ioMinimal = serinus.createMinimalApplication(
-          host: '127.0.0.1',
-          port: 0,
-          jsonCodec: ioSpy,
-        );
-        ioMinimal.post<Object?, Map<String, Object?>>('/raw', (ctx) async {
-          final raw = await ctx.request.body.json() as Map<String, Object?>;
-          return {'got': raw['v']};
-        });
-        final ioApp = await ioMinimal.serve();
-        addTearDown(ioApp.close);
-
-        final client = io.HttpClient();
-        addTearDown(() => client.close(force: true));
-        final req = await client.post('127.0.0.1', ioApp.port, '/raw');
-        req.headers.contentType = io.ContentType.json;
-        req.add(utf8.encode('{"v":42}'));
-        final res = await req.close();
-        final body = jsonDecode(await utf8.decodeStream(res));
-        expect(res.statusCode, 201);
-        expect(body, {'got': 42});
-        expect(ioSpy.decodeCalls, 1);
-        expect(ioSpy.encodeCalls, 1);
-        // Zero global state: first app's spy untouched
-        expect(spy.decodeCalls, 3);
-        expect(spy.encodeCalls, 3);
-      },
-    );
-
-    test(
-      'pluggable jsonCodec flows into SessionMiddleware, InMemoryHttpEngine errors, ServerEvent.json, ConsoleLogger, and WebSocketGateway',
-      () async {
-        // 1. SessionMiddleware inherits ctx.codecs.jsonCodec + InMemoryHttpEngine errors
-        final sessionSpy = _SpyJsonCodec();
-        final engine = InMemoryHttpEngine(jsonCodec: sessionSpy);
-        final minimal = serinus.createMinimalApplication(
-          engine: engine,
-          jsonCodec: sessionSpy,
-        );
-        minimal.use(
-          SessionMiddleware(
-            secrets: const ['super-secret-signing-key-32-chars!!'],
-          ),
-        );
-        minimal.get<String>('/set', (ctx) {
-          ctx.session.set('user', 'ada');
-          return 'ok';
-        });
-        minimal.get<String>('/get', (ctx) => ctx.session.get<String>('user') ?? 'none');
-        final app = await minimal.serve();
-        addTearDown(app.close);
-
-        final setRes = await engine.dispatch(
-          Request(method: HttpMethod.get, uri: Uri.parse('/set')),
-        );
-        expect(setRes.status, StatusCode.ok);
-        expect(sessionSpy.encodeCalls, 1);
-
-        final cookiePair = setRes.headers['set-cookie']!.split(';').first;
-        final getRes = await engine.dispatch(
+        final ctrl = AbortController();
+        final resFuture = engine.dispatch(
           Request(
             method: HttpMethod.get,
-            uri: Uri.parse('/get'),
-            headers: Headers.from({'cookie': cookiePair}),
+            uri: Uri.parse('/watch'),
+            signal: ctrl.signal,
           ),
         );
-        expect(getRes.bodyText, 'ada');
-        expect(sessionSpy.decodeCalls, 1);
+        ctrl.abort('upstream-timeout');
 
-        // 404 problem+json + InMemoryResponse.bodyJson use engine.jsonCodec
-        final notFound = await engine.dispatch(
-          Request(method: HttpMethod.get, uri: Uri.parse('/missing')),
-        );
-        expect(notFound.status, StatusCode.notFound);
-        expect(sessionSpy.encodeCalls, 2);
-        expect((notFound.bodyJson as Map<String, Object?>)['status'], 404);
-        expect(sessionSpy.decodeCalls, 2);
-
-        // 2. ServerEvent.json
-        final sseSpy = _SpyJsonCodec();
-        final ev = ServerEvent.json({'n': 7}, codec: sseSpy);
-        expect(ev.data, '{"n":7}');
-        expect(sseSpy.encodeCalls, 1);
-
-        // 3. ConsoleLogger + child()
-        final logSpy = _SpyJsonCodec();
-        final lines = <String>[];
-        final logger = ConsoleLogger(
-          json: true,
-          jsonCodec: logSpy,
-          sink: lines.add,
-        );
-        logger.info('root', fields: const {'a': 1});
-        logger.child('sub').info('child');
-        expect(lines, hasLength(2));
-        expect(logSpy.encodeCalls, 2);
-
-        // 4. WebSocketGateway inherits app jsonCodec for sendJson & broadcastJson
-        final wsSpy = _SpyJsonCodec();
-        final wsGateway = _SpyWsGateway();
-        final wsApp = serinus.createApplication(
-          entrypoint: Module(providers: [wsGateway]),
-          host: '127.0.0.1',
-          port: 0,
-          jsonCodec: wsSpy,
-        );
-        await wsApp.serve();
-        addTearDown(wsApp.close);
-
-        final client = await io.WebSocket.connect(
-          'ws://127.0.0.1:${wsApp.port}/ws-codec',
-        );
-        addTearDown(client.close);
-
-        final received = <Object?>[];
-        final done = Completer<void>();
-        client.listen((msg) {
-          received.add(msg);
-          if (received.length == 2 && !done.isCompleted) done.complete();
-        });
-        await done.future.timeout(const Duration(seconds: 5));
-        expect(received[0], '{"from":"sendJson"}');
-        expect(received[1], '{"from":"broadcastJson"}');
-        expect(wsSpy.encodeCalls, 2);
+        final res = await resFuture;
+        expect(await abortedInHandler.future, 'upstream-timeout');
+        expect(res.status, StatusCode.ok);
+        expect(res.bodyText, 'cancelled:upstream-timeout');
       },
     );
+
+    test('pluggable jsonCodec intercepts decode and encode across typed bodies, BodyDecoder, auto-encoding, and DartIoHttpEngine', () async {
+      final spy = _SpyJsonCodec();
+      final engine = InMemoryHttpEngine();
+      final minimal = serinus.createMinimalApplication(
+        engine: engine,
+        jsonCodec: spy,
+      );
+
+      minimal.post<Map<String, Object?>, Map<String, Object?>>(
+        '/auto',
+        (ctx) => {'echo': ctx.body['msg']},
+      );
+      minimal.post<Map<String, Object?>, Map<String, Object?>>(
+        '/decoder',
+        (ctx) => {'echo': ctx.body['msg']},
+        body: BodyDecoder.jsonMap(),
+      );
+      minimal.get<Map<String, Object?>>('/get', (_) => {'ok': true});
+
+      final app = await minimal.serve();
+      addTearDown(app.close);
+
+      // 1. Auto-decoded Map body + auto-encoded Map response
+      final autoRes = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/auto'),
+          headers: Headers.defaultJson,
+          body: RequestBody.bytes(
+            Uint8List.fromList(utf8.encode('{"msg":"hi"}')),
+            headers: Headers.defaultJson,
+          ),
+        ),
+      );
+      expect(autoRes.status, StatusCode.created);
+      expect(autoRes.bodyJson, {'echo': 'hi'});
+      expect(spy.decodeCalls, 1);
+      expect(spy.encodeCalls, 1);
+
+      // 2. Explicit BodyDecoder.jsonMap
+      final decRes = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/decoder'),
+          headers: Headers.defaultJson,
+          body: RequestBody.bytes(
+            Uint8List.fromList(utf8.encode('{"msg":"ok"}')),
+            headers: Headers.defaultJson,
+          ),
+        ),
+      );
+      expect(decRes.status, StatusCode.created);
+      expect(decRes.bodyJson, {'echo': 'ok'});
+      expect(spy.decodeCalls, 2);
+      expect(spy.encodeCalls, 2);
+
+      // 3. Invalid JSON through custom codec still maps FormatException -> 400
+      final badRes = await engine.dispatch(
+        Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/auto'),
+          headers: Headers.defaultJson,
+          body: RequestBody.bytes(
+            Uint8List.fromList(utf8.encode('{bad')),
+            headers: Headers.defaultJson,
+          ),
+        ),
+      );
+      expect(badRes.status, StatusCode.badRequest);
+      expect(spy.decodeCalls, 3);
+
+      // 4. GET auto-encoded JSON uses custom encoder only
+      final getRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/get')),
+      );
+      expect(getRes.status, StatusCode.ok);
+      expect(getRes.bodyJson, {'ok': true});
+      expect(spy.decodeCalls, 3);
+      expect(spy.encodeCalls, 3);
+
+      // 5. DartIoHttpEngine forwards jsonCodec to direct ctx.request.body.json()
+      final ioSpy = _SpyJsonCodec();
+      final ioMinimal = serinus.createMinimalApplication(
+        host: '127.0.0.1',
+        port: 0,
+        jsonCodec: ioSpy,
+      );
+      ioMinimal.post<Object?, Map<String, Object?>>('/raw', (ctx) async {
+        final raw = await ctx.request.body.json() as Map<String, Object?>;
+        return {'got': raw['v']};
+      });
+      final ioApp = await ioMinimal.serve();
+      addTearDown(ioApp.close);
+
+      final client = io.HttpClient();
+      addTearDown(() => client.close(force: true));
+      final req = await client.post('127.0.0.1', ioApp.port, '/raw');
+      req.headers.contentType = io.ContentType.json;
+      req.add(utf8.encode('{"v":42}'));
+      final res = await req.close();
+      final body = jsonDecode(await utf8.decodeStream(res));
+      expect(res.statusCode, 201);
+      expect(body, {'got': 42});
+      expect(ioSpy.decodeCalls, 1);
+      expect(ioSpy.encodeCalls, 1);
+      // Zero global state: first app's spy untouched
+      expect(spy.decodeCalls, 3);
+      expect(spy.encodeCalls, 3);
+    });
+
+    test('pluggable jsonCodec flows into SessionMiddleware, InMemoryHttpEngine errors, ServerEvent.json, ConsoleLogger, and WebSocketGateway', () async {
+      // 1. SessionMiddleware inherits ctx.codecs.jsonCodec + InMemoryHttpEngine errors
+      final sessionSpy = _SpyJsonCodec();
+      final engine = InMemoryHttpEngine(jsonCodec: sessionSpy);
+      final minimal = serinus.createMinimalApplication(
+        engine: engine,
+        jsonCodec: sessionSpy,
+      );
+      minimal.use(
+        SessionMiddleware(
+          secrets: const ['super-secret-signing-key-32-chars!!'],
+        ),
+      );
+      minimal.get<String>('/set', (ctx) {
+        ctx.session.set('user', 'ada');
+        return 'ok';
+      });
+      minimal.get<String>(
+        '/get',
+        (ctx) => ctx.session.get<String>('user') ?? 'none',
+      );
+      final app = await minimal.serve();
+      addTearDown(app.close);
+
+      final setRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/set')),
+      );
+      expect(setRes.status, StatusCode.ok);
+      expect(sessionSpy.encodeCalls, 1);
+
+      final cookiePair = setRes.headers['set-cookie']!.split(';').first;
+      final getRes = await engine.dispatch(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/get'),
+          headers: Headers.from({'cookie': cookiePair}),
+        ),
+      );
+      expect(getRes.bodyText, 'ada');
+      expect(sessionSpy.decodeCalls, 1);
+
+      // 404 problem+json + InMemoryResponse.bodyJson use engine.jsonCodec
+      final notFound = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/missing')),
+      );
+      expect(notFound.status, StatusCode.notFound);
+      expect(sessionSpy.encodeCalls, 2);
+      expect((notFound.bodyJson as Map<String, Object?>)['status'], 404);
+      expect(sessionSpy.decodeCalls, 2);
+
+      // 2. ServerEvent.json
+      final sseSpy = _SpyJsonCodec();
+      final ev = ServerEvent.json({'n': 7}, codec: sseSpy);
+      expect(ev.data, '{"n":7}');
+      expect(sseSpy.encodeCalls, 1);
+
+      // 3. ConsoleLogger + child()
+      final logSpy = _SpyJsonCodec();
+      final lines = <String>[];
+      final logger = ConsoleLogger(
+        json: true,
+        jsonCodec: logSpy,
+        sink: lines.add,
+      );
+      logger.info('root', fields: const {'a': 1});
+      logger.child('sub').info('child');
+      expect(lines, hasLength(2));
+      expect(logSpy.encodeCalls, 2);
+
+      // 4. WebSocketGateway inherits app jsonCodec for sendJson & broadcastJson
+      final wsSpy = _SpyJsonCodec();
+      final wsGateway = _SpyWsGateway();
+      final wsApp = serinus.createApplication(
+        entrypoint: Module(providers: [wsGateway]),
+        host: '127.0.0.1',
+        port: 0,
+        jsonCodec: wsSpy,
+      );
+      await wsApp.serve();
+      addTearDown(wsApp.close);
+
+      final client = await io.WebSocket.connect(
+        'ws://127.0.0.1:${wsApp.port}/ws-codec',
+      );
+      addTearDown(client.close);
+
+      final received = <Object?>[];
+      final done = Completer<void>();
+      client.listen((msg) {
+        received.add(msg);
+        if (received.length == 2 && !done.isCompleted) done.complete();
+      });
+      await done.future.timeout(const Duration(seconds: 5));
+      expect(received[0], '{"from":"sendJson"}');
+      expect(received[1], '{"from":"broadcastJson"}');
+      expect(wsSpy.encodeCalls, 2);
+    });
   });
 }
 
@@ -1011,8 +1016,9 @@ final class _SpyWsGateway extends WebSocketGateway {
 final class _SpyJsonCodec extends Codec<Object?, List<int>> {
   int decodeCalls = 0;
   int encodeCalls = 0;
-  final Converter<List<int>, Object?> _innerDecoder =
-      utf8.decoder.fuse(json.decoder);
+  final Converter<List<int>, Object?> _innerDecoder = utf8.decoder.fuse(
+    json.decoder,
+  );
   final JsonUtf8Encoder _innerEncoder = JsonUtf8Encoder();
 
   @override
@@ -1077,6 +1083,7 @@ final class _CacheShortCircuitInterceptor extends Interceptor {
   const _CacheShortCircuitInterceptor();
 
   @override
-  Object? intercept(RequestContext<Object?> ctx, HandlerNext next) =>
-      const {'cached': true};
+  Object? intercept(RequestContext<Object?> ctx, HandlerNext next) => const {
+    'cached': true,
+  };
 }

@@ -22,10 +22,10 @@ final class RequestScope implements DependencyRef {
   List<(_BoundEntry, Object?)>? _disposables;
   bool _disposed = false;
 
-  RequestScope(
-    this.moduleScope, {
-    Map<InjectionKey<Object?>, Object?>? locals,
-  }) : _locals = locals == null ? null : Map<InjectionKey<Object?>, Object?>.of(locals);
+  RequestScope(this.moduleScope, {Map<InjectionKey<Object?>, Object?>? locals})
+    : _locals = locals == null
+          ? null
+          : Map<InjectionKey<Object?>, Object?>.of(locals);
 
   /// Binds a request-local value (such as the current `Request` or
   /// `RequestContext`) visible to scoped and transient providers in this scope.
@@ -54,7 +54,9 @@ final class RequestScope implements DependencyRef {
   @override
   T readKey<T>(InjectionKey<T> key) {
     if (_disposed) {
-      throw DiError('Cannot read ${key.debugName} from a disposed RequestScope');
+      throw DiError(
+        'Cannot read ${key.debugName} from a disposed RequestScope',
+      );
     }
     return moduleScope._resolveSync<T>(key, requestScope: this);
   }
@@ -76,7 +78,9 @@ final class RequestScope implements DependencyRef {
   @override
   Future<T> readKeyAsync<T>(InjectionKey<T> key) async {
     if (_disposed) {
-      throw DiError('Cannot read ${key.debugName} from a disposed RequestScope');
+      throw DiError(
+        'Cannot read ${key.debugName} from a disposed RequestScope',
+      );
     }
     return moduleScope._resolveAsync<T>(key, requestScope: this);
   }
@@ -101,10 +105,7 @@ final class RequestScope implements DependencyRef {
     }
   }
 
-  Object? _getOrCreateScoped(
-    _BoundEntry entry,
-    Object? Function() factory,
-  ) {
+  Object? _getOrCreateScoped(_BoundEntry entry, Object? Function() factory) {
     final map = _scopedInstances ??= <InjectionKey<Object?>, Object?>{};
     if (map.containsKey(entry.binding.key)) {
       return map[entry.binding.key];
@@ -209,10 +210,8 @@ final class ModuleScope implements DependencyRef {
   final List<Object> _rawExports = [];
   bool _isGlobal;
 
-  ModuleScope._({
-    required this.module,
-    required this.container,
-  }) : _isGlobal = module.isGlobal;
+  ModuleScope._({required this.module, required this.container})
+    : _isGlobal = module.isGlobal;
 
   String get debugName => module.debugName;
   bool get isGlobal => _isGlobal;
@@ -298,10 +297,7 @@ final class ModuleScope implements DependencyRef {
     final activeStack = stack ?? <InjectionKey<Object?>>[];
     if (activeStack.contains(key)) {
       final cycleStart = activeStack.indexOf(key);
-      throw CircularDependencyError([
-        ...activeStack.sublist(cycleStart),
-        key,
-      ]);
+      throw CircularDependencyError([...activeStack.sublist(cycleStart), key]);
     }
     activeStack.add(key);
 
@@ -392,10 +388,7 @@ final class ModuleScope implements DependencyRef {
     final activeStack = stack ?? <InjectionKey<Object?>>[];
     if (activeStack.contains(key)) {
       final cycleStart = activeStack.indexOf(key);
-      throw CircularDependencyError([
-        ...activeStack.sublist(cycleStart),
-        key,
-      ]);
+      throw CircularDependencyError([...activeStack.sublist(cycleStart), key]);
     }
     activeStack.add(key);
 
@@ -540,10 +533,7 @@ final class _BoundEntry {
   Object? singletonValue;
   Future<Object?>? inFlightAsync;
 
-  _BoundEntry({
-    required this.owner,
-    required this.binding,
-  });
+  _BoundEntry({required this.owner, required this.binding});
 
   void setSingletonValue(Object? value) {
     singletonValue = value;
@@ -578,7 +568,8 @@ final class DiContainer {
   bool get isInitialized => _initialized;
   bool get isDisposed => _disposed;
   bool get hasRequestScopedProviders => _hasRequestScopedProviders;
-  List<ModuleScope> get scopes => List<ModuleScope>.unmodifiable(_orderedScopes);
+  List<ModuleScope> get scopes =>
+      List<ModuleScope>.unmodifiable(_orderedScopes);
 
   /// Owning [ModuleScope] and instance for every initialized singleton provider.
   Iterable<(ModuleScope, Object)> get singletons sync* {

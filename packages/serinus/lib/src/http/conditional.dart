@@ -67,7 +67,8 @@ final class ETag {
 
   /// RFC 9110 §8.8.3.2 strong comparison: neither may be weak and opaque-tags
   /// must match byte-for-byte.
-  bool strongMatches(ETag other) => !isWeak && !other.isWeak && tag == other.tag;
+  bool strongMatches(ETag other) =>
+      !isWeak && !other.isWeak && tag == other.tag;
 
   /// RFC 9110 §8.8.3.2 weak comparison: opaque-tags match regardless of weakness.
   bool weakMatches(ETag other) => tag == other.tag;
@@ -358,11 +359,7 @@ RangeResult evaluateByteRange({
   if (end == null || end < start) return const NoRangeResult();
   final clampedEnd = end >= totalLength ? totalLength - 1 : end;
   return PartialRangeResult(
-    ResolvedByteRange(
-      start: start,
-      end: clampedEnd,
-      totalLength: totalLength,
-    ),
+    ResolvedByteRange(start: start, end: clampedEnd, totalLength: totalLength),
   );
 }
 
@@ -467,9 +464,7 @@ abstract final class ContentNegotiation {
       var matchedQ = 0.0;
       for (final (range, q) in ranges) {
         if (!candidate.matches(range)) continue;
-        final spec = range.type == '*'
-            ? 0
-            : (range.subtype == '*' ? 1 : 2);
+        final spec = range.type == '*' ? 0 : (range.subtype == '*' ? 1 : 2);
         if (spec > matchedSpec || (spec == matchedSpec && q > matchedQ)) {
           matchedSpec = spec;
           matchedQ = q;
@@ -511,7 +506,8 @@ abstract final class ContentNegotiation {
         } else {
           continue;
         }
-        if (spec > matchedSpec || (spec == matchedSpec && w.quality > matchedQ)) {
+        if (spec > matchedSpec ||
+            (spec == matchedSpec && w.quality > matchedQ)) {
           matchedSpec = spec;
           matchedQ = w.quality;
         }

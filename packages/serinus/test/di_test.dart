@@ -48,7 +48,10 @@ final class _DynamicConfigModule extends DiModule {
     await Future<void>.delayed(const Duration(milliseconds: 5));
     return DynamicDiModule(
       providers: [
-        provideValue<String>('loaded-async', token: const Token<String>('dyn.val')),
+        provideValue<String>(
+          'loaded-async',
+          token: const Token<String>('dyn.val'),
+        ),
       ],
     );
   }
@@ -61,9 +64,7 @@ void main() {
       final module = DiModule(
         providers: [
           provideValue<String>('postgres://local', token: dbUrl),
-          provide<PostgresUserRepo>(
-            () => PostgresUserRepo(inject(dbUrl)),
-          ),
+          provide<PostgresUserRepo>(() => PostgresUserRepo(inject(dbUrl))),
           provideAlias<UserRepo, PostgresUserRepo>(),
         ],
         exports: [UserRepo],
@@ -80,35 +81,35 @@ void main() {
       expect((repo as PostgresUserRepo).disposed, isTrue);
     });
 
-    test('strict module encapsulation & transitive module re-exports', () async {
-      const secretToken = Token<String>('internal.secret');
-      const publicToken = Token<String>('public.api');
+    test(
+      'strict module encapsulation & transitive module re-exports',
+      () async {
+        const secretToken = Token<String>('internal.secret');
+        const publicToken = Token<String>('public.api');
 
-      final leaf = DiModule(
-        providers: [
-          provideValue<String>('hidden', token: secretToken),
-          provideValue<String>('visible', token: publicToken),
-        ],
-        exports: [publicToken],
-      );
+        final leaf = DiModule(
+          providers: [
+            provideValue<String>('hidden', token: secretToken),
+            provideValue<String>('visible', token: publicToken),
+          ],
+          exports: [publicToken],
+        );
 
-      // Barrel module transitively re-exports `leaf`!
-      final barrel = DiModule(
-        imports: [leaf],
-        exports: [leaf],
-      );
+        // Barrel module transitively re-exports `leaf`!
+        final barrel = DiModule(imports: [leaf], exports: [leaf]);
 
-      final app = DiModule(imports: [barrel]);
-      final container = DiContainer();
-      final rootScope = await container.initialize(app);
+        final app = DiModule(imports: [barrel]);
+        final container = DiContainer();
+        final rootScope = await container.initialize(app);
 
-      expect(rootScope.readKey(publicToken), 'visible');
-      expect(
-        () => rootScope.readKey(secretToken),
-        throwsA(isA<ProviderNotFoundError>()),
-      );
-      await container.dispose();
-    });
+        expect(rootScope.readKey(publicToken), 'visible');
+        expect(
+          () => rootScope.readKey(secretToken),
+          throwsA(isA<ProviderNotFoundError>()),
+        );
+        await container.dispose();
+      },
+    );
 
     test('distinct configured instances of same module class are NOT silently collapsed', () async {
       const primary = Token<String>('primary');
@@ -176,9 +177,7 @@ void main() {
 
       const self = Token<int>('SELF');
       final selfMod = DiModule(
-        providers: [
-          provide<int>(() => inject(self), token: self),
-        ],
+        providers: [provide<int>(() => inject(self), token: self)],
       );
       await expectLater(
         DiContainer().initialize(selfMod),
@@ -235,22 +234,16 @@ void main() {
 
       final mod = DiModule(
         providers: [
-          provideAsyncScoped<String>(
-            (ref) async {
-              final id = ++scopedBuilds;
-              final reqId = ref.readKey(reqIdToken);
-              await Future<void>.delayed(const Duration(milliseconds: 5));
-              return 'scoped#$id:$reqId';
-            },
-            onDispose: (v) => disposed.add('dispose:$v'),
-          ),
-          provideAsyncTransient<int>(
-            (_) async {
-              await Future<void>.delayed(const Duration(milliseconds: 1));
-              return ++transientBuilds;
-            },
-            onDispose: (v) => disposed.add('asyncTransient#$v'),
-          ),
+          provideAsyncScoped<String>((ref) async {
+            final id = ++scopedBuilds;
+            final reqId = ref.readKey(reqIdToken);
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            return 'scoped#$id:$reqId';
+          }, onDispose: (v) => disposed.add('dispose:$v')),
+          provideAsyncTransient<int>((_) async {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+            return ++transientBuilds;
+          }, onDispose: (v) => disposed.add('asyncTransient#$v')),
           provideTransient<RequestTracker>(
             () => RequestTracker(++transientBuilds),
             onDispose: (t) => disposed.add('syncTransient#${t.id}'),
@@ -335,7 +328,8 @@ void main() {
             return _AsyncDb('async:$dsn');
           }),
         ],
-        (ref) => '${inject<_ZoneInjectedService>().greet(42)}|${ref.read<_AsyncDb>().name}',
+        (ref) =>
+            '${inject<_ZoneInjectedService>().greet(42)}|${ref.read<_AsyncDb>().name}',
       );
       expect(result, 'hi:pg://sync-stack:42|async:pg://sync-stack');
 
@@ -344,10 +338,7 @@ void main() {
 
       // Cycle detection works through sync stack inject()!
       final cyclic = DiModule(
-        providers: [
-          provide(_CycleA.new),
-          provide(_CycleB.new),
-        ],
+        providers: [provide(_CycleA.new), provide(_CycleB.new)],
       );
       await expectLater(
         DiContainer().initialize(cyclic),
@@ -356,7 +347,9 @@ void main() {
 
       // Named feature modules imported in two places share ONE singleton scope!
       _SharedCounter.instances = 0;
-      final root = DiModule(imports: [_SharedFeatureModule(), _SharedFeatureModule()]);
+      final root = DiModule(
+        imports: [_SharedFeatureModule(), _SharedFeatureModule()],
+      );
       final container = DiContainer();
       final scope = await container.initialize(root);
       expect(_SharedCounter.instances, 1);

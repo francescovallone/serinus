@@ -63,10 +63,8 @@ final class InMemoryRateLimitStore implements RateLimitStore {
   final DateTime Function() _now;
   final Map<String, _FixedWindowEntry> _entries = {};
 
-  InMemoryRateLimitStore({
-    this.maxEntries = 10000,
-    DateTime Function()? clock,
-  }) : _now = clock ?? _defaultNow;
+  InMemoryRateLimitStore({this.maxEntries = 10000, DateTime Function()? clock})
+    : _now = clock ?? _defaultNow;
 
   static DateTime _defaultNow() => DateTime.now().toUtc();
 
@@ -179,7 +177,8 @@ final class RateLimiterMiddleware extends Middleware {
     this.legacyHeaders = false,
     DateTime Function()? clock,
   }) : _now = clock ?? _defaultNow,
-       _quotedPolicy = '"${policyName.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"',
+       _quotedPolicy =
+           '"${policyName.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"',
        _windowSeconds = window.inSeconds < 1 ? 1 : window.inSeconds,
        _defaultPolicyHeader =
            '"${policyName.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}";q=$maxRequests;w=${window.inSeconds < 1 ? 1 : window.inSeconds}',
@@ -208,7 +207,8 @@ final class RateLimiterMiddleware extends Middleware {
     RateLimitDecision decision,
     DateTime now,
   ) {
-    final resetSeconds = (decision.retryAfter(now).inMilliseconds / 1000).ceil();
+    final resetSeconds = (decision.retryAfter(now).inMilliseconds / 1000)
+        .ceil();
     final clampedReset = resetSeconds < 0 ? 0 : resetSeconds;
 
     // IETF draft-ietf-httpapi-ratelimit-headers (RFC 9651 Structured Fields)

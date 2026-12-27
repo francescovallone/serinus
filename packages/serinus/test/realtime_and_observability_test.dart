@@ -159,12 +159,13 @@ void main() {
         },
       );
 
-      final app = await (serinus.createMinimalApplication(engine: engine)
-            ..get<Stream<ServerEvent>>('/events', (ctx) {
-              expect(ctx.request.lastEventId, '10');
-              return source.stream;
-            }))
-          .serve();
+      final app =
+          await (serinus.createMinimalApplication(engine: engine)
+                ..get<Stream<ServerEvent>>('/events', (ctx) {
+                  expect(ctx.request.lastEventId, '10');
+                  return source.stream;
+                }))
+              .serve();
       addTearDown(app.close);
 
       final abort = AbortController();
@@ -220,11 +221,19 @@ void main() {
       // Normal HTTP still works, and plain GET /ws returns 426 Upgrade Required
       final client = io.HttpClient();
       addTearDown(() => client.close(force: true));
-      final httpRes = await (await client.get('127.0.0.1', engine.port, '/http')).close();
+      final httpRes = await (await client.get(
+        '127.0.0.1',
+        engine.port,
+        '/http',
+      )).close();
       expect(httpRes.statusCode, 200);
       expect(await utf8.decodeStream(httpRes), 'still-http');
 
-      final plainWsRes = await (await client.get('127.0.0.1', engine.port, '/ws')).close();
+      final plainWsRes = await (await client.get(
+        '127.0.0.1',
+        engine.port,
+        '/ws',
+      )).close();
       expect(plainWsRes.statusCode, 426);
       expect(plainWsRes.headers.value('upgrade'), 'websocket');
       await plainWsRes.drain<void>();
@@ -235,7 +244,9 @@ void main() {
         throwsA(isA<io.WebSocketException>()),
       );
       await expectLater(
-        io.WebSocket.connect('ws://127.0.0.1:${engine.port}/ws?token=forbidden'),
+        io.WebSocket.connect(
+          'ws://127.0.0.1:${engine.port}/ws?token=forbidden',
+        ),
         throwsA(isA<io.WebSocketException>()),
       );
       expect(gateway.registry.length, 0);
@@ -292,8 +303,9 @@ void main() {
     });
 
     test('accepts bare WebSocketGateway instance in providers and rejects duplicate paths', () async {
-      final minimal = serinus.createMinimalApplication(engine: InMemoryHttpEngine())
-        ..provide(_SimpleGateway('/live'));
+      final minimal = serinus.createMinimalApplication(
+        engine: InMemoryHttpEngine(),
+      )..provide(_SimpleGateway('/live'));
       final app = await minimal.serve();
       addTearDown(app.close);
       expect(app.routes.map((r) => r.fullPath), contains('/live'));
@@ -330,20 +342,23 @@ void main() {
       expect(lines, isEmpty);
 
       final engine = InMemoryHttpEngine();
-      final app = await (serinus.createMinimalApplication(engine: engine)
-            ..use(
-              RequestLoggerMiddleware(
-                logger.child('Http'),
-                skip: (ctx) => ctx.normalizedPath == '/health',
-              ),
-            )
-            ..get<String>('/health', (_) => 'ok')
-            ..get<String>('/ok', (_) => 'ok')
-            ..get<String>('/boom', (_) => throw StateError('fail')))
-          .serve();
+      final app =
+          await (serinus.createMinimalApplication(engine: engine)
+                ..use(
+                  RequestLoggerMiddleware(
+                    logger.child('Http'),
+                    skip: (ctx) => ctx.normalizedPath == '/health',
+                  ),
+                )
+                ..get<String>('/health', (_) => 'ok')
+                ..get<String>('/ok', (_) => 'ok')
+                ..get<String>('/boom', (_) => throw StateError('fail')))
+              .serve();
       addTearDown(app.close);
 
-      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('/health')));
+      await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/health')),
+      );
       expect(lines, isEmpty);
 
       await engine.dispatch(
@@ -353,8 +368,12 @@ void main() {
           headers: Headers.from(const {'x-request-id': 'req-1'}),
         ),
       );
-      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('/missing')));
-      await engine.dispatch(Request(method: HttpMethod.get, uri: Uri.parse('/boom')));
+      await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/missing')),
+      );
+      await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/boom')),
+      );
 
       expect(lines, hasLength(3));
       final okLog = jsonDecode(lines[0]) as Map<String, Object?>;
@@ -388,7 +407,9 @@ void main() {
       final graph = GraphInspector.inspect(app);
       final json = graph.toJson();
       expect(graph.modules.map((m) => m.name), contains('_InfoModule'));
-      expect(graph.routes.map((r) => '${r.method} ${r.path}'), ['GET /info/version']);
+      expect(graph.routes.map((r) => '${r.method} ${r.path}'), [
+        'GET /info/version',
+      ]);
       expect((json['routes'] as List<Object?>), hasLength(1));
 
       await app.close();
@@ -417,13 +438,19 @@ void main() {
       addTearDown(app.close);
 
       // GraphInspector includes both shared and dedicated WS gateways
-      final paths = GraphInspector.inspect(app).routes.map((r) => r.path).toList();
+      final paths = GraphInspector.inspect(app).routes
+          .map((r) => r.path)
+          .toList();
       expect(paths, containsAll(['/ws', '/dedicated-ws']));
 
       // Under UriVersioning, plain GET /ws still gets 426 (not 404)
       final client = io.HttpClient();
       addTearDown(() => client.close(force: true));
-      final plain = await (await client.get('127.0.0.1', engine.port, '/ws')).close();
+      final plain = await (await client.get(
+        '127.0.0.1',
+        engine.port,
+        '/ws',
+      )).close();
       expect(plain.statusCode, 426);
       await plain.drain<void>();
 

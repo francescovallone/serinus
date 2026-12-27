@@ -71,9 +71,11 @@ final class Response {
     }
     final effectiveHeaders = identical(headers, Headers.empty)
         ? Headers.defaultJson
-        : (headers.toMutable()
-            ..setIfAbsent(HeaderNames.contentType, MediaType.json.toHeaderValue()))
-          .toImmutable();
+        : (headers.toMutable()..setIfAbsent(
+                HeaderNames.contentType,
+                MediaType.json.toHeaderValue(),
+              ))
+              .toImmutable();
     return Response(
       status: status,
       headers: effectiveHeaders,
@@ -89,7 +91,10 @@ final class Response {
     Codec<Object?, List<int>>? codec,
   }) {
     final mutable = headers.toMutable();
-    mutable.setIfAbsent(HeaderNames.contentType, MediaType.json.toHeaderValue());
+    mutable.setIfAbsent(
+      HeaderNames.contentType,
+      MediaType.json.toHeaderValue(),
+    );
     if (location != null) {
       mutable.setIfAbsent(HeaderNames.location, location);
     }
@@ -151,9 +156,11 @@ final class Response {
         (identical(headers, Headers.empty) &&
             identical(contentType, MediaType.octetStream))
         ? Headers.defaultOctetStream
-        : (headers.toMutable()
-            ..setIfAbsent(HeaderNames.contentType, contentType.toHeaderValue()))
-          .toImmutable();
+        : (headers.toMutable()..setIfAbsent(
+                HeaderNames.contentType,
+                contentType.toHeaderValue(),
+              ))
+              .toImmutable();
     return Response(
       status: status,
       headers: effectiveHeaders,
@@ -258,9 +265,11 @@ final class Response {
   }) {
     final effectiveHeaders = identical(headers, Headers.empty)
         ? Headers.defaultProblemJson
-        : (headers.toMutable()
-            ..set(HeaderNames.contentType, MediaType.problemJson.toHeaderValue()))
-          .toImmutable();
+        : (headers.toMutable()..set(
+                HeaderNames.contentType,
+                MediaType.problemJson.toHeaderValue(),
+              ))
+              .toImmutable();
     return Response(
       status: problem.status,
       headers: effectiveHeaders,
@@ -331,7 +340,10 @@ final class Response {
   /// Returns a copy with [cookie] appended as a `Set-Cookie` header.
   Response withCookie(HttpCookie cookie) => Response._(
     status: status,
-    headers: headers.withAdded(HeaderNames.setCookie, cookie.toSetCookieHeader()),
+    headers: headers.withAdded(
+      HeaderNames.setCookie,
+      cookie.toSetCookieHeader(),
+    ),
     body: body,
   );
 

@@ -227,7 +227,9 @@ final class Headers {
     _validateHeaderValue(key, value);
     final src = _values;
     if (src.isEmpty) {
-      return Headers._({key: [value]});
+      return Headers._({
+        key: [value],
+      });
     }
     final copy = Map<String, List<String>>.of(src);
     copy[key] = [value];
@@ -240,7 +242,9 @@ final class Headers {
     _validateHeaderValue(key, value);
     final src = _values;
     if (src.isEmpty) {
-      return Headers._({key: [value]});
+      return Headers._({
+        key: [value],
+      });
     }
     final copy = Map<String, List<String>>.of(src);
     final existing = copy[key];
@@ -352,9 +356,7 @@ final class Headers {
   Map<String, String> get cookies {
     final allCookies = cookiesAll;
     if (allCookies.isEmpty) return const {};
-    return {
-      for (final e in allCookies.entries) e.key: e.value.first,
-    };
+    return {for (final e in allCookies.entries) e.key: e.value.first};
   }
 
   /// RFC 9110 §12.5.1 `Accept` negotiation.

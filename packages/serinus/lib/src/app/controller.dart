@@ -305,7 +305,8 @@ abstract class Controller with RouteRegistrar {
     FutureOr<void> Function(TBody value)? validate,
     StatusCode? status,
   }) {
-    final defaultStatus = status ??
+    final defaultStatus =
+        status ??
         (route.method == HttpMethod.post ? StatusCode.created : StatusCode.ok);
 
     final needsAutoDecode = body == null && _shouldAutoDecode<TBody>();
@@ -530,11 +531,7 @@ abstract class Controller with RouteRegistrar {
     }
     final preEncoded = encodeHandlerResult(value, defaultStatus: status);
     _entries.add(
-      RouteEntry(
-        route: route,
-        handler: (_) => preEncoded,
-        isStatic: true,
-      ),
+      RouteEntry(route: route, handler: (_) => preEncoded, isStatic: true),
     );
   }
 

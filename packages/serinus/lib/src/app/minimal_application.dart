@@ -59,7 +59,8 @@ final class SerinusMinimalApplication with RouteRegistrar {
     this.logger,
     this._viewEngine,
     this._tracer,
-  }) : engine = engine ?? platform.createDefaultHttpEngine(jsonCodec: jsonCodec) {
+  }) : engine =
+           engine ?? platform.createDefaultHttpEngine(jsonCodec: jsonCodec) {
     _codecs.addAll(codecs);
     _controllers.add(_rootController);
   }
