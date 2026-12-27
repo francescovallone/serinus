@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0-dev.2
+
+- fix: improve several hot paths that reduced performances in Atlas (Router) and in the DI system. This fix addresses performance bottlenecks in the request handling and dependency injection processes, resulting in improved response times and reduced CPU usage during high traffic scenarios.
+- feat: aligned with v2 on several features
+
 ## 3.0.0-dev.1
 
 - refactor!: Reimplemented the whole DI system to allow for better flexibility and performance. The new implementation allows for more advanced features such as scoped providers, provider inheritance, and improved provider resolution. This refactor also improves the performance of the DI system by reducing the overhead of provider resolution and improving the caching of providers.
