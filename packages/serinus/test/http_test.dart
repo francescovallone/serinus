@@ -768,16 +768,13 @@ void main() {
           'content-type': 'multipart/form-data; boundary=$boundary',
         }),
       );
-      await expectLater(
-        () async {
-          await for (final part in skippedBody.multipart(
-            limits: const MultipartLimits(maxParts: 1),
-          )) {
-            if (part.isFile) await part.bytes();
-          }
-        }(),
-        throwsA(isA<ContentTooLargeException>()),
-      );
+      await expectLater(() async {
+        await for (final part in skippedBody.multipart(
+          limits: const MultipartLimits(maxParts: 1),
+        )) {
+          if (part.isFile) await part.bytes();
+        }
+      }(), throwsA(isA<ContentTooLargeException>()));
 
       // Breaking out of multipart() without reading the current part must not deadlock
       final earlyBreakBody = RequestBody.bytes(
@@ -850,65 +847,59 @@ void main() {
 
     test('DartIoHttpEngine catches secondary errors on async path without leaking inFlightRequests', () async {
       final uncaught = <Object>[];
-      await runZonedGuarded(
-        () async {
-          final engine = DartIoHttpEngine(
-            host: '127.0.0.1',
-            port: 0,
-            onError: (_, _, _) => throw StateError('logger-failed'),
-          );
-          await engine.start((_) async {
-            await Future<void>.delayed(Duration.zero);
-            throw StateError('handler-failed');
-          });
-          addTearDown(engine.close);
+      await runZonedGuarded(() async {
+        final engine = DartIoHttpEngine(
+          host: '127.0.0.1',
+          port: 0,
+          onError: (_, _, _) => throw StateError('logger-failed'),
+        );
+        await engine.start((_) async {
+          await Future<void>.delayed(Duration.zero);
+          throw StateError('handler-failed');
+        });
+        addTearDown(engine.close);
 
-          final client = io.HttpClient();
-          addTearDown(() => client.close(force: true));
-          final req = await client.get('127.0.0.1', engine.port, '/');
-          final res = await req.close();
-          await res.drain<void>();
-          expect(res.statusCode, 500);
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          expect(engine.inFlightRequests, 0);
-        },
-        (error, _) => uncaught.add(error),
-      );
+        final client = io.HttpClient();
+        addTearDown(() => client.close(force: true));
+        final req = await client.get('127.0.0.1', engine.port, '/');
+        final res = await req.close();
+        await res.drain<void>();
+        expect(res.statusCode, 500);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(engine.inFlightRequests, 0);
+      }, (error, _) => uncaught.add(error));
       expect(uncaught, isEmpty);
     });
 
     test('DartIoHttpEngine handles non-socket StreamBody errors without crashing or leaking sockets', () async {
       final uncaught = <Object>[];
       final logged = <Object>[];
-      await runZonedGuarded(
-        () async {
-          final engine = DartIoHttpEngine(
-            host: '127.0.0.1',
-            port: 0,
-            onError: (e, _, _) => logged.add(e),
-          );
-          await engine.start((_) {
-            final ctrl = StreamController<Uint8List>();
-            ctrl.add(Uint8List.fromList(utf8.encode('part1')));
-            ctrl.addError(StateError('stream-boom'));
-            unawaited(ctrl.close());
-            return Response.stream(ctrl.stream);
-          });
-          addTearDown(engine.close);
+      await runZonedGuarded(() async {
+        final engine = DartIoHttpEngine(
+          host: '127.0.0.1',
+          port: 0,
+          onError: (e, _, _) => logged.add(e),
+        );
+        await engine.start((_) {
+          final ctrl = StreamController<Uint8List>();
+          ctrl.add(Uint8List.fromList(utf8.encode('part1')));
+          ctrl.addError(StateError('stream-boom'));
+          unawaited(ctrl.close());
+          return Response.stream(ctrl.stream);
+        });
+        addTearDown(engine.close);
 
-          final client = io.HttpClient();
-          addTearDown(() => client.close(force: true));
-          final req = await client.get('127.0.0.1', engine.port, '/');
-          final res = await req.close();
-          try {
-            await res.drain<void>();
-          } catch (_) {}
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          expect(logged.any((e) => e is StateError), isTrue);
-          expect(engine.inFlightRequests, 0);
-        },
-        (error, _) => uncaught.add(error),
-      );
+        final client = io.HttpClient();
+        addTearDown(() => client.close(force: true));
+        final req = await client.get('127.0.0.1', engine.port, '/');
+        final res = await req.close();
+        try {
+          await res.drain<void>();
+        } catch (_) {}
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(logged.any((e) => e is StateError), isTrue);
+        expect(engine.inFlightRequests, 0);
+      }, (error, _) => uncaught.add(error));
       expect(uncaught, isEmpty);
     });
   });

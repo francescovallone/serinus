@@ -1,0 +1,2 @@
+# Exclude outdated v2 agent skills until migrated to Serinus v3.
+skills/

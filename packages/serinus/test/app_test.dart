@@ -763,8 +763,9 @@ void main() {
 
         minimal.get<String>('/watch', (ctx) async {
           ctx.signal.addListener((reason) {
-            if (!abortedInHandler.isCompleted)
+            if (!abortedInHandler.isCompleted) {
               abortedInHandler.complete(reason);
+            }
           });
           await ctx.signal.onAbort;
           return 'cancelled:${ctx.signal.reason}';

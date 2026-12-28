@@ -26,7 +26,7 @@ typedef DartIoUpgradeHandler = FutureOr<bool> Function(
 /// [io.HttpServer].
 ///
 /// Hot-path optimizations preserving 100% RFC compliance:
-/// - Zero-allocation lazy [Headers.lazy] and [Request.lazy] wrappers (no
+/// - Zero-allocation lazy [Headers.backed] and [Request.backed] wrappers (no
 ///   header map, [RequestBody], or [ConnectionInfo] allocated unless read).
 /// - Synchronous dispatch fast path when [EngineHandler] returns a synchronous
 ///   [Response] with [BytesBody]/[EmptyBody] (eliminates `async` state-machine

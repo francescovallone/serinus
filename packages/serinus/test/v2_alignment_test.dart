@@ -1551,7 +1551,10 @@ void main() {
 
       // HEAD or unconsumed connect() must not leak a registered SseClient
       final headRes = registry.connect(
-        Request(method: HttpMethod.head, uri: Uri.parse('http://localhost/sse')),
+        Request(
+          method: HttpMethod.head,
+          uri: Uri.parse('http://localhost/sse'),
+        ),
         id: 'head-probe',
         rooms: const ['news'],
       );
@@ -1564,8 +1567,9 @@ void main() {
       expect(registry.getById('never-listened'), isNull);
 
       // Stalled/paused SSE client exceeding maxPausedEvents closes & unregisters
-      // safely even mid-broadcast (no ConcurrentModificationError), and closeAll
-      // does not deadlock on paused clients.
+      // safely even mid-broadcast (no ConcurrentModificationError), while a
+      // client that resumes resets its paused counter, and closeAll does not
+      // deadlock on paused clients.
       final stalledRes = registry.connect(
         Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/sse')),
         id: 'stalled',
@@ -1576,6 +1580,7 @@ void main() {
         Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/sse')),
         id: 'healthy',
         rooms: const ['live'],
+        maxPausedEvents: 2,
       );
       final stalledSub = (stalledRes.body as StreamBody).stream.listen((_) {});
       final healthyChunks = <String>[];
@@ -1586,6 +1591,20 @@ void main() {
         await stalledSub.cancel();
         await healthySub.cancel();
       });
+
+      // Transient pause + resume resets _pausedQueued on healthy client
+      healthySub.pause();
+      registry.send('healthy', ServerEvent(data: 'p1'));
+      registry.send('healthy', ServerEvent(data: 'p2'));
+      healthySub.resume();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      healthySub.pause();
+      registry.send('healthy', ServerEvent(data: 'p3'));
+      registry.send('healthy', ServerEvent(data: 'p4'));
+      healthySub.resume();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(registry.getById('healthy'), isNotNull);
+
       stalledSub.pause();
       expect(registry.getById('stalled'), isNotNull);
       registry.broadcastData('1', room: 'live');
@@ -1725,6 +1744,43 @@ void main() {
       // Container disposal still disposes s1 even though s2 disposer throws
       await expectLater(container.dispose(), throwsA(isA<StateError>()));
       expect(disposed, contains('s1'));
+
+      // Sync route throw with failing async scoped disposer logs without uncaught error
+      final uncaught = <Object>[];
+      final logged = <String>[];
+      await runZonedGuarded(() async {
+        final engine = InMemoryHttpEngine();
+        final app = serinus.createMinimalApplication(
+          engine: engine,
+          logger: ConsoleLogger(sink: logged.add),
+        );
+        app.provide(
+          provideScoped<String>(
+            () => 'scoped-val',
+            onDispose: (_) async {
+              await Future<void>.delayed(Duration.zero);
+              throw StateError('async-dispose-boom');
+            },
+          ),
+        );
+        app.get<String>('/sync-fail', (ctx) {
+          ctx.read<String>();
+          throw const BadRequestException('sync-bad');
+        });
+        await app.serve();
+        addTearDown(app.close);
+
+        final res = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/sync-fail')),
+        );
+        expect(res.status, StatusCode.badRequest);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }, (err, _) => uncaught.add(err));
+      expect(uncaught, isEmpty);
+      expect(
+        logged.any((line) => line.contains('Failed to dispose request scope')),
+        isTrue,
+      );
     });
 
     test('Request.copyWith preserves AbortSignal, RateLimiter validates maxRequests, and async OnAfterHandle error runs OnResponse', () async {
