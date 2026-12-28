@@ -62,6 +62,9 @@ final class InMemoryRateLimitStore implements RateLimitStore {
   final int maxEntries;
   final DateTime Function() _now;
   final Map<String, _FixedWindowEntry> _entries = {};
+  DateTime? _lastResetAt;
+  DateTime? _nextExpiryAt;
+  bool _expiryOrdered = true;
 
   InMemoryRateLimitStore({this.maxEntries = 10000, DateTime Function()? clock})
     : _now = clock ?? _defaultNow;
@@ -72,14 +75,30 @@ final class InMemoryRateLimitStore implements RateLimitStore {
 
   void _evictIfNeeded(DateTime now) {
     if (_entries.length < maxEntries) return;
-    // Insertion order matches expiry order for a fixed window, so pop leading
-    // expired entries in O(1) amortized instead of scanning all maxEntries.
-    while (_entries.isNotEmpty) {
-      final oldestKey = _entries.keys.first;
-      if (!_entries[oldestKey]!.resetAt.isAfter(now)) {
-        _entries.remove(oldestKey);
-      } else {
-        break;
+    if (_expiryOrdered) {
+      // Insertion order matches expiry order for a single fixed window, so pop
+      // leading expired entries in O(1) amortized.
+      while (_entries.isNotEmpty) {
+        final oldestKey = _entries.keys.first;
+        if (!_entries[oldestKey]!.resetAt.isAfter(now)) {
+          _entries.remove(oldestKey);
+        } else {
+          break;
+        }
+      }
+    } else if (_nextExpiryAt == null || !_nextExpiryAt!.isAfter(now)) {
+      DateTime? earliest;
+      _entries.removeWhere((_, entry) {
+        if (!entry.resetAt.isAfter(now)) return true;
+        if (earliest == null || entry.resetAt.isBefore(earliest!)) {
+          earliest = entry.resetAt;
+        }
+        return false;
+      });
+      _nextExpiryAt = earliest;
+      if (_entries.isEmpty) {
+        _expiryOrdered = true;
+        _lastResetAt = null;
       }
     }
     while (_entries.length >= maxEntries) {
@@ -100,6 +119,13 @@ final class InMemoryRateLimitStore implements RateLimitStore {
       }
       _evictIfNeeded(now);
       final resetAt = now.add(window);
+      if (_lastResetAt != null && resetAt.isBefore(_lastResetAt!)) {
+        _expiryOrdered = false;
+      }
+      if (_nextExpiryAt != null && resetAt.isBefore(_nextExpiryAt!)) {
+        _nextExpiryAt = resetAt;
+      }
+      _lastResetAt = resetAt;
       _entries[key] = _FixedWindowEntry(1, resetAt);
       return RateLimitDecision(
         allowed: true,

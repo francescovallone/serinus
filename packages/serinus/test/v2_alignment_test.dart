@@ -1490,6 +1490,18 @@ void main() {
         ),
         'https',
       );
+
+      // Multiple X-Forwarded-Proto header lines must also resolve right-to-left
+      final multiProtoReq = Request(
+        method: HttpMethod.get,
+        uri: Uri.parse('http://localhost/'),
+        headers: Headers.fromMulti(const {
+          'x-forwarded-proto': ['http', 'https'],
+        }),
+        connectionInfo: const ConnectionInfo(remoteAddress: '127.0.0.1'),
+        trustedProxies: proxies,
+      );
+      expect(multiProtoReq.scheme, 'https');
     });
 
     test(
@@ -1536,6 +1548,57 @@ void main() {
         logger: const NoopLogger(),
       );
       await app.serve();
+
+      // HEAD or unconsumed connect() must not leak a registered SseClient
+      final headRes = registry.connect(
+        Request(method: HttpMethod.head, uri: Uri.parse('http://localhost/sse')),
+        id: 'head-probe',
+        rooms: const ['news'],
+      );
+      expect(headRes.body, isA<EmptyBody>());
+      expect(registry.getById('head-probe'), isNull);
+      registry.connect(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/sse')),
+        id: 'never-listened',
+      );
+      expect(registry.getById('never-listened'), isNull);
+
+      // Stalled/paused SSE client exceeding maxPausedEvents closes & unregisters
+      // safely even mid-broadcast (no ConcurrentModificationError), and closeAll
+      // does not deadlock on paused clients.
+      final stalledRes = registry.connect(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/sse')),
+        id: 'stalled',
+        rooms: const ['live'],
+        maxPausedEvents: 2,
+      );
+      final healthyRes = registry.connect(
+        Request(method: HttpMethod.get, uri: Uri.parse('http://localhost/sse')),
+        id: 'healthy',
+        rooms: const ['live'],
+      );
+      final stalledSub = (stalledRes.body as StreamBody).stream.listen((_) {});
+      final healthyChunks = <String>[];
+      final healthySub = (healthyRes.body as StreamBody).stream.listen(
+        (b) => healthyChunks.add(utf8.decode(b)),
+      );
+      addTearDown(() async {
+        await stalledSub.cancel();
+        await healthySub.cancel();
+      });
+      stalledSub.pause();
+      expect(registry.getById('stalled'), isNotNull);
+      registry.broadcastData('1', room: 'live');
+      registry.broadcastData('2', room: 'live');
+      registry.broadcastData('3', room: 'live');
+      expect(registry.getById('stalled'), isNull);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(healthyChunks.join(), contains('data: 3'));
+
+      // closeAll() must not hang when an SSE subscriber is paused
+      healthySub.pause();
+      await registry.closeAll().timeout(const Duration(seconds: 1));
+      expect(registry.length, 0);
 
       // Reconnect with same explicit ID must not evict new client or keep old room
       final res1 = registry.connect(
@@ -1591,6 +1654,9 @@ void main() {
       const r2Tok = Token<String>('r2');
       final container = DiContainer();
       final completer = Completer<String>();
+      final transientCompleter = Completer<String>();
+      var syncThrowAttempts = 0;
+      const retryTok = Token<String>('retry-async-scoped');
       final scope = await container.initialize(
         DiModule(
           providers: [
@@ -1618,23 +1684,43 @@ void main() {
               await completer.future;
               return 3.14;
             }, onDispose: (_) => disposed.add('late-async')),
+            provideAsyncScoped<String>((_) {
+              if (++syncThrowAttempts == 1) {
+                throw StateError('sync-fail-once');
+              }
+              return Future<String>.value('recovered');
+            }, token: retryTok),
+            provideAsyncTransient<int>((_) async {
+              await transientCompleter.future;
+              return 7;
+            }, onDispose: (_) => disposed.add('late-transient')),
           ],
         ),
       );
 
       final reqScope = scope.createRequestScope();
+      // Synchronous throw from provideAsyncScoped must not stick in inFlight
+      await expectLater(reqScope.readKeyAsync(retryTok), throwsStateError);
+      expect(await reqScope.readKeyAsync(retryTok), 'recovered');
       reqScope.readKey(r1Tok);
       reqScope.readKey(r2Tok);
       await expectLater(reqScope.dispose(), throwsA(isA<StateError>()));
       expect(disposed, contains('r1'));
 
-      // Async scoped provider resolving after scope disposal is disposed immediately
+      // Concurrent async scoped calls & async transient resolving after disposal
+      // all fail with DiError and dispose the late instances immediately.
       final lateScope = scope.createRequestScope();
-      final pending = lateScope.readAsync<double>();
+      final pending1 = lateScope.readAsync<double>();
+      final pending2 = lateScope.readAsync<double>();
+      final pendingTransient = lateScope.readAsync<int>();
       await lateScope.dispose();
       completer.complete('done');
-      await expectLater(pending, throwsA(isA<DiError>()));
-      expect(disposed, contains('late-async'));
+      transientCompleter.complete('done');
+      await expectLater(pending1, throwsA(isA<DiError>()));
+      await expectLater(pending2, throwsA(isA<DiError>()));
+      await expectLater(pendingTransient, throwsA(isA<DiError>()));
+      expect(disposed.where((e) => e == 'late-async').length, 1);
+      expect(disposed, contains('late-transient'));
 
       // Container disposal still disposes s1 even though s2 disposer throws
       await expectLater(container.dispose(), throwsA(isA<StateError>()));

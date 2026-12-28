@@ -199,15 +199,22 @@ Stream<MultipartPart> parseMultipartStream({
 
   void failActiveOrOuter(Object error, StackTrace st) {
     final mapped = mapMimeError(error);
-    if (openParts.isNotEmpty) {
-      for (final part in List<StreamController<Uint8List>>.of(openParts)) {
-        if (!part.isClosed) {
+    var delivered = false;
+    for (final part in List<StreamController<Uint8List>>.of(openParts)) {
+      if (!part.isClosed) {
+        if (part.hasListener) {
           part.addError(mapped, st);
-          unawaited(part.close());
+          delivered = true;
         }
+        unawaited(part.close());
       }
-      openParts.clear();
-    } else if (!out.isClosed) {
+    }
+    openParts.clear();
+    for (final sub in List<StreamSubscription<List<int>>>.of(activePartSubs)) {
+      unawaited(sub.cancel());
+    }
+    activePartSubs.clear();
+    if (!delivered && !out.isClosed) {
       out.addError(mapped, st);
     }
     if (!out.isClosed) {
@@ -306,6 +313,7 @@ Stream<MultipartPart> parseMultipartStream({
               StreamSubscription<List<int>>? partSub;
               partCtrl = StreamController<Uint8List>(
                 onListen: () {
+                  if (partCtrl.isClosed) return;
                   final sub = mimePart.listen(
                     (chunk) {
                       partBytes += chunk.length;
@@ -396,7 +404,7 @@ Stream<MultipartPart> parseMultipartStream({
       await outerSub?.cancel();
       for (final part in List<StreamController<Uint8List>>.of(openParts)) {
         if (!part.isClosed) {
-          await part.close();
+          unawaited(part.close());
         }
       }
       openParts.clear();

@@ -92,7 +92,6 @@ abstract interface class AbortSignal {
         if (!identical(s, AbortSignal.never)) s,
     ];
     if (active.isEmpty) return AbortSignal.never;
-    if (active.length == 1) return active.first;
 
     final controller = AbortController();
     final removers = <void Function()>[];

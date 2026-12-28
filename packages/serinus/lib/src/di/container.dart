@@ -119,35 +119,55 @@ final class RequestScope implements DependencyRef {
   Future<Object?> _getOrCreateScopedAsync(
     _BoundEntry entry,
     Future<Object?> Function() factory,
-  ) async {
+  ) {
     final key = entry.binding.key;
     final map = _scopedInstances ??= <InjectionKey<Object?>, Object?>{};
     if (map.containsKey(key)) {
-      return map[key];
+      return Future<Object?>.value(map[key]);
     }
     final inFlight = _inFlightScoped ??=
         <InjectionKey<Object?>, Future<Object?>>{};
     final existing = inFlight[key];
     if (existing != null) return existing;
 
-    final future = factory();
-    inFlight[key] = future;
-    try {
-      final instance = await future;
-      if (_disposed) {
-        await entry.binding.invokeDisposer(instance);
-        if (instance is Disposable) {
-          await instance.dispose();
+    var done = false;
+    final resolved = () async {
+      try {
+        final instance = await factory();
+        if (_disposed) {
+          await _disposeSingle(entry, instance);
+          throw DiError(
+            'RequestScope was disposed while resolving ${key.debugName}',
+          );
         }
-        throw DiError(
-          'RequestScope was disposed while resolving ${key.debugName}',
-        );
+        map[key] = instance;
+        _trackDisposable(entry, instance);
+        return instance;
+      } finally {
+        done = true;
+        unawaited(inFlight.remove(key));
       }
-      map[key] = instance;
-      _trackDisposable(entry, instance);
-      return instance;
-    } finally {
-      unawaited(inFlight.remove(key));
+    }();
+    if (!done) inFlight[key] = resolved;
+    return resolved;
+  }
+
+  Future<void> _disposeSingle(_BoundEntry entry, Object? instance) async {
+    (Object, StackTrace)? firstError;
+    try {
+      await entry.binding.invokeDisposer(instance);
+    } catch (e, st) {
+      firstError ??= (e, st);
+    }
+    if (instance is Disposable) {
+      try {
+        await instance.dispose();
+      } catch (e, st) {
+        firstError ??= (e, st);
+      }
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError.$1, firstError.$2);
     }
   }
 
@@ -170,16 +190,9 @@ final class RequestScope implements DependencyRef {
     for (var i = list.length - 1; i >= 0; i--) {
       final (entry, instance) = list[i];
       try {
-        await entry.binding.invokeDisposer(instance);
+        await _disposeSingle(entry, instance);
       } catch (e, st) {
         firstError ??= (e, st);
-      }
-      if (instance is Disposable) {
-        try {
-          await instance.dispose();
-        } catch (e, st) {
-          firstError ??= (e, st);
-        }
       }
     }
     if (firstError != null) {
@@ -442,6 +455,12 @@ final class ModuleScope implements DependencyRef {
 
             case ProviderLifetime.transient:
               final instance = await binding.create(ref);
+              if (requestScope != null && requestScope._disposed) {
+                await requestScope._disposeSingle(entry, instance);
+                throw DiError(
+                  'RequestScope was disposed while resolving ${key.debugName}',
+                );
+              }
               requestScope?._trackDisposable(entry, instance);
               return instance as T;
           }

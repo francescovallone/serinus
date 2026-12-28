@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0-dev.4
+
+- fix: fixed `SseRegistry.connect` client/buffer leaks on `HEAD` or discarded responses, bounded paused-client SSE backlogs (`maxPausedEvents`) with broadcast-safe eviction and non-blocking `SseClient.close()` shutdown, `parseMultipartStream` unread-part error delivery and early-break cancel deadlock, `DartIoHttpEngine` non-socket `StreamBody` error handling and async response/`onError` isolation (`500` status and `inFlightRequests` cleanup), `MutableHeaders.mergeOnto` mutating the builder on default headers, multi-header `X-Forwarded-Proto` resolution in `Request.scheme`, mixed-window active-key eviction and O(1) `_nextExpiryAt` pruning in `InMemoryRateLimitStore`, `RequestScope` concurrent `provideAsyncScoped` / late `provideAsyncTransient` disposal, sync-throw `inFlight` cleanup, and safe async scope disposal on sync handler throws, `encodeJsonUtf8` JavaScript compatibility and fallback scratch-buffer reset, and single-input `AbortSignal.any` parent isolation on `dispose()`.
+- perf: hoisted `Controller._encodeRawResult` to an inlined static helper and avoided per-event `RegExp` compilation in `ServerEvent.toEventString()`.
+- refactor: deduplicated `Controller.on` result encoding and `RequestScope` per-instance disposal.
+
 ## 3.0.0-dev.3
 
 - perf: optimized JSON POST body collection, precompiled typed body decoders, fast UTF-8 JSON encoding, copy-on-write `Headers`/`ResponseMutator`, cached `Request.cookies`, and lazy `SessionMiddleware` cookie/ID handling.

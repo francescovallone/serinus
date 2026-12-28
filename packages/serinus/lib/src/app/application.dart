@@ -525,13 +525,7 @@ final class SerinusApplication {
         }
         return result;
       } catch (_) {
-        final scope = ctx.existingRequestScope;
-        if (scope != null && scope.hasInstances) {
-          final cleanup = scope.dispose();
-          if (cleanup is Future<void>) {
-            unawaited(cleanup);
-          }
-        }
+        _disposeScopeOnSyncError(ctx);
         rethrow;
       }
     }
@@ -563,11 +557,25 @@ final class SerinusApplication {
       return result;
     } catch (error, stackTrace) {
       _finishSpanError(span, error, stackTrace);
-      final cleanup = ctx.dispose();
-      if (cleanup is Future<void>) {
-        unawaited(cleanup);
-      }
+      _disposeScopeOnSyncError(ctx);
       rethrow;
+    }
+  }
+
+  void _disposeScopeOnSyncError(RequestContext<Object?> ctx) {
+    final scope = ctx.existingRequestScope;
+    if (scope == null || !scope.hasInstances) return;
+    final cleanup = scope.dispose();
+    if (cleanup is Future<void>) {
+      unawaited(
+        cleanup.catchError((Object e, StackTrace st) {
+          logger.error(
+            'Failed to dispose request scope',
+            error: e,
+            stackTrace: st,
+          );
+        }),
+      );
     }
   }
 

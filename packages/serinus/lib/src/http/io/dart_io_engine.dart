@@ -243,8 +243,12 @@ final class DartIoHttpEngine implements HttpEngine {
         final req = request;
         result.then<void>(
           (response) {
-            reqBacking.finishingResponse = true;
-            _finishResponse(ioReq, req, response, reqBacking.abortController);
+            try {
+              reqBacking.finishingResponse = true;
+              _finishResponse(ioReq, req, response, reqBacking.abortController);
+            } catch (e, st) {
+              _handleRequestError(ioReq, req, reqBacking, e, st);
+            }
           },
           onError: (Object e, StackTrace st) {
             _handleRequestError(ioReq, req, reqBacking, e, st);
@@ -267,33 +271,43 @@ final class DartIoHttpEngine implements HttpEngine {
     Object error,
     StackTrace stackTrace,
   ) {
-    backing?.finishingResponse = true;
-    final instance = request?.rawPath ?? ioReq.uri.path;
-    if (error is HttpException) {
+    try {
+      backing?.finishingResponse = true;
+      final instance = request?.rawPath ?? ioReq.uri.path;
+      if (error is HttpException) {
+        _finishResponse(
+          ioReq,
+          request,
+          Response.fromException(error, instance: instance, codec: jsonCodec),
+          backing?.abortController,
+        );
+        return;
+      }
+      try {
+        onError?.call(error, stackTrace, request);
+      } catch (_) {}
       _finishResponse(
         ioReq,
         request,
-        Response.fromException(error, instance: instance, codec: jsonCodec),
+        Response.problem(
+          ProblemDetails(
+            status: StatusCode.internalServerError,
+            detail: exposeErrorDetails
+                ? error.toString()
+                : 'An unexpected internal error occurred.',
+            instance: instance,
+          ),
+          codec: jsonCodec,
+        ),
         backing?.abortController,
       );
-      return;
+    } catch (_) {
+      try {
+        ioReq.response.statusCode = StatusCode.internalServerError.code;
+      } catch (_) {}
+      _completeInFlight(backing?.abortController);
+      ioReq.response.close().ignore();
     }
-    onError?.call(error, stackTrace, request);
-    _finishResponse(
-      ioReq,
-      request,
-      Response.problem(
-        ProblemDetails(
-          status: StatusCode.internalServerError,
-          detail: exposeErrorDetails
-              ? error.toString()
-              : 'An unexpected internal error occurred.',
-          instance: instance,
-        ),
-        codec: jsonCodec,
-      ),
-      backing?.abortController,
-    );
   }
 
   Future<void> _handleWithUpgrade(
@@ -480,8 +494,16 @@ final class DartIoHttpEngine implements HttpEngine {
       await ioRes.close();
     } on io.SocketException {
       abortController?.abort(const AbortException('Client disconnected'));
+      ioRes.close().ignore();
     } on io.HttpException {
       abortController?.abort(const AbortException('Client disconnected'));
+      ioRes.close().ignore();
+    } catch (e, st) {
+      try {
+        onError?.call(e, st, null);
+      } catch (_) {}
+      abortController?.abort(AbortException('Response stream failed', e));
+      ioRes.close().ignore();
     } finally {
       _completeInFlight(abortController);
     }

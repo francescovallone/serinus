@@ -62,40 +62,68 @@ final class ServerEvent {
   factory ServerEvent.comment([String text = 'keep-alive']) =>
       ServerEvent(comment: text);
 
-  static String _stripLineBreaks(String value) =>
-      value.replaceAll('\r\n', ' ').replaceAll('\r', ' ').replaceAll('\n', ' ');
+  static final RegExp _lineBreakRe = RegExp(r'\r\n|\r|\n');
+
+  static String _stripLineBreaks(String value) {
+    if (!value.contains('\n') && !value.contains('\r')) return value;
+    return value
+        .replaceAll('\r\n', ' ')
+        .replaceAll('\r', ' ')
+        .replaceAll('\n', ' ');
+  }
 
   /// Encodes this event into a valid `text/event-stream` wire frame ending in
   /// a blank line (`\n`).
   String toEventString() {
     final buf = StringBuffer();
-    if (comment != null) {
-      for (final line in comment!.split(RegExp(r'\r\n|\r|\n'))) {
-        buf.write(': ');
-        buf.write(line);
-        buf.write('\n');
+    final c = comment;
+    if (c != null) {
+      if (!c.contains('\n') && !c.contains('\r')) {
+        buf
+          ..write(': ')
+          ..write(c)
+          ..write('\n');
+      } else {
+        for (final line in c.split(_lineBreakRe)) {
+          buf
+            ..write(': ')
+            ..write(line)
+            ..write('\n');
+        }
       }
     }
     if (id != null) {
-      buf.write('id: ');
-      buf.write(_stripLineBreaks(id!));
-      buf.write('\n');
+      buf
+        ..write('id: ')
+        ..write(_stripLineBreaks(id!))
+        ..write('\n');
     }
     if (event != null) {
-      buf.write('event: ');
-      buf.write(_stripLineBreaks(event!));
-      buf.write('\n');
+      buf
+        ..write('event: ')
+        ..write(_stripLineBreaks(event!))
+        ..write('\n');
     }
     if (retry != null && !retry!.isNegative) {
-      buf.write('retry: ');
-      buf.write(retry!.inMilliseconds);
-      buf.write('\n');
+      buf
+        ..write('retry: ')
+        ..write(retry!.inMilliseconds)
+        ..write('\n');
     }
-    if (data != null) {
-      for (final line in data!.split(RegExp(r'\r\n|\r|\n'))) {
-        buf.write('data: ');
-        buf.write(line);
-        buf.write('\n');
+    final d = data;
+    if (d != null) {
+      if (!d.contains('\n') && !d.contains('\r')) {
+        buf
+          ..write('data: ')
+          ..write(d)
+          ..write('\n');
+      } else {
+        for (final line in d.split(_lineBreakRe)) {
+          buf
+            ..write('data: ')
+            ..write(line)
+            ..write('\n');
+        }
       }
     }
     buf.write('\n');

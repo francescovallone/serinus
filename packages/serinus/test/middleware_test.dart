@@ -286,6 +286,18 @@ void main() {
 
       // A's quota must still be enforced (not evicted).
       expect(store.consume('A', 1, win).allowed, isFalse);
+
+      // Mixed windows: expired short-window key must be evicted, not active long-window key
+      final mixed = InMemoryRateLimitStore(maxEntries: 2, clock: () => now);
+      expect(mixed.consume('login', 1, const Duration(hours: 1)).allowed, isTrue);
+      expect(mixed.consume('api', 1, const Duration(seconds: 10)).allowed, isTrue);
+      now = now.add(const Duration(seconds: 20));
+      expect(mixed.consume('api2', 1, const Duration(seconds: 10)).allowed, isTrue);
+      expect(mixed.consume('login', 1, const Duration(hours: 1)).allowed, isFalse);
+      // After another window expires, _nextExpiryAt allows re-pruning expired api2
+      now = now.add(const Duration(seconds: 15));
+      expect(mixed.consume('api3', 1, const Duration(seconds: 10)).allowed, isTrue);
+      expect(mixed.consume('login', 1, const Duration(hours: 1)).allowed, isFalse);
     });
   });
 

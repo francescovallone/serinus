@@ -312,73 +312,21 @@ abstract class Controller with RouteRegistrar {
     final needsAutoDecode = body == null && _shouldAutoDecode<TBody>();
     final hasBodyStage = body != null || needsAutoDecode;
 
-    FutureOr<Response> encodeRawResult(
-      Object? res,
-      RequestContext<Object?> ctx,
-    ) {
-      if (res case final Response response) {
-        final mut = ctx.existingResponseMutator;
-        return mut != null ? mut.applyTo(response) : response;
-      }
-      if (res is Future<Object?>) {
-        return res.then(
-          (v) => encodeHandlerResultForRequest(
-            v,
-            ctx.request,
-            defaultStatus: defaultStatus,
-            codecs: ctx.codecs,
-            mutator: ctx.existingResponseMutator,
-            context: ctx,
-          ),
-        );
-      }
-      return encodeHandlerResultForRequest(
-        res,
-        ctx.request,
-        defaultStatus: defaultStatus,
-        codecs: ctx.codecs,
-        mutator: ctx.existingResponseMutator,
-        context: ctx,
-      );
-    }
-
     if (!hasBodyStage) {
       // Zero-overhead fast path: no body decoding, sync when handler is sync!
       RouteHandler buildNoBody(List<Interceptor> interceptors) {
         if (interceptors.isEmpty) {
-          return (ctx) {
-            final res = handler(ctx as RequestContext<TBody>);
-            if (res case final Response response) {
-              final mut = ctx.existingResponseMutator;
-              return mut != null ? mut.applyTo(response) : response;
-            }
-            if (res is Future<TResult>) {
-              return res.then(
-                (v) => encodeHandlerResultForRequest(
-                  v,
-                  ctx.request,
-                  defaultStatus: defaultStatus,
-                  codecs: ctx.codecs,
-                  mutator: ctx.existingResponseMutator,
-                  context: ctx,
-                ),
-              );
-            }
-            return encodeHandlerResultForRequest(
-              res,
-              ctx.request,
-              defaultStatus: defaultStatus,
-              codecs: ctx.codecs,
-              mutator: ctx.existingResponseMutator,
-              context: ctx,
-            );
-          };
+          return (ctx) => _encodeRawResult(
+            handler(ctx as RequestContext<TBody>),
+            ctx,
+            defaultStatus,
+          );
         }
         final chain = compileInterceptorChain(
           (c) => handler(c as RequestContext<TBody>),
           interceptors,
         );
-        return (ctx) => encodeRawResult(chain(ctx), ctx);
+        return (ctx) => _encodeRawResult(chain(ctx), ctx, defaultStatus);
       }
 
       _entries.add(
@@ -409,34 +357,10 @@ abstract class Controller with RouteRegistrar {
         TBody decoded,
       ) {
         final typedCtx = ctx.withBody<TBody>(decoded);
-        if (interceptorChain != null) {
-          return encodeRawResult(interceptorChain(typedCtx), typedCtx);
-        }
-        final res = handler(typedCtx);
-        if (res case final Response response) {
-          final mut = typedCtx.existingResponseMutator;
-          return mut != null ? mut.applyTo(response) : response;
-        }
-        if (res is Future<TResult>) {
-          return res.then(
-            (v) => encodeHandlerResultForRequest(
-              v,
-              ctx.request,
-              defaultStatus: defaultStatus,
-              codecs: ctx.codecs,
-              mutator: typedCtx.existingResponseMutator,
-              context: typedCtx,
-            ),
-          );
-        }
-        return encodeHandlerResultForRequest(
-          res,
-          ctx.request,
-          defaultStatus: defaultStatus,
-          codecs: ctx.codecs,
-          mutator: typedCtx.existingResponseMutator,
-          context: typedCtx,
-        );
+        final res = interceptorChain != null
+            ? interceptorChain(typedCtx)
+            : handler(typedCtx);
+        return _encodeRawResult(res, typedCtx, defaultStatus);
       }
 
       Future<Response> finishValidatorsAsync(
@@ -543,6 +467,38 @@ abstract class Controller with RouteRegistrar {
         guards: guards,
         hooks: hooks,
       );
+
+  @pragma('vm:prefer-inline')
+  static FutureOr<Response> _encodeRawResult(
+    Object? res,
+    RequestContext<Object?> ctx,
+    StatusCode defaultStatus,
+  ) {
+    if (res case final Response response) {
+      final mut = ctx.existingResponseMutator;
+      return mut != null ? mut.applyTo(response) : response;
+    }
+    if (res is Future<Object?>) {
+      return res.then(
+        (v) => encodeHandlerResultForRequest(
+          v,
+          ctx.request,
+          defaultStatus: defaultStatus,
+          codecs: ctx.codecs,
+          mutator: ctx.existingResponseMutator,
+          context: ctx,
+        ),
+      );
+    }
+    return encodeHandlerResultForRequest(
+      res,
+      ctx.request,
+      defaultStatus: defaultStatus,
+      codecs: ctx.codecs,
+      mutator: ctx.existingResponseMutator,
+      context: ctx,
+    );
+  }
 
   static bool _shouldAutoDecode<TBody>() {
     if (TBody == dynamic || TBody == Object || TBody == _typeOf<Object?>()) {

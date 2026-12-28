@@ -15,15 +15,23 @@ final class SseClient {
   /// Originating HTTP request, when connected via [SseRegistry.connect].
   final Request? request;
 
+  /// Default maximum events queued for a paused/stalled client before closing.
+  static const int defaultMaxPausedEvents = 256;
+
   final StreamController<ServerEvent> _controller;
   final Codec<Object?, List<int>>? _jsonCodec;
+  final int _maxPausedEvents;
+  final void Function()? _onClose;
   final Completer<void> _done = Completer<void>();
+  int _pausedQueued = 0;
 
   SseClient._({
     required this.id,
     required this._controller,
     this.request,
     this._jsonCodec,
+    this._maxPausedEvents = defaultMaxPausedEvents,
+    this._onClose,
   });
 
   static String _generateId() {
@@ -37,11 +45,19 @@ final class SseClient {
   /// Completes when the client disconnects or is closed by the server.
   Future<void> get done => _done.future;
 
-  /// Pushes a [ServerEvent] to this client (no-op if already closed).
+  /// Pushes a [ServerEvent] to this client (no-op if already closed; closes
+  /// stalled clients whose paused backlog exceeds [_maxPausedEvents]).
   void send(ServerEvent event) {
-    if (!_controller.isClosed) {
-      _controller.add(event);
+    if (_controller.isClosed) return;
+    if (_controller.isPaused) {
+      if (++_pausedQueued > _maxPausedEvents) {
+        unawaited(close());
+        return;
+      }
+    } else {
+      _pausedQueued = 0;
     }
+    _controller.add(event);
   }
 
   /// Convenience helper to send a plain text data event.
@@ -65,10 +81,11 @@ final class SseClient {
     ),
   );
 
-  /// Closes this client stream cleanly.
+  /// Closes this client stream cleanly without blocking on paused listeners.
   Future<void> close() async {
+    _onClose?.call();
     if (!_controller.isClosed) {
-      await _controller.close();
+      unawaited(_controller.close());
     }
     _markDone();
   }
@@ -154,46 +171,72 @@ final class SseRegistry extends Provider with OnApplicationShutdown {
     Duration? keepAlive,
     String keepAliveComment = 'keep-alive',
     Headers headers = Headers.empty,
+    int maxPausedEvents = SseClient.defaultMaxPausedEvents,
     void Function(SseClient client)? onConnect,
     void Function(SseClient client)? onDisconnect,
   }) {
+    if (request.method == HttpMethod.head) {
+      final mutable = headers.toMutable()
+        ..setIfAbsent(
+          HeaderNames.contentType,
+          'text/event-stream; charset=utf-8',
+        )
+        ..setIfAbsent(HeaderNames.cacheControl, 'no-cache, no-transform')
+        ..setIfAbsent(HeaderNames.xAccelBuffering, 'no');
+      return Response(
+        status: StatusCode.ok,
+        headers: mutable.toImmutable(),
+        body: ResponseBody.empty,
+      );
+    }
+
     final clientId = id ?? SseClient._generateId();
     late final SseClient client;
     // Closed by `SseClient.close()` / `SseRegistry.closeAll()` or client cancel.
     // ignore: close_sinks
     late final StreamController<ServerEvent> controller;
+    var registered = false;
     var cleanedUp = false;
 
     void cleanup() {
       if (cleanedUp) return;
       cleanedUp = true;
-      if (identical(_clients[clientId], client)) {
+      if (registered && identical(_clients[clientId], client)) {
         remove(clientId);
       }
       client._markDone();
-      onDisconnect?.call(client);
+      if (registered) {
+        onDisconnect?.call(client);
+      }
     }
 
-    controller = StreamController<ServerEvent>(onCancel: cleanup);
+    controller = StreamController<ServerEvent>(
+      onListen: () {
+        if (cleanedUp) return;
+        // Replace any stale connection sharing the same explicit ID.
+        final previous = _clients[clientId];
+        if (previous != null) {
+          remove(clientId);
+          unawaited(previous.close());
+        }
+        registered = true;
+        _clients[clientId] = client;
+        for (final room in rooms) {
+          join(room, clientId);
+        }
+        onConnect?.call(client);
+      },
+      onResume: () => client._pausedQueued = 0,
+      onCancel: cleanup,
+    );
     client = SseClient._(
       id: clientId,
       controller: controller,
       request: request,
       jsonCodec: jsonCodec,
+      maxPausedEvents: maxPausedEvents,
+      onClose: cleanup,
     );
-
-    // Replace any stale connection sharing the same explicit ID.
-    final previous = _clients[clientId];
-    if (previous != null) {
-      remove(clientId);
-      unawaited(previous.close());
-    }
-    _clients[clientId] = client;
-    for (final room in rooms) {
-      join(room, clientId);
-    }
-
-    onConnect?.call(client);
 
     return sseResponse(
       controller.stream,
@@ -238,7 +281,7 @@ final class SseRegistry extends Provider with OnApplicationShutdown {
   /// Broadcasts [event] to all connected clients (or a specific [room]).
   void broadcast(ServerEvent event, {String? room, String? excludeId}) {
     final targets = room != null ? roomMembers(room) : _clients.values;
-    for (final client in targets) {
+    for (final client in List<SseClient>.of(targets)) {
       if (client.id != excludeId) client.send(event);
     }
   }

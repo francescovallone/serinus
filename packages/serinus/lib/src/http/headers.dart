@@ -525,11 +525,11 @@ final class MutableHeaders {
       defaultCt = null;
     }
     if (defaultCt != null) {
-      if (!_values.containsKey(HeaderNames.contentType)) {
-        _detachIfFrozen();
-        _values[HeaderNames.contentType] = defaultCt;
+      if (_values.containsKey(HeaderNames.contentType)) {
+        return toImmutable();
       }
-      return toImmutable();
+      _frozen = true;
+      return Headers._({..._values, HeaderNames.contentType: defaultCt});
     }
 
     final baseValues = base._values;

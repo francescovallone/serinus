@@ -617,9 +617,11 @@ void main() {
       }
       expect(encodeJsonUtf8(deep), equals(ref.convert(deep)));
 
-      // >256 KiB payload exercises scratch buffer growth & reset
+      // >256 KiB payload exercises scratch buffer growth & reset (fast path & fallback)
       final huge = {'blob': 'a' * 300000};
       expect(encodeJsonUtf8(huge), equals(ref.convert(huge)));
+      final hugeFallback = {'blob': 'a' * 300000, 'obj': _ToJsonSample('x')};
+      expect(encodeJsonUtf8(hugeFallback), equals(ref.convert(hugeFallback)));
 
       // Cyclic object & non-finite double preserve dart:convert errors
       final cyclic = <String, Object?>{};
@@ -690,9 +692,14 @@ void main() {
       expect(snap1['x-id'], '1');
       expect(snap1['content-type'], 'application/json; charset=utf-8');
 
+      // mergeOnto must not pollute the builder with base's default content-type
+      final snapText = m.mergeOnto(Headers.defaultTextPlain);
+      expect(snapText['content-type'], 'text/plain; charset=utf-8');
+
       // Mutating after freeze detaches instead of mutating snap1
       m.set('x-id', '2');
       m.add('content-type', 'text/plain');
+      expect(m.all('content-type'), ['text/plain']);
       expect(snap1['x-id'], '1');
       expect(snap1.all('content-type'), ['application/json; charset=utf-8']);
       expect(() => snap1.all('x-id').add('evil'), throwsUnsupportedError);
@@ -753,6 +760,40 @@ void main() {
         ),
         throwsA(isA<ContentTooLargeException>()),
       );
+
+      // Skipping an unread earlier part must not swallow a later limit/parse error
+      final skippedBody = RequestBody.bytes(
+        Uint8List.fromList(utf8.encode(raw)),
+        headers: Headers.from(const {
+          'content-type': 'multipart/form-data; boundary=$boundary',
+        }),
+      );
+      await expectLater(
+        () async {
+          await for (final part in skippedBody.multipart(
+            limits: const MultipartLimits(maxParts: 1),
+          )) {
+            if (part.isFile) await part.bytes();
+          }
+        }(),
+        throwsA(isA<ContentTooLargeException>()),
+      );
+
+      // Breaking out of multipart() without reading the current part must not deadlock
+      final earlyBreakBody = RequestBody.bytes(
+        Uint8List.fromList(utf8.encode(raw)),
+        headers: Headers.from(const {
+          'content-type': 'multipart/form-data; boundary=$boundary',
+        }),
+      );
+      String? firstPartName;
+      await () async {
+        await for (final part in earlyBreakBody.multipart()) {
+          firstPartName = part.name;
+          break;
+        }
+      }().timeout(const Duration(seconds: 1));
+      expect(firstPartName, 'a');
     });
 
     test('HEAD rejected before routing sends empty body, Request.cookies is cached, and AbortSignal.dispose cleans up', () async {
@@ -797,6 +838,84 @@ void main() {
       combined.dispose();
       parent.abort('late');
       expect(combined.isAborted, isFalse);
+
+      // Single active input + AbortSignal.never: disposing composite must not cancel parent
+      final sharedTimed = AbortSignal.timeout(const Duration(milliseconds: 25));
+      final wrapped = AbortSignal.any([AbortSignal.never, sharedTimed]);
+      wrapped.dispose();
+      await sharedTimed.onAbort.timeout(const Duration(seconds: 1));
+      expect(sharedTimed.isAborted, isTrue);
+      expect(wrapped.isAborted, isFalse);
+    });
+
+    test('DartIoHttpEngine catches secondary errors on async path without leaking inFlightRequests', () async {
+      final uncaught = <Object>[];
+      await runZonedGuarded(
+        () async {
+          final engine = DartIoHttpEngine(
+            host: '127.0.0.1',
+            port: 0,
+            onError: (_, _, _) => throw StateError('logger-failed'),
+          );
+          await engine.start((_) async {
+            await Future<void>.delayed(Duration.zero);
+            throw StateError('handler-failed');
+          });
+          addTearDown(engine.close);
+
+          final client = io.HttpClient();
+          addTearDown(() => client.close(force: true));
+          final req = await client.get('127.0.0.1', engine.port, '/');
+          final res = await req.close();
+          await res.drain<void>();
+          expect(res.statusCode, 500);
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          expect(engine.inFlightRequests, 0);
+        },
+        (error, _) => uncaught.add(error),
+      );
+      expect(uncaught, isEmpty);
+    });
+
+    test('DartIoHttpEngine handles non-socket StreamBody errors without crashing or leaking sockets', () async {
+      final uncaught = <Object>[];
+      final logged = <Object>[];
+      await runZonedGuarded(
+        () async {
+          final engine = DartIoHttpEngine(
+            host: '127.0.0.1',
+            port: 0,
+            onError: (e, _, _) => logged.add(e),
+          );
+          await engine.start((_) {
+            final ctrl = StreamController<Uint8List>();
+            ctrl.add(Uint8List.fromList(utf8.encode('part1')));
+            ctrl.addError(StateError('stream-boom'));
+            unawaited(ctrl.close());
+            return Response.stream(ctrl.stream);
+          });
+          addTearDown(engine.close);
+
+          final client = io.HttpClient();
+          addTearDown(() => client.close(force: true));
+          final req = await client.get('127.0.0.1', engine.port, '/');
+          final res = await req.close();
+          try {
+            await res.drain<void>();
+          } catch (_) {}
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          expect(logged.any((e) => e is StateError), isTrue);
+          expect(engine.inFlightRequests, 0);
+        },
+        (error, _) => uncaught.add(error),
+      );
+      expect(uncaught, isEmpty);
     });
   });
+}
+
+final class _ToJsonSample {
+  final String value;
+  const _ToJsonSample(this.value);
+  Map<String, Object?> toJson() => {'value': value};
 }

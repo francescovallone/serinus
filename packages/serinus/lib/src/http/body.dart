@@ -15,6 +15,8 @@ final Converter<List<int>, Object?> _utf8JsonDecoder = utf8.decoder.fuse(
 /// Fallback fused JSON + UTF-8 encoder for cyclic/custom/deep objects.
 final JsonUtf8Encoder _jsonUtf8Encoder = JsonUtf8Encoder(null, null, 4096);
 
+const bool _isJs = identical(0, 0.0);
+
 // Isolate-local scratch buffer reused across synchronous JSON encodes;
 // reset if a spike grows it past 256 KiB.
 Uint8List _jsonScratch = Uint8List(8192);
@@ -142,7 +144,7 @@ void _jsonWriteInt(int n) {
     _jsonScratch[_jsonPos++] = 0x30;
     return;
   }
-  if (n == -9223372036854775808) {
+  if (n < 0 && -n == n) {
     const minStr = '-9223372036854775808';
     _jsonEnsure(20);
     for (var i = 0; i < 20; i++) {
@@ -290,12 +292,16 @@ Uint8List encodeJsonUtf8(Object? value, {Codec<Object?, List<int>>? codec}) {
     final encoded = codec.encode(value);
     return encoded is Uint8List ? encoded : Uint8List.fromList(encoded);
   }
-  _jsonPos = 0;
-  if (_jsonWriteValue(value, 0)) {
-    final len = _jsonPos;
-    final out = Uint8List(len)..setRange(0, len, _jsonScratch);
-    if (_jsonScratch.length > 262144) _jsonScratch = Uint8List(8192);
-    return out;
+  if (!_isJs) {
+    _jsonPos = 0;
+    try {
+      if (_jsonWriteValue(value, 0)) {
+        final len = _jsonPos;
+        return Uint8List(len)..setRange(0, len, _jsonScratch);
+      }
+    } finally {
+      if (_jsonScratch.length > 262144) _jsonScratch = Uint8List(8192);
+    }
   }
   final encoded = _jsonUtf8Encoder.convert(value);
   return encoded is Uint8List ? encoded : Uint8List.fromList(encoded);

@@ -158,7 +158,7 @@ final class Request {
         : (uri.scheme.isNotEmpty ? uri.scheme : 'http'),
     remoteIp: connectionInfo.remoteAddress,
     forwardedHeaders: headers.all(HeaderNames.forwarded),
-    xForwardedProto: headers.first(HeaderNames.xForwardedProto),
+    xForwardedProto: headers[HeaderNames.xForwardedProto],
   );
 
   /// First value for each request cookie (RFC 6265), lazily cached.
