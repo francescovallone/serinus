@@ -5,6 +5,8 @@ environment:
 
 workspace:
   - packages/serinus
+  - packages/serinus_contract
+  - packages/serinus_client
   # Temporarily disabled pending migration to Serinus v3:
   # - packages/serinus_cli
   # - packages/serinus_config

@@ -58,6 +58,9 @@ final class RouteGroup with RouteRegistrar {
 
   RouteGroup.internal(this._controller);
 
+  /// Base path prefix of this route group.
+  String get path => _controller.path;
+
   @override
   void on<TBody, TResult>(
     Route route,

@@ -10,11 +10,13 @@
 /// `fileResponse`, or `serveCluster` directly.
 library;
 
+export 'package:serinus_contract/serinus_contract.dart';
 export 'di.dart';
 export 'http.dart';
 export 'router.dart';
 export 'src/app/application.dart';
 export 'src/app/codecs.dart';
+export 'src/app/contract.dart';
 export 'src/app/controller.dart';
 export 'src/app/graph_inspector.dart';
 export 'src/app/input.dart';
