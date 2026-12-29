@@ -6,6 +6,12 @@ When it comes to your backend, reliability is everything. Serinus is designed fr
 
 Furthermore, Serinus isn't just a standalone tool, it is backed by the Avesbox ecosystem, which aims to provide a complete, mature environment for building web applications in Dart.
 
+## At a Glance
+
+Serinus v3 compiles cleanly to WebAssembly — click any endpoint below to execute a real Serinus request right in your browser.
+
+<PlaygroundEmbed preset="at-glance" />
+
 ## Installation
 
 To get started, you can either scaffold the project with the Serinus CLI, or create a new Dart project and add the Serinus package to the `pubspec.yaml` file.

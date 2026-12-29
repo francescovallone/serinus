@@ -2,6 +2,12 @@
 
 In this guide you'll go from zero to a running Serinus application, then extend it with typed request bodies and validation. By the end you'll have a working Todo API and a clear picture of how the framework fits together.
 
+## Try it in your browser
+
+Click an endpoint below to run a live Serinus Todo API in WebAssembly before installing anything:
+
+<PlaygroundEmbed preset="quick-start" />
+
 ## Prerequisites
 
 Make sure you have Dart **3.9.0 or higher** installed. If not, follow the [official instructions](https://dart.dev/get-dart).

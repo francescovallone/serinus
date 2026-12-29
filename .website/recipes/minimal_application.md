@@ -37,6 +37,8 @@ Future<void> main() async {
 
 In this example, we are adding a GET route at the path `/hello` that returns a simple string message. You can add as many routes as you need using the various HTTP methods provided by Serinus.
 
+<PlaygroundEmbed preset="minimal-app" title="Try Minimal Application Live" />
+
 ## Add Middleware
 
 You can also add middleware to your minimal application to handle tasks such as logging, authentication, or request parsing. Here's an example of how to add a simple logging middleware:

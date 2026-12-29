@@ -31,6 +31,8 @@ class UserController extends Controller {
 
 The `Route.get` constructor is used to define a route that listens for `GET` requests. This tells Serinus to call the `getUsers` method when a `GET` request is made to `/users`. Why is that? Because the Controller will listen to the path `/users` and since the `Route.get` method is called with the path `/`, the final path will be `/users/`. In other words, we have defined in the UserController a prefix path `/users` and a route `/` that will be appended to the prefix path.
 
+<PlaygroundEmbed preset="controllers" title="Interactive Controller Demo" />
+
 ## Request Context
 
 The `RequestContext` object is passed to the controller's methods when a route is matched. This object contains information about the current request, such as the request's headers, query parameters, path parameters and body.

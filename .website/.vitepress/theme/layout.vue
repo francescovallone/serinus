@@ -36,7 +36,7 @@ import OpenIn from '../../components/open-in.vue';
                     © 2025 Francesco Vallone. Built with 💙 and <a href="https://dart.dev" class="text-serinus hover:text-serinus-2 underline" target="_blank">Dart</a> 🎯 | One of the 🐤 of <a href="https://avesbox.com" class="text-serinus hover:text-serinus-2 underline" target="_blank">Avesbox</a>.
                 </p>
             </div>
-            <footer v-if="route.data.frontmatter['layout'] === 'page' || route.data.frontmatter['sidebar'] === false" class="border-t-2 border-border bg-card z-10">
+            <footer v-if="(route.data.frontmatter['layout'] === 'page' || route.data.frontmatter['sidebar'] === false) && route.data.frontmatter['footer'] !== false" class="border-t-2 border-border bg-card z-10">
                 <div class="container mx-auto px-6 py-16">
                     <div class="grid grid-cols-1 md:grid-cols-12 gap-12">
                         <div class="md:col-span-4">

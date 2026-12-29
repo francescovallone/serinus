@@ -8,6 +8,7 @@
     "docs:dev": "vitepress dev",
     "docs:build": "vitepress build",
     "docs:preview": "vitepress preview",
+    "playground:build": "dart compile wasm --no-source-maps ../packages/serinus/tool/playground/playground_wasm.dart -o public/playground/serinus_playground.wasm && node -e \"const fs=require('fs');fs.renameSync('public/playground/serinus_playground.mjs','components/playground/serinus_playground.mjs');fs.rmSync('public/playground/serinus_playground.support.js',{force:true})\"",
     "build:azure": "vitepress build"
   },
   "author": "",

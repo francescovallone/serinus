@@ -149,6 +149,10 @@ export default defineConfig({
         link: '/introduction'
       },
       {
+        text: 'Playground',
+        link: '/playground'
+      },
+      {
         text: 'Roadmap',
         link: '/roadmap'
       },
@@ -341,6 +345,7 @@ export default defineConfig({
         ignoreFiles: [
           'blog/*',
           'index.md',
+          'playground.md',
           'public/*',
           'plugins/*',
           'next/*'
