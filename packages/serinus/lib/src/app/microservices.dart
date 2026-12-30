@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import '../../di.dart';
+import '../../http.dart';
 import '../logging/logger.dart';
 import '../logging/tracing.dart';
 import 'codecs.dart';
@@ -264,12 +265,14 @@ final class _BoundEventHandler {
 final class MicroserviceDispatcher {
   final Map<String, _BoundRpcHandler> _messages;
   final Map<String, List<_BoundEventHandler>> _events;
+  final List<(ModuleScope, Controller)> _controllers;
   final CodecRegistry _codecs;
   final Tracer? _tracer;
 
   MicroserviceDispatcher._(
     this._messages,
     this._events,
+    this._controllers,
     this._codecs,
     this._tracer,
   );
@@ -281,11 +284,14 @@ final class MicroserviceDispatcher {
     Tracer? tracer,
     Logger? logger,
   }) {
+    final resolvedControllers = List<(ModuleScope, Controller)>.unmodifiable(
+      controllers,
+    );
     final messages = <String, _BoundRpcHandler>{};
     final events = <String, List<_BoundEventHandler>>{};
     final explorerLogger = logger?.child('RoutesExplorer');
 
-    for (final (scope, controller) in controllers) {
+    for (final (scope, controller) in resolvedControllers) {
       if (controller is! RpcController) continue;
       for (final entry in controller.messageHandlers.entries) {
         if (messages.containsKey(entry.key)) {
@@ -305,8 +311,23 @@ final class MicroserviceDispatcher {
       }
     }
 
-    return MicroserviceDispatcher._(messages, events, codecs, tracer);
+    return MicroserviceDispatcher._(
+      messages,
+      events,
+      resolvedControllers,
+      codecs,
+      tracer,
+    );
   }
+
+  /// All resolved `(ModuleScope, Controller)` pairs owned by the application.
+  List<(ModuleScope, Controller)> get controllers => _controllers;
+
+  /// Application [CodecRegistry] shared across transports.
+  CodecRegistry get codecs => _codecs;
+
+  /// Optional OpenTelemetry-compatible [Tracer] configured on the application.
+  Tracer? get tracer => _tracer;
 
   Set<String> get messagePatterns => Set<String>.unmodifiable(_messages.keys);
   Set<String> get eventPatterns => Set<String>.unmodifiable(_events.keys);
@@ -360,6 +381,20 @@ final class MicroserviceDispatcher {
         id: packet.id,
         isError: true,
         payload: e.toJson(),
+      );
+    } on HttpException catch (e, st) {
+      span?.recordException(e, st);
+      span?.setStatus(SpanStatusCode.error, e.message);
+      return ResponsePacket(
+        pattern: packet.pattern,
+        id: packet.id,
+        isError: true,
+        payload: RpcException(
+          e.message,
+          pattern: packet.pattern,
+          id: packet.id,
+          code: _rpcCodeFromHttpStatus(e.status.code),
+        ).toJson(),
       );
     } catch (e, st) {
       span?.recordException(e, st);
@@ -416,6 +451,20 @@ final class MicroserviceDispatcher {
       span?.end();
     }
   }
+
+  static String _rpcCodeFromHttpStatus(int status) => switch (status) {
+    400 || 422 => 'INVALID_ARGUMENT',
+    401 => 'UNAUTHENTICATED',
+    403 => 'PERMISSION_DENIED',
+    404 => 'NOT_FOUND',
+    408 || 504 => 'DEADLINE_EXCEEDED',
+    409 => 'ALREADY_EXISTS',
+    412 => 'FAILED_PRECONDITION',
+    429 => 'RESOURCE_EXHAUSTED',
+    501 => 'UNIMPLEMENTED',
+    503 => 'UNAVAILABLE',
+    _ => 'INTERNAL',
+  };
 
   static Map<String, String> _extractStringHeaders(
     Map<String, Object?> headers,

@@ -7,6 +7,7 @@
 library;
 
 export 'src/channel_transport.dart';
+export 'src/connect_grpc_web.dart';
 export 'src/framing.dart';
 export 'src/http_rpc_transport.dart';
 export 'src/in_memory_transport.dart';

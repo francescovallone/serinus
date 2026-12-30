@@ -1,6 +1,7 @@
-/// WASM-compatible authentication module for Serinus v3 supporting both
-/// stateless, lock-free [AuthStrategy] implementations (Bearer, Basic, API Key,
-/// JWT HS256) and legacy `frontier` [Strategy] adapters.
+/// WASM-compatible authentication & authorization module for Serinus v3
+/// supporting stateless, lock-free [AuthStrategy] implementations (Bearer,
+/// Basic, API Key, JWT HS256), composable [PolicyGuard]s, multi-strategy /
+/// optional auth, and legacy `frontier` [Strategy] adapters.
 ///
 /// Zero `dart:io` imports — works identically on Dart VM, Native AOT, JS, and
 /// WebAssembly/Edge targets.
@@ -14,6 +15,7 @@ import 'package:serinus/serinus.dart';
 import 'src/stateless_strategy.dart';
 
 export 'package:frontier/frontier.dart';
+export 'src/jwks.dart';
 export 'src/stateless_strategy.dart';
 
 /// Typed [ContextKey] storing the authenticated principal returned by Frontier.
@@ -21,14 +23,20 @@ const ContextKey<Object?> frontierAuthKey = ContextKey<Object?>(
   'serinus_frontier.auth',
 );
 
-/// Route metadata key specifying which Frontier strategy protects a route.
+/// Route metadata key specifying which Frontier strategy (or `List<String>` of
+/// fallback strategies) protects a route.
 const String frontierStrategyMetadataKey = 'frontier.strategy';
 
-/// Convenience helper returning a route metadata map for [FrontierGuard.fromMetadata].
-///
-/// Pass `strategy: null` to use the first registered strategy as default.
+/// Convenience helper returning route metadata for a single strategy (or `null`
+/// for the default registered strategy) used by [FrontierGuard.fromMetadata].
 Map<String, Object?> frontierMeta([String? strategy]) => {
   frontierStrategyMetadataKey: strategy,
+};
+
+/// Convenience helper returning route metadata for multi-strategy fallback
+/// ("OR" semantics: succeeds on the first passing strategy).
+Map<String, Object?> frontierMetaAny(List<String> strategies) => {
+  frontierStrategyMetadataKey: List<String>.unmodifiable(strategies),
 };
 
 /// Typed authentication accessors on [RequestContext].
@@ -56,27 +64,43 @@ typedef FrontierErrorHandler =
 /// [AuthStrategy] instances and legacy `frontier` [Strategy] instances.
 ///
 /// Stateless [AuthStrategy] calls run with full parallelism and zero locking.
-/// Legacy `frontier` [Strategy] calls are serialized per strategy name because
-/// upstream `frontier`'s `Strategy` mutates a per-instance `Completer`.
+/// Legacy `frontier` [Strategy] calls are serialized per strategy name with a
+/// [legacyTimeout] guard so a stalled strategy cannot deadlock future requests.
 final class FrontierService {
+  static const Duration defaultLegacyTimeout = Duration(seconds: 10);
+  static const int defaultMaxLegacyQueueDepth = 64;
+
   final Frontier frontier;
+  final Duration legacyTimeout;
+  final int maxLegacyQueueDepth;
   final Map<String, AuthStrategy> _stateless = {};
   final List<String> _strategyNames = [];
+  final Set<String> _strategyNameSet = {};
   final Map<String, Future<void>> _legacyLocks = {};
+  final Map<String, int> _legacyQueueDepth = {};
 
-  FrontierService(List<Object> strategies) : frontier = Frontier() {
+  FrontierService(
+    List<Object> strategies, {
+    this.legacyTimeout = defaultLegacyTimeout,
+    this.maxLegacyQueueDepth = defaultMaxLegacyQueueDepth,
+  }) : frontier = Frontier() {
+    if (maxLegacyQueueDepth < 1) {
+      throw ArgumentError.value(
+        maxLegacyQueueDepth,
+        'maxLegacyQueueDepth',
+        'maxLegacyQueueDepth must be at least 1.',
+      );
+    }
     for (final strategy in strategies) {
       switch (strategy) {
         case final AuthStrategy s:
-          if (_stateless.containsKey(s.name) ||
-              _strategyNames.contains(s.name)) {
+          if (!_strategyNameSet.add(s.name)) {
             throw StateError('Duplicate auth strategy "${s.name}".');
           }
           _stateless[s.name] = s;
           _strategyNames.add(s.name);
         case final Strategy<StrategyOptions> legacy:
-          if (_stateless.containsKey(legacy.name) ||
-              _strategyNames.contains(legacy.name)) {
+          if (!_strategyNameSet.add(legacy.name)) {
             throw StateError('Duplicate auth strategy "${legacy.name}".');
           }
           frontier.use(legacy);
@@ -109,6 +133,9 @@ final class FrontierService {
     if (resolvedName == null) {
       throw StateError('No Frontier strategies registered.');
     }
+    if (!_strategyNameSet.contains(resolvedName)) {
+      throw StateError('Unknown Frontier strategy "$resolvedName".');
+    }
 
     final stateless = _stateless[resolvedName];
     if (stateless != null) {
@@ -116,6 +143,37 @@ final class FrontierService {
     }
 
     return _authenticateLegacy(resolvedName, ctx, readBody: readBody);
+  }
+
+  /// Evaluates [strategies] in order, returning the first [AuthSuccess] or an
+  /// [AuthFailure] preserving RFC 9110 `WWW-Authenticate` challenges across all
+  /// failed strategies.
+  Future<AuthResult> authenticateAny(
+    List<String> strategies,
+    RequestContext<Object?> ctx, {
+    bool readBody = false,
+  }) async {
+    if (strategies.isEmpty) {
+      return authenticateContext(null, ctx, readBody: readBody);
+    }
+    AuthFailure? lastFailure;
+    final challenges = <String>[];
+    for (final name in strategies) {
+      final result = await authenticateContext(name, ctx, readBody: readBody);
+      if (result is AuthSuccess) return result;
+      if (result is AuthFailure) {
+        lastFailure = result;
+        final c = result.wwwAuthenticate;
+        if (c != null && c.isNotEmpty && !challenges.contains(c)) {
+          challenges.add(c);
+        }
+      }
+    }
+    final combinedChallenge = challenges.isEmpty ? null : challenges.join(', ');
+    return AuthFailure(
+      lastFailure?.message ?? 'Unauthorized',
+      combinedChallenge,
+    );
   }
 
   Future<AuthResult> _authenticateLegacy(
@@ -147,17 +205,15 @@ final class FrontierService {
     );
 
     final result = await authenticate(resolvedName, strategyRequest);
-    if (result == null) {
+    if (result == null || result is Exception) {
       return const AuthFailure('Unauthorized');
-    }
-    if (result is Exception) {
-      return AuthFailure('Unauthorized: $result');
     }
     return AuthSuccess(result);
   }
 
   /// Directly invokes a legacy `frontier` [Strategy] with per-strategy
-  /// serialization to prevent its shared mutable `Completer` from racing.
+  /// serialization, [maxLegacyQueueDepth] backpressure, and [legacyTimeout]
+  /// protection.
   Future<Object?> authenticate(
     String? strategyName,
     StrategyRequest request,
@@ -166,33 +222,65 @@ final class FrontierService {
     if (resolvedName == null) {
       throw StateError('No Frontier strategies registered.');
     }
+    if (!_strategyNameSet.contains(resolvedName)) {
+      throw StateError('Unknown Frontier strategy "$resolvedName".');
+    }
+
+    final queued = _legacyQueueDepth[resolvedName] ?? 0;
+    if (queued >= maxLegacyQueueDepth) {
+      return Future<Object?>.error(
+        StateError(
+          'Frontier legacy strategy "$resolvedName" queue limit '
+          '($maxLegacyQueueDepth) exceeded.',
+        ),
+      );
+    }
+    _legacyQueueDepth[resolvedName] = queued + 1;
 
     final prev = _legacyLocks[resolvedName] ?? Future<void>.value();
     final completer = Completer<Object?>();
     final next = prev.catchError((_) {}).then((_) async {
       try {
-        final result = await frontier.authenticate(resolvedName, request);
+        final result = await frontier
+            .authenticate(resolvedName, request)
+            .timeout(legacyTimeout);
         completer.complete(result);
       } catch (e, st) {
         completer.completeError(e, st);
       }
     });
-    _legacyLocks[resolvedName] = next.whenComplete(() {
-      if (identical(_legacyLocks[resolvedName], next)) {
+    late final Future<void> queuedFuture;
+    queuedFuture = next.whenComplete(() {
+      final remaining = (_legacyQueueDepth[resolvedName] ?? 1) - 1;
+      if (remaining <= 0) {
+        _legacyQueueDepth.remove(resolvedName);
+      } else {
+        _legacyQueueDepth[resolvedName] = remaining;
+      }
+      if (identical(_legacyLocks[resolvedName], queuedFuture)) {
         _legacyLocks.remove(resolvedName);
       }
     });
+    _legacyLocks[resolvedName] = queuedFuture;
     return completer.future;
   }
 }
 
-/// Serinus v3 [Guard] authenticating requests with a registered strategy.
+/// Serinus v3 [Guard] authenticating requests with one or more registered
+/// strategies (supporting fallback "OR" lists and optional/anonymous auth).
 final class FrontierGuard extends Guard {
   /// Explicit strategy name (`null` uses route metadata or default strategy).
   final String? strategy;
 
+  /// Ordered fallback strategies ("OR" semantics; succeeds on first match).
+  final List<String>? strategies;
+
   /// When `true`, only runs on routes declaring [frontierStrategyMetadataKey].
   final bool requireMetadata;
+
+  /// When `true`, attaches the principal if credentials succeed and allows the
+  /// request through anonymously when authentication fails.
+  final bool optional;
 
   /// Whether to read request body bytes for legacy strategies.
   final bool readBody;
@@ -206,7 +294,29 @@ final class FrontierGuard extends Guard {
   /// Protects a route/controller using [strategy] (or the first registered
   /// strategy if omitted).
   const FrontierGuard([this.strategy])
-    : requireMetadata = false,
+    : strategies = null,
+      requireMetadata = false,
+      optional = false,
+      readBody = false,
+      wwwAuthenticate = null,
+      onError = null;
+
+  /// Protects a route/controller trying [strategies] in order (OR fallback).
+  const FrontierGuard.any(
+    List<String> this.strategies, {
+    this.optional = false,
+    this.readBody = false,
+    this.wwwAuthenticate,
+    this.onError,
+  }) : strategy = null,
+       requireMetadata = false;
+
+  /// Attempts authentication and attaches principal if valid, otherwise allows
+  /// anonymous access (`ctx.tryAuth<T>()` returns `null`).
+  const FrontierGuard.optional([this.strategy])
+    : strategies = null,
+      requireMetadata = false,
+      optional = true,
       readBody = false,
       wwwAuthenticate = null,
       onError = null;
@@ -214,35 +324,57 @@ final class FrontierGuard extends Guard {
   /// Protects a route/controller with full customization options.
   const FrontierGuard.configured({
     this.strategy,
+    this.strategies,
+    this.optional = false,
     this.readBody = false,
     this.wwwAuthenticate,
     this.onError,
   }) : requireMetadata = false;
 
-  /// Global guard that protects only routes annotated with [frontierMeta].
+  /// Global guard that protects only routes annotated with [frontierMeta] or
+  /// [frontierMetaAny].
   const FrontierGuard.fromMetadata({
     this.readBody = false,
     this.wwwAuthenticate,
     this.onError,
   }) : strategy = null,
-       requireMetadata = true;
+       strategies = null,
+       requireMetadata = true,
+       optional = false;
 
   @override
   FutureOr<bool> canActivate(RequestContext<Object?> ctx) {
     String? targetStrategy = strategy;
+    List<String>? targetStrategies = strategies;
+
     if (requireMetadata) {
       if (!ctx.metadata.containsKey(frontierStrategyMetadataKey)) {
         return true;
       }
-      targetStrategy = ctx.metadata[frontierStrategyMetadataKey] as String?;
+      final rawMeta = ctx.metadata[frontierStrategyMetadataKey];
+      switch (rawMeta) {
+        case null:
+          targetStrategy = null;
+        case final String s:
+          targetStrategy = s;
+        case final List<String> list:
+          targetStrategies = list;
+        case final List<Object?> list when list.every((e) => e is String):
+          targetStrategies = list.cast<String>();
+        default:
+          throw StateError(
+            'Invalid "$frontierStrategyMetadataKey" route metadata: expected '
+            'String, List<String>, or null, got ${rawMeta.runtimeType}.',
+          );
+      }
     }
 
     final service = ctx.read<FrontierService>();
-    final outcome = service.authenticateContext(
-      targetStrategy,
-      ctx,
-      readBody: readBody,
-    );
+    final FutureOr<AuthResult> outcome =
+        (targetStrategies != null && targetStrategies.isNotEmpty)
+        ? service.authenticateAny(targetStrategies, ctx, readBody: readBody)
+        : service.authenticateContext(targetStrategy, ctx, readBody: readBody);
+
     if (outcome is Future<AuthResult>) {
       return outcome.then((r) => _applyResult(ctx, r));
     }
@@ -255,14 +387,17 @@ final class FrontierGuard extends Guard {
         ctx.set(frontierAuthKey, p);
         return true;
       case AuthFailure(message: final msg, wwwAuthenticate: final challenge):
+        if (optional) return true;
+        final effectiveChallenge = challenge ?? wwwAuthenticate;
         if (onError != null) {
           final handled = onError!(ctx, msg);
           if (handled is Future<void>) {
-            return handled.then((_) => false);
+            return handled.then(
+              (_) => throw UnauthorizedException(msg, effectiveChallenge),
+            );
           }
-          return false;
         }
-        throw UnauthorizedException(msg, challenge ?? wwwAuthenticate);
+        throw UnauthorizedException(msg, effectiveChallenge);
     }
   }
 
@@ -271,36 +406,93 @@ final class FrontierGuard extends Guard {
       UnauthorizedException('Unauthorized', wwwAuthenticate);
 }
 
+/// Composable authorization [Guard] enforcing `403 Forbidden` policies (roles,
+/// scopes, ownership, ABAC) after [FrontierGuard] sets the authenticated
+/// principal of type [T].
+///
+/// Throws `401 Unauthorized` if no principal of type [T] is present, and
+/// `403 Forbidden` if [allow] returns `false`.
+final class PolicyGuard<T extends Object> extends Guard {
+  final FutureOr<bool> Function(T principal, RequestContext<Object?> ctx) allow;
+  final String message;
+
+  const PolicyGuard(this.allow, {this.message = 'Forbidden'});
+
+  @override
+  FutureOr<bool> canActivate(RequestContext<Object?> ctx) {
+    final principal = ctx.tryAuth<T>();
+    if (principal == null) {
+      throw UnauthorizedException('Authentication required');
+    }
+    return allow(principal, ctx);
+  }
+
+  @override
+  HttpException onDenied(RequestContext<Object?> ctx) =>
+      ForbiddenException(message);
+}
+
+final Expando<bool> _globalGuardRegistered = Expando<bool>(
+  'serinus_frontier.globalGuardRegistered',
+);
+
 /// Serinus v3 module registering stateless [AuthStrategy]s and/or legacy
 /// `frontier` [Strategy]s in DI.
+///
+/// Use [FrontierModule.async] when strategy construction needs DI providers
+/// such as `ConfigService` (e.g. reading `JWT_SECRET` at boot).
 class FrontierModule extends Module {
-  final List<Object> strategies;
+  final List<Object>? _strategies;
+  final FutureOr<List<Object>> Function(DependencyRef ref)? _strategiesFactory;
   final FrontierErrorHandler? onError;
   final String? wwwAuthenticate;
   final bool readBody;
   final bool registerGlobalMetadataGuard;
+  final Duration legacyTimeout;
 
   FrontierModule(
-    this.strategies, {
+    List<Object> strategies, {
     this.onError,
     this.wwwAuthenticate,
     this.readBody = false,
     this.registerGlobalMetadataGuard = true,
+    this.legacyTimeout = FrontierService.defaultLegacyTimeout,
     super.isGlobal = true,
     super.moduleKey,
-  });
+  }) : _strategies = strategies,
+       _strategiesFactory = null;
+
+  /// Creates a [FrontierModule] whose strategies are built asynchronously with
+  /// [DependencyRef] access during bootstrap (e.g. reading `ConfigService`).
+  FrontierModule.async(
+    FutureOr<List<Object>> Function(DependencyRef ref) strategiesFactory, {
+    this.onError,
+    this.wwwAuthenticate,
+    this.readBody = false,
+    this.registerGlobalMetadataGuard = true,
+    this.legacyTimeout = FrontierService.defaultLegacyTimeout,
+    super.imports = const [],
+    super.isGlobal = true,
+    super.moduleKey,
+  }) : _strategies = null,
+       _strategiesFactory = strategiesFactory;
 
   @override
-  DynamicDiModule configureAsync(DependencyRef ref) {
-    final service = FrontierService(strategies);
+  Future<DynamicDiModule> configureAsync(DependencyRef ref) async {
+    final resolved = _strategies ?? await _strategiesFactory!(ref);
+    final service = FrontierService(resolved, legacyTimeout: legacyTimeout);
     if (registerGlobalMetadataGuard) {
-      ref.tryRead<SerinusApplication>()?.useGuard(
-        FrontierGuard.fromMetadata(
-          readBody: readBody,
-          wwwAuthenticate: wwwAuthenticate,
-          onError: onError,
-        ),
-      );
+      final app = ref.tryRead<SerinusApplication>();
+      if (app != null && _globalGuardRegistered[app] != true) {
+        _globalGuardRegistered[app] = true;
+        app.useGuard(
+          FrontierGuard.fromMetadata(
+            readBody: readBody,
+            wwwAuthenticate: wwwAuthenticate,
+            onError: onError,
+          ),
+        );
+      }
     }
     return DynamicDiModule(
       providers: [

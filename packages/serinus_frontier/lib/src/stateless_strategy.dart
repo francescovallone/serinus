@@ -4,6 +4,25 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:serinus/serinus.dart';
 
+import 'jwt_internal.dart';
+
+/// Constant-time byte slice comparison to prevent timing side-channels when
+/// verifying MACs, API keys, or secrets.
+bool constantTimeBytesEquals(List<int> a, List<int> b) {
+  final len = a.length;
+  if (len != b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < len; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff == 0;
+}
+
+/// Constant-time UTF-8 string comparison for API keys, bearer tokens, and
+/// passwords.
+bool constantTimeEquals(String a, String b) =>
+    constantTimeBytesEquals(utf8.encode(a), utf8.encode(b));
+
 /// Outcome returned by a stateless [AuthStrategy].
 sealed class AuthResult {
   const AuthResult();
@@ -54,19 +73,14 @@ final class BearerAuthStrategy implements AuthStrategy {
 
   @override
   FutureOr<AuthResult> authenticate(RequestContext<Object?> ctx) {
-    final raw = ctx.header(HeaderNames.authorization);
-    if (raw == null || raw.length < 8) {
-      return AuthFailure('Missing bearer token', wwwAuthenticate);
+    final token = extractAuthSchemeToken(
+      ctx.header(HeaderNames.authorization),
+      'bearer',
+    );
+    if (token == null) {
+      return AuthFailure('Missing or invalid bearer token', wwwAuthenticate);
     }
-    final space = raw.indexOf(' ');
-    if (space <= 0 || raw.substring(0, space).toLowerCase() != 'bearer') {
-      return AuthFailure('Expected Bearer authorization scheme', wwwAuthenticate);
-    }
-    final token = raw.substring(space + 1).trim();
-    if (token.isEmpty) {
-      return AuthFailure('Empty bearer token', wwwAuthenticate);
-    }
-    return verify(token, ctx);
+    return withDefaultChallenge(verify(token, ctx), wwwAuthenticate);
   }
 }
 
@@ -92,15 +106,13 @@ final class BasicAuthStrategy implements AuthStrategy {
 
   @override
   FutureOr<AuthResult> authenticate(RequestContext<Object?> ctx) {
-    final raw = ctx.header(HeaderNames.authorization);
-    if (raw == null || raw.length < 7) {
-      return AuthFailure('Missing basic credentials', wwwAuthenticate);
+    final encoded = extractAuthSchemeToken(
+      ctx.header(HeaderNames.authorization),
+      'basic',
+    );
+    if (encoded == null) {
+      return AuthFailure('Missing or invalid basic credentials', wwwAuthenticate);
     }
-    final space = raw.indexOf(' ');
-    if (space <= 0 || raw.substring(0, space).toLowerCase() != 'basic') {
-      return AuthFailure('Expected Basic authorization scheme', wwwAuthenticate);
-    }
-    final encoded = raw.substring(space + 1).trim();
     final String decoded;
     try {
       decoded = utf8.decode(base64.decode(encoded));
@@ -113,7 +125,10 @@ final class BasicAuthStrategy implements AuthStrategy {
     }
     final username = decoded.substring(0, colon);
     final password = decoded.substring(colon + 1);
-    return verify(username, password, ctx);
+    return withDefaultChallenge(
+      verify(username, password, ctx),
+      wwwAuthenticate,
+    );
   }
 }
 
@@ -155,18 +170,25 @@ final class ApiKeyAuthStrategy implements AuthStrategy {
   }
 }
 
+/// Resolves an HS256 verification secret by JWT header `kid` for key rotation.
+typedef JwtSecretResolver = List<int>? Function(String? kid);
+
 /// Pure-Dart, WASM-native RFC 7519 JWT HS256 (HMAC-SHA256) stateless strategy.
 ///
-/// Enforces strict `"alg": "HS256"` (rejecting `alg: none` and algorithm
-/// confusion), constant-time MAC verification, and `exp` / `nbf` / `iss` / `aud`
+/// Enforces non-empty signing keys, strict `"alg": "HS256"` (blocking `alg: none`
+/// and algorithm confusion), constant-time MAC verification, optional HttpOnly
+/// cookie extraction, `kid` key rotation, and `exp` / `nbf` / `iss` / `aud`
 /// claim validation.
 final class JwtHs256AuthStrategy implements AuthStrategy {
   @override
   final String name;
 
-  final List<int> _secret;
+  final List<int>? _secret;
+  final JwtSecretResolver? _secretResolver;
+  final String? cookieName;
   final String? issuer;
   final String? audience;
+  final bool requireExpiration;
   final Duration clockSkew;
   final String wwwAuthenticate;
   final DateTime Function() _clock;
@@ -178,22 +200,41 @@ final class JwtHs256AuthStrategy implements AuthStrategy {
 
   JwtHs256AuthStrategy({
     this.name = 'jwt',
-    required List<int> secret,
+    List<int>? secret,
+    JwtSecretResolver? secretResolver,
+    this.cookieName,
     this.issuer,
     this.audience,
+    this.requireExpiration = true,
     this.clockSkew = Duration.zero,
     this.wwwAuthenticate = 'Bearer',
     DateTime Function()? clock,
     this.verifyClaims,
-  }) : _secret = List<int>.unmodifiable(secret),
-       _clock = clock ?? _utcNow;
+  }) : _secret = secret == null ? null : List<int>.unmodifiable(secret),
+       _secretResolver = secretResolver,
+       _clock = clock ?? _utcNow {
+    if (secret == null && secretResolver == null) {
+      throw ArgumentError(
+        'JwtHs256AuthStrategy requires either a non-empty secret or secretResolver.',
+      );
+    }
+    if (secret != null && secret.isEmpty) {
+      throw ArgumentError.value(
+        secret,
+        'secret',
+        'JWT HS256 secret must not be empty.',
+      );
+    }
+  }
 
-  /// Convenience constructor taking a UTF-8 string [secret].
+  /// Convenience constructor taking a non-empty UTF-8 string [secret].
   factory JwtHs256AuthStrategy.fromStringSecret({
     String name = 'jwt',
     required String secret,
+    String? cookieName,
     String? issuer,
     String? audience,
+    bool requireExpiration = true,
     Duration clockSkew = Duration.zero,
     String wwwAuthenticate = 'Bearer',
     DateTime Function()? clock,
@@ -202,27 +243,45 @@ final class JwtHs256AuthStrategy implements AuthStrategy {
       RequestContext<Object?> ctx,
     )?
     verifyClaims,
-  }) => JwtHs256AuthStrategy(
-    name: name,
-    secret: utf8.encode(secret),
-    issuer: issuer,
-    audience: audience,
-    clockSkew: clockSkew,
-    wwwAuthenticate: wwwAuthenticate,
-    clock: clock,
-    verifyClaims: verifyClaims,
-  );
+  }) {
+    if (secret.isEmpty) {
+      throw ArgumentError.value(
+        secret,
+        'secret',
+        'JWT HS256 secret must not be empty.',
+      );
+    }
+    return JwtHs256AuthStrategy(
+      name: name,
+      secret: utf8.encode(secret),
+      cookieName: cookieName,
+      issuer: issuer,
+      audience: audience,
+      requireExpiration: requireExpiration,
+      clockSkew: clockSkew,
+      wwwAuthenticate: wwwAuthenticate,
+      clock: clock,
+      verifyClaims: verifyClaims,
+    );
+  }
 
   static DateTime _utcNow() => DateTime.now().toUtc();
 
-  /// Signs a compact RFC 7519 HS256 JWT from [claims] and [secret].
+  /// Signs a compact RFC 7519 HS256 JWT from [claims] and non-empty [secret].
   static String sign(
     Map<String, Object?> claims, {
     required List<int> secret,
+    String? kid,
   }) {
-    final headerB64 = _b64UrlNoPad(
-      utf8.encode(jsonEncode(const {'alg': 'HS256', 'typ': 'JWT'})),
-    );
+    if (secret.isEmpty) {
+      throw ArgumentError.value(secret, 'secret', 'JWT secret must not be empty.');
+    }
+    final header = <String, Object?>{
+      'alg': 'HS256',
+      'typ': 'JWT',
+      'kid': ?kid,
+    };
+    final headerB64 = _b64UrlNoPad(utf8.encode(jsonEncode(header)));
     final payloadB64 = _b64UrlNoPad(utf8.encode(jsonEncode(claims)));
     final signingInput = '$headerB64.$payloadB64';
     final mac = Hmac(sha256, secret).convert(utf8.encode(signingInput)).bytes;
@@ -231,109 +290,64 @@ final class JwtHs256AuthStrategy implements AuthStrategy {
 
   @override
   FutureOr<AuthResult> authenticate(RequestContext<Object?> ctx) {
-    final raw = ctx.header(HeaderNames.authorization);
-    if (raw == null) {
+    final token = extractJwtToken(ctx, cookieName: cookieName);
+    if (token == null) {
       return AuthFailure('Missing JWT bearer token', wwwAuthenticate);
     }
-    final space = raw.indexOf(' ');
-    if (space <= 0 || raw.substring(0, space).toLowerCase() != 'bearer') {
-      return AuthFailure('Expected Bearer authorization scheme', wwwAuthenticate);
-    }
-    final token = raw.substring(space + 1).trim();
-    final parts = token.split('.');
-    if (parts.length != 3) {
+
+    final parts = splitCompactJwt(token);
+    if (parts == null) {
       return AuthFailure('Malformed JWT', wwwAuthenticate);
     }
 
-    final header = _decodeJsonSegment(parts[0]);
+    final header = decodeJwtJsonSegment(parts[0]);
     if (header == null || header['alg'] != 'HS256') {
       return AuthFailure('Unsupported or invalid JWT algorithm', wwwAuthenticate);
     }
+    if (header.containsKey('crit')) {
+      return AuthFailure(
+        'Unsupported critical JWT header parameter',
+        wwwAuthenticate,
+      );
+    }
 
-    final sigBytes = _decodeB64Url(parts[2]);
+    final kid = header['kid'] is String ? header['kid']! as String : null;
+    final keyBytes = _secretResolver != null ? _secretResolver(kid) : _secret;
+    if (keyBytes == null || keyBytes.isEmpty) {
+      return AuthFailure('Unknown JWT signing key', wwwAuthenticate);
+    }
+
+    final sigBytes = decodeBase64UrlBytes(parts[2]);
     if (sigBytes == null) {
       return AuthFailure('Invalid JWT signature encoding', wwwAuthenticate);
     }
 
     final expectedMac = Hmac(
       sha256,
-      _secret,
+      keyBytes,
     ).convert(utf8.encode('${parts[0]}.${parts[1]}')).bytes;
-    if (!_constantTimeEquals(sigBytes, expectedMac)) {
+    if (!constantTimeBytesEquals(sigBytes, expectedMac)) {
       return AuthFailure('Invalid JWT signature', wwwAuthenticate);
     }
 
-    final claims = _decodeJsonSegment(parts[1]);
+    final claims = decodeJwtJsonSegment(parts[1]);
     if (claims == null) {
       return AuthFailure('Malformed JWT payload', wwwAuthenticate);
     }
 
-    final nowSec = _clock().toUtc().millisecondsSinceEpoch ~/ 1000;
-    final skewSec = clockSkew.inSeconds;
-
-    final exp = claims['exp'];
-    if (exp != null) {
-      if (exp is! num || nowSec > exp.toInt() + skewSec) {
-        return AuthFailure('JWT expired', wwwAuthenticate);
-      }
-    }
-
-    final nbf = claims['nbf'];
-    if (nbf != null) {
-      if (nbf is! num || nowSec + skewSec < nbf.toInt()) {
-        return AuthFailure('JWT not yet valid', wwwAuthenticate);
-      }
-    }
-
-    if (issuer != null && claims['iss'] != issuer) {
-      return AuthFailure('Invalid JWT issuer', wwwAuthenticate);
-    }
-
-    if (audience != null) {
-      final aud = claims['aud'];
-      final matches =
-          aud == audience || (aud is List && aud.contains(audience));
-      if (!matches) {
-        return AuthFailure('Invalid JWT audience', wwwAuthenticate);
-      }
-    }
-
-    final verify = verifyClaims;
-    if (verify != null) {
-      return verify(claims, ctx);
-    }
-    return AuthSuccess(claims);
+    return validateJwtClaims(
+      claims: claims,
+      ctx: ctx,
+      nowUtc: _clock().toUtc(),
+      clockSkew: clockSkew,
+      requireExpiration: requireExpiration,
+      issuer: issuer,
+      audience: audience,
+      wwwAuthenticate: wwwAuthenticate,
+      verifyClaims: verifyClaims,
+    );
   }
 
   static String _b64UrlNoPad(List<int> bytes) =>
       base64Url.encode(bytes).replaceAll('=', '');
-
-  static List<int>? _decodeB64Url(String segment) {
-    try {
-      return base64Url.decode(base64Url.normalize(segment));
-    } on FormatException {
-      return null;
-    }
-  }
-
-  static Map<String, Object?>? _decodeJsonSegment(String segment) {
-    final bytes = _decodeB64Url(segment);
-    if (bytes == null) return null;
-    try {
-      final decoded = jsonDecode(utf8.decode(bytes));
-      if (decoded is! Map) return null;
-      return Map<String, Object?>.from(decoded);
-    } on FormatException {
-      return null;
-    }
-  }
-
-  static bool _constantTimeEquals(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    var diff = 0;
-    for (var i = 0; i < a.length; i++) {
-      diff |= a[i] ^ b[i];
-    }
-    return diff == 0;
-  }
 }
