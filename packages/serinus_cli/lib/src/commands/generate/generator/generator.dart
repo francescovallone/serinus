@@ -120,7 +120,9 @@ class Generator {
       b.directives.add(Directive.import('package:serinus/serinus.dart'));
       b.body.add(
         Class((c) {
-          c.name = '${itemName.getSentenceCase(separator: '')}Controller';
+          c
+            ..modifier = ClassModifier.final$
+            ..name = '${itemName.getSentenceCase(separator: '')}Controller';
           c.constructors.add(
             Constructor((co) {
               co.initializers.add(
@@ -130,16 +132,16 @@ class Generator {
               );
               co.body = Block.of([
                 const Code(
-                  "on(Route.get('/'), (RequestContext context) async => 'Hello, World!');",
+                  "get('/', (HttpContext ctx) => 'Hello, World!');",
                 ),
                 const Code(
-                  "on(Route.post('/'), (RequestContext context) async => {'hello': 'world'});",
+                  "post('/', (HttpContext ctx) => {'hello': 'world'});",
                 ),
                 const Code(
-                  "on(Route.put('/'), (RequestContext context) async => {'hello': 'world'});",
+                  "put('/', (HttpContext ctx) => {'hello': 'world'});",
                 ),
                 const Code(
-                  "on(Route.delete('/'), (RequestContext context) async => {'hello': 'world'});",
+                  "delete('/', (HttpContext ctx) => {'hello': 'world'});",
                 ),
               ]);
             }),
@@ -226,14 +228,12 @@ class Generator {
       orderDirectives: true,
     );
     final newProvider = Library((b) {
-      b.directives.add(Directive.import('package:serinus/serinus.dart'));
       b.body.add(
         Class((c) {
           c.name = '${itemName.getSentenceCase(separator: '')}Provider';
           c.constructors.add(
             Constructor((co) {}),
           );
-          c.extend = refer('Provider');
         }),
       );
     });

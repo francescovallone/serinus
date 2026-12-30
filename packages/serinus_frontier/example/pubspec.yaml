@@ -1,12 +1,17 @@
 name: serinus_frontier_example
-description: ''
+description: Example Serinus v3 application using serinus_frontier.
 publish_to: none
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
+  sdk: '>=3.13.0 <4.0.0'
 
 dependencies:
-  serinus: ^2.0.0
+  serinus: ^3.0.0-dev.4
   serinus_frontier:
     path: ../
-  
+
+dependency_overrides:
+  serinus:
+    path: ../../serinus
+  serinus_contract:
+    path: ../../serinus_contract

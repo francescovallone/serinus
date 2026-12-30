@@ -1,13 +1,14 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as path;
+import 'package:serinus_cli/src/commands/build_command.dart';
 import 'package:serinus_cli/src/commands/generate/builder.dart';
 import 'package:serinus_cli/src/commands/generate/generator/generator.dart';
 import 'package:serinus_cli/src/commands/generate/recase.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Generator', () {
+  group('Generator (Serinus v3)', () {
     late Directory tempDir;
     late Generator generator;
 
@@ -27,12 +28,11 @@ void main() {
       }
     });
 
-    test('generates controller using the current controller constructor',
-        () async {
+    test('generates v3 controller using verb shorthands and HttpContext', () async {
       final result = await generator.generateController(
         const GeneratedElement(
           type: ElementType.controller,
-          name: 'SampleController()',
+          name: 'SampleController.new',
         ),
       );
 
@@ -42,12 +42,12 @@ void main() {
         path.join(tempDir.path, 'lib', 'sample', 'sample_controller.dart'),
       ).readAsStringSync();
 
+      expect(content, contains('final class SampleController extends Controller'));
       expect(content, contains("SampleController() : super('/sample')"));
-      expect(content, isNot(contains('super(path:')));
-      expect(content, contains("on(Route.get('/'), (RequestContext context)"));
+      expect(content, contains("get('/', (HttpContext ctx)"));
     });
 
-    test('generates module and provider scaffolds', () async {
+    test('generates v3 module and plain Dart provider scaffolds', () async {
       final generatedModule = await generator.generateModule(
         const GeneratedElement(
           type: ElementType.module,
@@ -57,7 +57,7 @@ void main() {
       final generatedProvider = await generator.generateProvider(
         const GeneratedElement(
           type: ElementType.provider,
-          name: 'SampleProvider()',
+          name: 'provide(SampleProvider.new)',
         ),
       );
 
@@ -72,11 +72,57 @@ void main() {
       ).readAsStringSync();
 
       expect(moduleContent, contains('class SampleModule extends Module'));
-      expect(moduleContent,
-          contains('super(imports: [], controllers: [], providers: [])'));
       expect(
-          providerContent, contains('class SampleProvider extends Provider'));
-      expect(providerContent, contains('SampleProvider();'));
+        moduleContent,
+        contains('super(imports: [], controllers: [], providers: [])'),
+      );
+      expect(providerContent, contains('class SampleProvider'));
+      expect(providerContent, isNot(contains('extends Provider')));
+    });
+  });
+
+  group('BuildCommand targets', () {
+    test('computes compile arguments and default output paths for exe and wasm', () {
+      expect(
+        BuildCommand.defaultOutputPath('my_app', 'wasm'),
+        'dist/my_app.wasm',
+      );
+      expect(
+        BuildCommand.defaultOutputPath('my_app', 'js'),
+        'dist/my_app.js',
+      );
+      expect(
+        BuildCommand.defaultOutputPath('my_app', 'exe'),
+        'dist/my_app',
+      );
+      expect(
+        BuildCommand.buildCompileArgs(
+          target: 'wasm',
+          entrypoint: 'bin/main.dart',
+          outputPath: 'dist/my_app.wasm',
+        ),
+        ['compile', 'wasm', 'bin/main.dart', '-o', 'dist/my_app.wasm'],
+      );
+    });
+
+    test('embedStaticDirectory generates base64 Map<String, Uint8List>', () async {
+      final tempDir = await Directory.systemTemp.createTemp('serinus_embed_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final pubDir = Directory(path.join(tempDir.path, 'public'));
+      await File(path.join(pubDir.path, 'index.html')).create(recursive: true);
+      await File(path.join(pubDir.path, 'index.html')).writeAsString('<h1>Hi</h1>');
+      await File(path.join(pubDir.path, 'js', 'app.js')).create(recursive: true);
+      await File(path.join(pubDir.path, 'js', 'app.js')).writeAsString('1+1');
+
+      final outFile = File(path.join(tempDir.path, 'lib', 'generated_static_assets.dart'));
+      final count = await BuildCommand.embedStaticDirectory(pubDir, outFile);
+
+      expect(count, 2);
+      final generated = await outFile.readAsString();
+      expect(generated, contains('final Map<String, Uint8List> embeddedStaticAssets = {'));
+      expect(generated, contains("'index.html': base64Decode("));
+      expect(generated, contains("'js/app.js': base64Decode("));
     });
   });
 }

@@ -1,179 +1,251 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:grpc/grpc.dart';
+import 'package:grpc/grpc.dart' as grpc;
 import 'package:serinus/serinus.dart';
+
 import 'grpc_controller.dart';
-import 'grpc_message_handler.dart';
 
-/// The [grpcContexts] expando is used to store the gRPC context for each request. This allows us to access the gRPC context from anywhere in the code, as long as we have access to the request object. The gRPC context contains information about the request, such as the metadata and the service call.
-final Expando<RpcContext> grpcContexts = Expando<RpcContext>(
-  'SerinusRpcContext',
-);
+/// Stores the active Serinus v3 [RpcContext] for each in-flight gRPC [grpc.ServiceCall].
+final Expando<RpcContext> grpcContexts = Expando<RpcContext>('SerinusRpcContext');
 
-/// The [SerinusInterceptor] class is the gRPC interceptor for Serinus.
-class SerinusInterceptor extends ServerInterceptor {
-  /// The [transporter] instance is used to handle gRPC requests.
-  final GrpcTransport transporter;
-
-  // Maps the gRPC service name (e.g., 'helloworld.Greeter') to its Module scope providers
-  final Map<String, Map<Type, Provider>> _serviceProviders = {};
-
-  final ApplicationConfig _config;
-
-  /// Creates a gRPC interceptor for Serinus.
-  SerinusInterceptor(this.transporter, this._config) {
-    // Pre-calculate which providers belong to which service based on the Modules
-    for (final module in _config.modulesContainer.scopes) {
-      for (final controller
-          in module.controllers.whereType<GrpcServiceController>()) {
-        _serviceProviders[controller.service.$name] = {
-          for (final p in module.unifiedProviders) p.runtimeType: p,
-        };
-      }
+/// Accesses the Serinus v3 [RpcContext] attached to a gRPC [grpc.ServiceCall].
+extension SerinusGrpcServiceCallExtension on grpc.ServiceCall {
+  /// Retrieves the [RpcContext] associated with this gRPC call.
+  RpcContext get context {
+    final ctx = grpcContexts[this];
+    if (ctx == null) {
+      throw StateError(
+        'RpcContext is not available on this ServiceCall. Ensure the service '
+        'is hosted by GrpcTransport.',
+      );
     }
+    return ctx;
   }
+}
+
+/// Configuration options for [GrpcTransport].
+final class GrpcOptions {
+  /// Bind host (`String` or `InternetAddress`).
+  final Object? host;
+
+  /// gRPC server port (`0` selects an ephemeral OS-assigned port).
+  final int port;
+
+  /// Optional gRPC [grpc.CodecRegistry].
+  final grpc.CodecRegistry? codecRegistry;
+
+  /// Optional gRPC server TLS [grpc.ServerCredentials].
+  final grpc.ServerCredentials? security;
+
+  /// Optional gRPC keep-alive options.
+  final grpc.ServerKeepAliveOptions keepAliveOptions;
+
+  /// Whether to bind with `shared: true`.
+  final bool shared;
+
+  /// Explicit gRPC services to expose (optional when passing [container] or
+  /// [services] discovered from [GrpcServiceController]s).
+  final List<grpc.Service> services;
+
+  /// Additional gRPC server interceptors executed after Serinus context setup.
+  final List<grpc.ServerInterceptor> interceptors;
+
+  const GrpcOptions({
+    required this.port,
+    this.host,
+    this.codecRegistry,
+    this.security,
+    this.keepAliveOptions = const grpc.ServerKeepAliveOptions(),
+    this.shared = false,
+    this.services = const [],
+    this.interceptors = const [],
+  });
+}
+
+/// gRPC [grpc.ServerInterceptor] creating a per-call Serinus v3 [RpcContext]
+/// (with scoped DI and OpenTelemetry spans) and disposing it on call completion.
+final class SerinusGrpcInterceptor extends grpc.ServerInterceptor {
+  final Map<String, ModuleScope> _serviceScopes;
+  final ModuleScope? _fallbackScope;
+  final CodecRegistry _codecs;
+  final Tracer? _tracer;
+
+  SerinusGrpcInterceptor({
+    required Map<String, ModuleScope> serviceScopes,
+    ModuleScope? fallbackScope,
+    required CodecRegistry codecs,
+    Tracer? tracer,
+  }) : _serviceScopes = serviceScopes,
+       _fallbackScope = fallbackScope,
+       _codecs = codecs,
+       _tracer = tracer;
 
   @override
   Stream<R> intercept<Q, R>(
-    ServiceCall call,
-    ServiceMethod<Q, R> method,
+    grpc.ServiceCall call,
+    grpc.ServiceMethod<Q, R> method,
     Stream<Q> requests,
-    ServerStreamingInvoker<Q, R> invoker,
+    grpc.ServerStreamingInvoker<Q, R> invoker,
   ) {
-    return transporter.handleRequest<Q, R>(call, method, requests, invoker);
-  }
-}
+    final rawPath = call.clientMetadata?[':path'] ?? '/${method.name}';
+    final segments = rawPath.split('/').where((s) => s.isNotEmpty).toList();
+    final serviceName = segments.isNotEmpty ? segments.first : '';
+    final scope = _serviceScopes[serviceName] ?? _fallbackScope;
 
-/// The [GrpcOptions] class is the gRPC transport options.
-class GrpcOptions extends TransportOptions {
-  /// The codec registry for gRPC.
-  final CodecRegistry? codecRegistry;
+    if (scope == null) {
+      return invoker(call, method, requests);
+    }
 
-  /// The host address for the gRPC server.
-  final InternetAddress? host;
-
-  /// The security credentials for the gRPC server.
-  final ServerCredentials? security;
-
-  /// The keep-alive options for the gRPC server.
-  final ServerKeepAliveOptions keepAliveOptions;
-
-  /// Creates gRPC transport options.
-  const GrpcOptions({
-    required int port,
-    this.codecRegistry,
-    this.keepAliveOptions = const ServerKeepAliveOptions(),
-    this.host,
-    this.security,
-  }) : super(port);
-}
-
-/// A gRPC transport adapter.
-class GrpcTransport extends TransportAdapter<Server, GrpcOptions> {
-  /// Creates a gRPC transport adapter.
-  GrpcTransport(super.options);
-
-  @override
-  Future<void> close() async {
-    return server?.shutdown();
-  }
-
-  @override
-  Future<void> emit(RpcContext context) {
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<void> init(ApplicationConfig config) async {
-    messagesResolver = GrpcMessageResolver(config, (services) {
-      server = Server.create(
-        services: services,
-        codecRegistry: options.codecRegistry,
-        keepAliveOptions: options.keepAliveOptions,
-        serverInterceptors: [SerinusInterceptor(this, config)],
-      );
-    });
-  }
-
-  @override
-  bool get isOpen => server != null;
-
-  @override
-  Future<void> listen() {
-    return server!.serve(
-      port: options.port,
-      shared: true,
+    final packet = RequestPacket(
+      pattern: rawPath,
+      id: serviceName.isEmpty ? method.name : serviceName,
+      headers: {
+        if (call.clientMetadata != null) ...call.clientMetadata!,
+      },
     );
+    final ctx = RpcContext(
+      packet: packet,
+      moduleScope: scope,
+      codecs: _codecs,
+      tracer: _tracer,
+    );
+    final span = _tracer?.startSpan(
+      'grpc $rawPath',
+      kind: SpanKind.server,
+      attributes: {'rpc.system': 'grpc', 'rpc.method': rawPath},
+      headers: call.clientMetadata ?? const {},
+    );
+    if (span != null) ctx.set(activeSpanKey, span);
+    grpcContexts[call] = ctx;
+
+    final controller = StreamController<R>();
+    StreamSubscription<R>? sub;
+    var cleanedUp = false;
+
+    Future<void> cleanup() async {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      await ctx.dispose();
+      span?.end();
+    }
+
+    try {
+      final resultStream = invoker(call, method, requests);
+      sub = resultStream.listen(
+        controller.add,
+        onError: (Object error, StackTrace st) {
+          span?.recordException(error, st);
+          span?.setStatus(SpanStatusCode.error, error.toString());
+          if (error is RpcException) {
+            controller.addError(
+              grpc.GrpcError.internal(error.message),
+              st,
+            );
+          } else {
+            controller.addError(error, st);
+          }
+        },
+        onDone: () async {
+          span?.setStatus(SpanStatusCode.ok);
+          await cleanup();
+          await controller.close();
+        },
+      );
+      controller.onCancel = () async {
+        await sub?.cancel();
+        await cleanup();
+      };
+    } catch (error, st) {
+      span?.recordException(error, st);
+      span?.setStatus(SpanStatusCode.error, error.toString());
+      unawaited(cleanup());
+      controller.addError(
+        error is RpcException ? grpc.GrpcError.internal(error.message) : error,
+        st,
+      );
+      unawaited(controller.close());
+    }
+
+    return controller.stream;
   }
+}
+
+/// gRPC [TransportAdapter] for Serinus v3 microservices.
+final class GrpcTransport implements TransportAdapter {
+  final GrpcOptions options;
+  final DiContainer? container;
+  final CodecRegistry? codecs;
+  final Tracer? tracer;
+
+  grpc.Server? _server;
+
+  GrpcTransport(
+    this.options, {
+    this.container,
+    this.codecs,
+    this.tracer,
+  });
 
   @override
   String get name => 'grpc';
 
+  bool get isOpen => _server != null;
+
+  /// Bound gRPC server port (useful when configured with `port: 0`).
+  int? get port => _server?.port;
+
   @override
-  Future<ResponsePacket> send(RpcContext context) {
-    throw UnimplementedError();
+  Future<void> start(MicroserviceDispatcher dispatcher) async {
+    if (_server != null) return;
+
+    final services = <grpc.Service>[...options.services];
+    final serviceScopes = <String, ModuleScope>{};
+    ModuleScope? fallbackScope;
+
+    final di = container;
+    if (di != null && di.scopes.isNotEmpty) {
+      fallbackScope = di.scopes.last;
+      for (final scope in di.scopes) {
+        final module = scope.module;
+        if (module is! Module) continue;
+        for (final entry in module.controllers) {
+          if (entry is GrpcServiceController) {
+            services.add(entry.service);
+            serviceScopes[entry.service.$name] = scope;
+          }
+        }
+      }
+    }
+
+    final server = grpc.Server.create(
+      services: services,
+      codecRegistry: options.codecRegistry,
+      keepAliveOptions: options.keepAliveOptions,
+      serverInterceptors: [
+        SerinusGrpcInterceptor(
+          serviceScopes: serviceScopes,
+          fallbackScope: fallbackScope,
+          codecs: codecs ?? CodecRegistry(),
+          tracer: tracer,
+        ),
+        ...options.interceptors,
+      ],
+    );
+
+    await server.serve(
+      address: options.host ?? InternetAddress.loopbackIPv4,
+      port: options.port,
+      security: options.security,
+      shared: options.shared,
+    );
+    _server = server;
   }
 
   @override
-  Stream<TransportEvent> get status => throw UnimplementedError();
-
-  /// Handles a gRPC request.
-  Stream<R> handleRequest<O, R>(
-    ServiceCall call,
-    ServiceMethod<O, R> method,
-    Stream<O> requests,
-    ServerStreamingInvoker<O, R> invoker,
-  ) {
-    final path = call.clientMetadata?[':path'] ?? 'unknown';
-    final pathSegments = path.split('/');
-    if (pathSegments.length < 3) {
-      throw GrpcError.unimplemented('Invalid gRPC path');
-    }
-    final serviceName = pathSegments[1];
-    final methodName = pathSegments[2];
-    final service = server?.lookupService(serviceName);
-    final controller = StreamController<R>();
-    final grpcResolver = messagesResolver as GrpcMessageResolver?;
-    grpcResolver
-        ?.handleRpcCall<O, R>(
-          RequestPacket(
-            pattern: '${service?.runtimeType}.$methodName',
-            id: serviceName,
-            payload: GrpcInvocationPayload<O, R>(
-              call: call,
-              requests: requests,
-              method: method,
-              invoker: invoker,
-            ),
-          ),
-          this,
-        )
-        .then((responsePacket) {
-          if (responsePacket == null) {
-            throw GrpcError.internal('No response received from handler');
-          }
-          if (responsePacket.isError) {
-            throw GrpcError.internal(
-              'Error from handler: ${responsePacket.payload}',
-            );
-          }
-          final resultStream = responsePacket.payload as Stream<R>;
-          resultStream.listen(
-            controller.add,
-            onError: controller.addError,
-            onDone: controller.close,
-          );
-        })
-        .catchError((error) {
-          if (error is RpcException) {
-            controller.addError(GrpcError.custom(14, error.message));
-            controller.close();
-            return;
-          }
-          controller.addError(error);
-          controller.close();
-        });
-    return controller.stream;
+  Future<void> close() async {
+    final server = _server;
+    _server = null;
+    await server?.shutdown();
   }
 }

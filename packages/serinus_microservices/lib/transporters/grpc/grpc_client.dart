@@ -1,29 +1,14 @@
-import 'dart:typed_data';
-
-import 'package:grpc/grpc.dart';
+import 'package:grpc/grpc.dart' as grpc;
 import 'package:serinus/serinus.dart';
 
-/// gRPC client options.
-///
-/// - [host] The gRPC server host.
-/// - [port] The gRPC server port.
-/// - [clients] A function that receives the created [ClientChannel] and returns a list of gRPC clients.
-/// - [channelOptions] Optional gRPC [ChannelOptions] to customize the client channel.
-class GrpcClientOptions extends TransportClientOptions {
-  /// The gRPC server host.
+/// Configuration options for [GrpcClient].
+final class GrpcClientOptions {
   final String host;
-
-  /// The gRPC server port.
   final int port;
+  final List<grpc.Client> Function(grpc.ClientChannel channel)? clients;
+  final grpc.ChannelOptions? channelOptions;
 
-  /// A function that receives the created [ClientChannel] and returns a list of gRPC clients.
-  final List<Client> Function(ClientChannel channel)? clients;
-
-  /// Optional gRPC [ChannelOptions] to customize the client channel.
-  final ChannelOptions? channelOptions;
-
-  /// Creates gRPC client options.
-  GrpcClientOptions({
+  const GrpcClientOptions({
     this.host = 'localhost',
     this.port = 50051,
     this.clients,
@@ -31,55 +16,54 @@ class GrpcClientOptions extends TransportClientOptions {
   });
 }
 
-/// A gRPC transport client.
-class GrpcClient extends TransportClient<GrpcClientOptions> {
-  /// Creates a gRPC client.
-  GrpcClient(super.options);
+/// gRPC [TransportClient] managing a [grpc.ClientChannel] and typed gRPC stubs.
+final class GrpcClient extends TransportClient {
+  final GrpcClientOptions options;
+  grpc.ClientChannel? _channel;
+  final List<grpc.Client> _clients = [];
 
-  ClientChannel? _channel;
+  GrpcClient(this.options);
 
-  /// Whether the client is connected.
   bool get isConnected => _channel != null;
 
-  final List<Client> _clients = [];
+  grpc.ClientChannel? get channel => _channel;
 
   @override
   Future<void> connect() async {
-    _channel = ClientChannel(
+    if (_channel != null) return;
+    final channel = grpc.ClientChannel(
       options.host,
       port: options.port,
       options:
           options.channelOptions ??
-          ChannelOptions(
-            credentials: ChannelCredentials.insecure(),
+          const grpc.ChannelOptions(
+            credentials: grpc.ChannelCredentials.insecure(),
           ),
     );
-    _clients.addAll(options.clients?.call(_channel!) ?? []);
+    _channel = channel;
+    final created = options.clients?.call(channel);
+    if (created != null) {
+      _clients.addAll(created);
+    }
   }
+
+  /// Retrieves a registered gRPC stub of type [T], or `null` if absent.
+  T? getClient<T extends grpc.Client>() => _clients.whereType<T>().firstOrNull;
 
   @override
-  Future<void> emit({required String pattern, Uint8List? payload}) {
-    throw UnimplementedError('emit is not implemented for GrpcClient.');
-  }
+  Future<ResponsePacket> send(RequestPacket packet) => throw UnsupportedError(
+    'Use getClient<MyGrpcClient>() to invoke typed gRPC RPC methods.',
+  );
 
-  /// Gets a gRPC client of type [T].
-  T? getClient<T extends Client>() {
-    return _clients.whereType<T>().firstOrNull;
-  }
+  @override
+  Future<void> emit(EventPacket packet) => throw UnsupportedError(
+    'Use getClient<MyGrpcClient>() to invoke typed gRPC RPC methods.',
+  );
 
   @override
   Future<void> close() async {
     await _channel?.shutdown();
     _channel = null;
     _clients.clear();
-  }
-
-  @override
-  Future<ResponsePacket?> send({
-    required String pattern,
-    required String id,
-    Uint8List? payload,
-  }) {
-    throw UnimplementedError('send is not implemented for GrpcClient.');
   }
 }

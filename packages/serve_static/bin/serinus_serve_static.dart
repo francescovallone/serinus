@@ -5,12 +5,12 @@ class AppModule extends Module {
   AppModule()
     : super(
         imports: [
-          ServeStaticModule(exclude: ['/text']),
+          ServeStaticModule(exclude: const ['/secret']),
         ],
       );
 }
 
 Future<void> main() async {
-  final app = await serinus.createApplication(entrypoint: AppModule());
+  final app = serinus.createApplication(entrypoint: AppModule());
   await app.serve();
 }

@@ -1,71 +1,110 @@
-import 'dart:io';
-
 import 'package:serinus/serinus.dart';
 import 'package:serinus_test/serinus_test.dart';
 import 'package:test/test.dart';
 
-class TestProvider extends Provider {
+class CounterService {
   int counter = 0;
 
-  void increment() {
-    counter++;
+  void increment() => counter++;
+}
+
+class FakeCounterService extends CounterService {
+  FakeCounterService() {
+    counter = 42;
   }
 }
 
-class TestModule extends Module {
-  TestModule() : super(providers: [TestProvider()], exports: [TestProvider]);
-}
-
-class Test2Module extends Module {
-  Test2Module()
-    : super(imports: [TestModule()], controllers: [Test2Controller()]);
-}
-
-class Test2Controller extends Controller {
-  Test2Controller() : super('/test2') {
-    on(Route.get('/'), (RequestContext context) async {
-      final provider = context.use<TestProvider>();
-      provider.increment();
-      return 'Counter: ${provider.counter}';
-    });
-  }
+class CounterModule extends Module {
+  CounterModule()
+    : super(
+        providers: [provide(CounterService.new)],
+        exports: [CounterService],
+      );
 }
 
 class AppController extends Controller {
+  final CounterService counter = inject();
+
   AppController() : super('/app') {
-    on(Route.get('/'), (RequestContext context) async {
-      final provider = context.use<TestProvider>();
-      print('${context.request.requestedUri} - ${context.request.uri}');
-      return 'Counter: ${provider.counter}';
+    get('/', (HttpContext ctx) => 'Counter: ${counter.counter}');
+    post('/echo', (RequestContext<Map<String, Object?>> ctx) {
+      ctx.res.header('x-echo', 'yes');
+      ctx.res.cookie(HttpCookie('sid', 'abc123'));
+      return {'received': ctx.body, 'cookie': ctx.cookie('theme')};
     });
+    get('/boom', (_) => throw const ForbiddenException('Access denied'));
   }
 }
 
 class AppModule extends Module {
   AppModule()
     : super(
-        imports: [Test2Module(), TestModule()],
-        controllers: [AppController()],
+        imports: [CounterModule()],
+        controllers: [AppController.new],
       );
 }
 
 void main() {
-  test('test library', () async {
-    final application = await serinus.createTestApplication(
-      entrypoint: AppModule(),
-      host: InternetAddress.anyIPv4.address,
-      port: 3002,
-      logger: ConsoleLogger(prefix: 'Serinus New Logger'),
-    );
-    await application.serve();
-    final res = await application.get('/app');
-    res.expectStringBody('Counter: 0');
-    final providers = application.getProvider<TestProvider>();
-    providers?.counter++;
-    final postNotFound = await application.post('/app');
-    postNotFound.expectHttpException(MethodNotAllowedException());
-    final res2 = await application.get('/app');
-    res2.expectStringBody('Counter: 1');
-    await application.close();
+  group('SerinusTestApplication', () {
+    test('dispatches HTTP requests in-memory and verifies responses', () async {
+      final app = serinus.createTestApplication(entrypoint: AppModule());
+      addTearDown(app.close);
+
+      final res = await app.get('/app');
+      res
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('Counter: 0');
+
+      final counter = app.read<CounterService>();
+      counter.increment();
+
+      final notAllowed = await app.post('/app');
+      notAllowed.expectHttpException(
+        MethodNotAllowedException(const [HttpMethod.get]),
+      );
+
+      final res2 = await app.get('/app');
+      res2.expectStringBody('Counter: 1');
+    });
+
+    test('supports JSON bodies, headers, cookies, and RFC 9457 errors', () async {
+      final app = serinus.createTestApplication(entrypoint: AppModule());
+      addTearDown(app.close);
+
+      final echo = await app.post(
+        '/app/echo',
+        body: {'hello': 'world'},
+        cookies: [HttpCookie('theme', 'dark')],
+      );
+      echo
+        ..expectStatus(StatusCode.created)
+        ..expectHeader('x-echo', 'yes')
+        ..expectCookie('sid', 'abc123')
+        ..expectJsonBody({
+          'received': {'hello': 'world'},
+          'cookie': 'dark',
+        });
+
+      final boom = await app.get('/app/boom');
+      boom
+        ..expectHttpException(const ForbiddenException('Access denied'), strict: true)
+        ..expectProblemDetails(
+          status: StatusCode.forbidden,
+          detail: 'Access denied',
+        );
+    });
+
+    test('supports DI ContainerOverrides for mocking providers', () async {
+      final overrides = ContainerOverrides()
+        ..overrideValue<CounterService>(FakeCounterService());
+      final app = serinus.createTestApplication(
+        entrypoint: AppModule(),
+        overrides: overrides,
+      );
+      addTearDown(app.close);
+
+      final res = await app.get('/app');
+      res.expectStringBody('Counter: 42');
+    });
   });
 }

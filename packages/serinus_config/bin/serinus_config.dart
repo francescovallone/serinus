@@ -1,47 +1,44 @@
+// ignore_for_file: avoid_print
 import 'package:serinus/serinus.dart';
 import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus_config/src/conditional_module.dart';
+
+class FeatureService {
+  final String value;
+  const FeatureService(this.value);
+}
+
+class FeatureModule extends Module {
+  FeatureModule()
+    : super(
+        providers: [provideValue(const FeatureService('Hello, world!'))],
+        exports: [FeatureService],
+      );
+}
 
 class MainController extends Controller {
   MainController() : super('/') {
-    on(Route.get('/'), (RequestContext context) async {
-      return context.use<TestProvider>().value;
-    });
+    get('/', (HttpContext ctx) => ctx.tryRead<FeatureService>()?.value ?? 'off');
   }
-}
-
-class TestProvider extends Provider {
-  final String value;
-
-  TestProvider(this.value);
-}
-
-class TestModule extends Module {
-  TestModule()
-    : super(
-        providers: [TestProvider('Hello, world!')],
-        exports: [TestProvider],
-      );
 }
 
 class MainModule extends Module {
   MainModule()
     : super(
         imports: [
-          ConfigModule(sources: [EnvFile('.env')], isGlobal: true),
+          ConfigModule(sources: const [EnvFile('.env')], isGlobal: true),
           ConditionalModule.registerWhen(
-            module: TestModule(),
-            condition: (env) => env['TEST'] == true,
+            module: FeatureModule(),
+            condition: (env) => env['TEST'] != null,
           ),
         ],
-        controllers: [MainController()],
+        controllers: [MainController.new],
       );
 }
 
-void main() async {
-  final app = await serinus.createApplication(entrypoint: MainModule());
+Future<void> main() async {
+  final app = serinus.createApplication(entrypoint: MainModule());
   await app.initialize();
-  final service = app.useService<ConfigService>();
+  final service = app.read<ConfigService>();
   print('Config: ${service.config}');
   await app.serve();
 }

@@ -6,6 +6,7 @@ import 'package:serinus_contract/serinus_contract.dart';
 
 import 'stub_transport.dart'
     if (dart.library.io) 'io_transport.dart'
+    if (dart.library.js_interop) 'fetch_transport.dart'
     as transport_factory;
 
 /// End-to-end type-safe HTTP client driven by shared [Endpoint] contracts.

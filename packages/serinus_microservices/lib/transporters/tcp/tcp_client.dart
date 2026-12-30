@@ -1,133 +1,195 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:serinus/serinus.dart';
 
-/// TCP client options.
-///
-/// - [host] The address to connect to.
-/// - [port] The port to connect to.
-class TcpClientOptions extends TransportClientOptions {
-  /// The address to connect to.
-  final InternetAddress host;
+import '../../src/framing.dart';
+import '../../src/trace_propagation.dart';
 
-  /// The port to connect to.
+/// Configuration options for [TcpClient].
+final class TcpClientOptions {
+  /// Target host (`String` or `InternetAddress`).
+  final Object host;
+
+  /// Target TCP port.
   final int port;
 
-  /// Creates TCP client options.
-  TcpClientOptions({
-    required this.host,
+  /// Maximum connection retry attempts on transient connection failure.
+  final int maxConnectRetries;
+
+  /// Base delay for exponential backoff between connection retries.
+  final Duration retryBaseDelay;
+
+  /// Timeout applied to each RPC [TcpClient.send] call.
+  final Duration requestTimeout;
+
+  /// Maximum allowed NDJSON frame size in bytes.
+  final int maxFrameBytes;
+
+  const TcpClientOptions({
+    this.host = '127.0.0.1',
     required this.port,
+    this.maxConnectRetries = 2,
+    this.retryBaseDelay = const Duration(milliseconds: 200),
+    this.requestTimeout = const Duration(seconds: 30),
+    this.maxFrameBytes = NdjsonFramer.defaultMaxFrameBytes,
   });
 }
 
-/// A TCP transport client.
-class TcpClient extends TransportClient<TcpClientOptions> {
-  /// Creates a TCP client.
-  TcpClient(super.options);
-
-  final Map<String, Completer<ResponsePacket?>> _pendingRequests = {};
+/// NDJSON-framed TCP [TransportClient] for Serinus v3 microservices.
+final class TcpClient extends TransportClient {
+  final TcpClientOptions options;
+  final NdjsonFramer _framer;
+  final Logger _logger;
+  final TraceHeadersProvider? traceHeadersProvider;
+  final Map<String, Completer<ResponsePacket>> _pendingRequests = {};
 
   Socket? _socket;
+  StreamSubscription<Map<String, Object?>>? _readSub;
 
-  /// Whether the client is connected.
+  TcpClient(
+    this.options, {
+    Logger? logger,
+    this.traceHeadersProvider,
+  }) : _framer = NdjsonFramer(maxFrameBytes: options.maxFrameBytes),
+       _logger = logger ?? const NoopLogger(name: 'TcpClient');
+
+  /// Whether the client has an active TCP connection.
   bool get isConnected => _socket != null;
-
-  bool _isRetrying = false;
-
-  final Logger _logger = Logger('TcpClient');
 
   @override
   Future<void> connect() async {
-    try {
-      _socket = await Socket.connect(
-        options.host,
-        options.port,
-      );
-      _socket?.done.then((_) {
-        _socket = null;
-      });
-    } catch (e, _) {
-      if (!_isRetrying) {
-        _logger.warning(
-          'Failed to connect to TCP server, retrying with exponential backoff...',
-        );
-        await _retry();
-      }
-      return;
-    }
-  }
-
-  Future<void> _retry() async {
-    if (_isRetrying) {
-      return;
-    }
-    _isRetrying = true;
-    int attempt = 0;
-    const maxAttempts = 2;
-    while (attempt < maxAttempts) {
+    if (_socket != null) return;
+    Object? lastError;
+    for (var attempt = 0; attempt <= options.maxConnectRetries; attempt++) {
       try {
-        await connect();
-        if (isConnected) {
-          _isRetrying = false;
-          _logger.info('Reconnected to TCP server.');
-          return;
-        }
+        final socket = await Socket.connect(options.host, options.port);
+        _socket = socket;
+        _readSub = _framer
+            .decodeStream(socket)
+            .listen(
+              _onFrame,
+              onError: _onDisconnectError,
+              onDone: _onDisconnect,
+              cancelOnError: true,
+            );
+        return;
       } catch (e) {
-        _logger.warning('Retry attempt ${attempt + 1} failed: $e');
+        lastError = e;
+        if (attempt < options.maxConnectRetries) {
+          final delay = Duration(
+            milliseconds: options.retryBaseDelay.inMilliseconds * (1 << attempt),
+          );
+          _logger.warning(
+            'TCP connect attempt ${attempt + 1} failed, retrying in ${delay.inMilliseconds}ms',
+            error: e,
+          );
+          await Future<void>.delayed(delay);
+        }
       }
-      attempt++;
-      final delay = Duration(seconds: 2 ^ attempt);
-      await Future.delayed(delay);
     }
-    _logger.severe(
-      'Failed to reconnect to TCP server after $maxAttempts attempts.',
+    throw StateError(
+      'Failed to connect to TCP server at ${options.host}:${options.port}: $lastError',
     );
-    throw StateError('Could not connect to the TCP server');
+  }
+
+  void _onFrame(Map<String, Object?> json) {
+    final response = ResponsePacket.fromJson(json);
+    final id = response.id;
+    if (id == null) return;
+    final completer = _pendingRequests.remove(id);
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(response);
+    }
+  }
+
+  void _onDisconnectError(Object error, StackTrace stackTrace) {
+    _failAllPending(error, stackTrace);
+    _cleanupSocket();
+  }
+
+  void _onDisconnect() {
+    _failAllPending(
+      StateError('TCP connection closed before response was received.'),
+      StackTrace.current,
+    );
+    _cleanupSocket();
+  }
+
+  void _failAllPending(Object error, StackTrace stackTrace) {
+    final pending = _pendingRequests.values.toList();
+    _pendingRequests.clear();
+    for (final completer in pending) {
+      if (!completer.isCompleted) {
+        completer.completeError(error, stackTrace);
+      }
+    }
+  }
+
+  void _cleanupSocket() {
+    final sub = _readSub;
+    _readSub = null;
+    if (sub != null) unawaited(sub.cancel());
+    _socket?.destroy();
+    _socket = null;
   }
 
   @override
-  Future<ResponsePacket?> send({
-    required String pattern,
-    required String id,
-    Uint8List? payload,
-  }) async {
+  Future<ResponsePacket> send(RequestPacket packet) async {
     if (_socket == null) {
       await connect();
     }
-    final completer = Completer<ResponsePacket?>();
+    final traced = withTraceHeadersForRequest(packet, traceHeadersProvider);
+    final id = traced.id;
+    if (id == null || id.isEmpty) {
+      throw ArgumentError.value(packet, 'packet', 'RequestPacket must have a non-empty id.');
+    }
+    if (_pendingRequests.containsKey(id)) {
+      throw StateError('Duplicate in-flight request id "$id".');
+    }
+    final completer = Completer<ResponsePacket>();
     _pendingRequests[id] = completer;
-    _socket?.write(
-      jsonEncode({
-        'pattern': pattern,
-        'id': id,
-        'payload': payload != null ? base64Encode(payload) : null,
-      }),
+
+    try {
+      _socket!.add(_framer.encode(traced.toJson()));
+    } catch (e, st) {
+      _pendingRequests.remove(id);
+      Error.throwWithStackTrace(e, st);
+    }
+
+    return completer.future.timeout(
+      options.requestTimeout,
+      onTimeout: () {
+        _pendingRequests.remove(id);
+        throw TimeoutException(
+          'TCP RPC request "${traced.pattern}" (id: $id) timed out after ${options.requestTimeout}.',
+        );
+      },
     );
-    return completer.future;
   }
 
   @override
-  Future<void> emit({
-    required String pattern,
-    Uint8List? payload,
-  }) async {
+  Future<void> emit(EventPacket packet) async {
     if (_socket == null) {
       await connect();
     }
-    _socket?.write(
-      jsonEncode({
-        'pattern': pattern,
-        'payload': payload != null ? base64Encode(payload) : null,
-      }),
-    );
+    final traced = withTraceHeadersForEvent(packet, traceHeadersProvider);
+    _socket!.add(_framer.encode(traced.toJson()));
   }
 
   @override
   Future<void> close() async {
-    _socket?.destroy();
+    _failAllPending(
+      StateError('TcpClient closed while request was in flight.'),
+      StackTrace.current,
+    );
+    final socket = _socket;
     _socket = null;
+    socket?.destroy();
+    final sub = _readSub;
+    _readSub = null;
+    if (sub != null) {
+      await sub.cancel();
+    }
   }
 }

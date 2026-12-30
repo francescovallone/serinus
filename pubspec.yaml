@@ -8,11 +8,10 @@ workspace:
   - packages/serinus_contract
   - packages/serinus_client
   - packages/serinus_openapi
-  # Temporarily disabled pending migration to Serinus v3:
-  # - packages/serinus_cli
-  # - packages/serinus_config
-  # - packages/serinus_frontier
-  # - packages/serve_static
-  # - packages/serinus_test
-  # - packages/serinus_microservices
-  # - packages/serinus_lint
+  - packages/serinus_cli
+  - packages/serinus_config
+  - packages/serinus_frontier
+  - packages/serve_static
+  - packages/serinus_test
+  - packages/serinus_microservices
+  - packages/serinus_lint

@@ -356,7 +356,7 @@ Future<void> generateItem(
       final controllerResult = await generator.generateController(
         GeneratedElement(
           type: ElementType.controller,
-          name: '${name.getSentenceCase(separator: '')}Controller()',
+          name: '${name.getSentenceCase(separator: '')}Controller.new',
         ),
         overwrite: overwrite,
       );
@@ -365,7 +365,7 @@ Future<void> generateItem(
       final providerResult = await generator.generateProvider(
         GeneratedElement(
           type: ElementType.provider,
-          name: '${name.getSentenceCase(separator: '')}Provider()',
+          name: 'provide(${name.getSentenceCase(separator: '')}Provider.new)',
         ),
         overwrite: overwrite,
       );

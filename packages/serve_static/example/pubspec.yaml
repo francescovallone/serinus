@@ -1,11 +1,17 @@
 name: serinus_serve_static_example
-description: "A new Serinus application"
-publish_to: 'none'
+description: Example Serinus v3 application using serinus_serve_static.
+publish_to: none
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
+  sdk: '>=3.13.0 <4.0.0'
 
 dependencies:
-  serinus: ^1.0.0
-  serinus_serve_static: ^1.0.5
-  
+  serinus: ^3.0.0-dev.4
+  serinus_serve_static:
+    path: ../
+
+dependency_overrides:
+  serinus:
+    path: ../../serinus
+  serinus_contract:
+    path: ../../serinus_contract

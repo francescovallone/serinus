@@ -1,93 +1,196 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:serinus/serinus.dart';
 import 'package:serinus_config/serinus_config.dart';
+import 'package:serinus_test/serinus_test.dart';
 import 'package:test/test.dart';
 
-class TestRoute extends Route {
-  TestRoute({super.path = '/', super.method = HttpMethod.get});
+class DbConfig {
+  final String host;
+  final int port;
+  const DbConfig({required this.host, required this.port});
+}
+
+class FeatureGreeting {
+  final String message;
+  const FeatureGreeting(this.message);
+}
+
+class FeatureModule extends Module {
+  FeatureModule()
+    : super(
+        providers: [provideValue(const FeatureGreeting('enabled'))],
+        exports: [FeatureGreeting],
+      );
 }
 
 class MainController extends Controller {
   MainController() : super('/') {
-    on(TestRoute(), (context) async {
-      final configService = context.use<ConfigService>();
-      final value = configService.getOrThrow(context.query['key'] ?? 'TEST');
-      return value;
+    get('/', (HttpContext ctx) {
+      final configService = ctx.read<ConfigService>();
+      final key = ctx.query<String?>('key') ?? 'TEST';
+      return configService.getOrThrow<Object>(key).toString();
     });
-    on(TestRoute(path: '/null'), (context) async {
-      final configService = context.use<ConfigService>();
-      final value = configService.get(context.query['key'] ?? 'TEST');
-      return value ?? 'null';
+    get('/null', (HttpContext ctx) {
+      final configService = ctx.read<ConfigService>();
+      final key = ctx.query<String?>('key') ?? 'TEST';
+      return configService.get<Object>(key)?.toString() ?? 'null';
+    });
+    get('/db', (HttpContext ctx) {
+      final db = ctx.read<DbConfig>();
+      return '${db.host}:${db.port}';
+    });
+    get('/feature', (HttpContext ctx) {
+      return ctx.tryRead<FeatureGreeting>()?.message ?? 'disabled';
     });
   }
 }
 
 class MainModule extends Module {
-  MainModule()
+  MainModule({required List<ConfigSource> sources})
     : super(
         imports: [
-          ConfigModule(sources: [EnvFile('.env')]),
+          ConfigModule(
+            sources: sources,
+            isGlobal: true,
+            useInterpolation: true,
+            useSectionKeys: true,
+            extensions: [
+              (builder) {
+                builder.register<DbConfig>(
+                  'db',
+                  (ctx) => DbConfig(
+                    host: ctx.values['host']! as String,
+                    port: ctx.values['port']! as int,
+                  ),
+                );
+              },
+            ],
+          ),
+          ConditionalModule.registerWhenEnv(
+            module: FeatureModule(),
+            envVar: 'ENABLE_FEATURE',
+          ),
         ],
-        controllers: [MainController()],
+        controllers: [MainController.new],
       );
 }
 
 void main() {
-  SerinusApplication? app;
-
-  setUpAll(() async {
-    app = await serinus.createApplication(
-      entrypoint: MainModule(),
-      logLevels: {LogLevel.none},
-    );
-    await app?.serve();
-  });
-
-  test(
-    'when getting a Enviroment Variable with "getOrThrow" that exists, then the service will return it',
-    () async {
-      final client = HttpClient();
-      var request = await client.getUrl(
-        Uri.parse('http://localhost:3000?key=TEST'),
+  group('ConfigModule & ConfigService', () {
+    test('loads .env file source and resolves keys', () async {
+      final app = serinus.createTestApplication(
+        entrypoint: MainModule(
+          sources: const [
+            EnvFile('.env'),
+            MemoryConfigSource({'db.host': 'localhost', 'db.port': 5432}),
+          ],
+        ),
       );
-      var response = await request.close();
-      expect(response.statusCode, 200);
-      var body = await response.transform(utf8.decoder).join();
-      expect(body, 'Hello World!');
-    },
-  );
+      addTearDown(app.close);
 
-  test(
-    'when getting a Enviroment Variable with "getOrNull" that exists, then the service will return it',
-    () async {
-      final client = HttpClient();
-      var request = await client.getUrl(
-        Uri.parse('http://localhost:3000/null?key=TEST'),
+      (await app.get('/', queryParameters: {'key': 'TEST'}))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('Hello World!');
+
+      (await app.get('/null', queryParameters: {'key': 'TEST'}))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('Hello World!');
+
+      (await app.get('/null', queryParameters: {'key': 'MISSING'}))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('null');
+    });
+
+    test('supports WASM-safe sources, interpolation, sections, extensions, and ConditionalModule', () async {
+      final app = serinus.createTestApplication(
+        entrypoint: MainModule(
+          sources: const [
+            DotEnvStringSource('''
+# Comment
+export BASE_HOST=127.0.0.1
+db.host=\${BASE_HOST}
+db.port=5432
+ENABLE_FEATURE=true
+'''),
+          ],
+        ),
       );
-      var response = await request.close();
-      expect(response.statusCode, 200);
-      var body = await response.transform(utf8.decoder).join();
-      expect(body, 'Hello World!');
-    },
-  );
+      addTearDown(app.close);
 
-  test(
-    'when getting a Enviroment Variable with "getOrThrow" that not exists, then the service will return null',
-    () async {
-      final client = HttpClient();
-      var request = await client.getUrl(
-        Uri.parse('http://localhost:3000/null?key=TEST2'),
+      (await app.get('/db'))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('127.0.0.1:5432');
+
+      (await app.get('/feature'))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('enabled');
+    });
+
+    test('detects circular interpolation', () async {
+      await expectLater(
+        () => Config.load(
+          sources: const [
+            MemoryConfigSource({'A': r'${B}', 'B': r'${A}'}),
+          ],
+          useInterpolation: true,
+        ),
+        throwsA(isA<ConfigException>()),
       );
-      var response = await request.close();
-      expect(response.statusCode, 200);
-      var body = await response.transform(utf8.decoder).join();
-      expect(body, 'null');
-    },
-  );
+    });
 
-  tearDownAll(() async {
-    await app?.close();
+    test('ConfigModule.typed validates schema, provides T via DI, and aggregates all errors', () async {
+      final schema = ConfigSchema<({int port, Uri apiUrl, bool debug, String env})>(
+        fields: [
+          ConfigField.integer('PORT', min: 1, max: 65535),
+          ConfigField.uri('API_URL', allowedSchemes: const ['https']),
+          ConfigField.boolean('DEBUG', defaultValue: false),
+          ConfigField.string('ENV', oneOf: const ['dev', 'prod']),
+        ],
+        build: (v) => (
+          port: v.require<int>('PORT'),
+          apiUrl: v.require<Uri>('API_URL'),
+          debug: v.require<bool>('DEBUG'),
+          env: v.require<String>('ENV'),
+        ),
+      );
+
+      // Valid boot
+      final validApp = serinus.createTestApplication(
+        entrypoint: Module(
+          imports: [
+            ConfigModule.typed(
+              schema: schema,
+              sources: [
+                LoaderConfigSource(
+                  () async => const {
+                    'PORT': '8080',
+                    'API_URL': 'https://api.serinus.app',
+                    'ENV': 'prod',
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      await validApp.initialize();
+      addTearDown(validApp.close);
+      final typed = validApp.read<({int port, Uri apiUrl, bool debug, String env})>();
+      expect(typed.port, 8080);
+      expect(typed.apiUrl.host, 'api.serinus.app');
+      expect(typed.debug, isFalse);
+      expect(typed.env, 'prod');
+
+      // Invalid boot aggregates every failing field at once
+      expect(
+        () => schema.parse(const {'PORT': '99999', 'API_URL': 'http://bad'}),
+        throwsA(
+          isA<ConfigValidationException>().having(
+            (e) => e.issues.map((i) => i.path).toList(),
+            'issue paths',
+            ['PORT', 'API_URL', 'ENV'],
+          ),
+        ),
+      );
+    });
   });
 }

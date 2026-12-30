@@ -1,6 +1,6 @@
 name: serinus_microservices
-description: Microservice transporters and clients for Serinus framework.
-version: 1.0.0
+description: Microservice transporters and clients for Serinus v3 with WASM-compatible in-memory transport, framed TCP, and gRPC.
+version: 2.0.0-dev.1
 repository: https://github.com/francescovallone/serinus
 homepage: https://serinus.app
 documentation: https://serinus.app/microservices/
@@ -12,17 +12,17 @@ topics:
   - transporters
 
 environment:
-  sdk: '>=3.9.0 <4.0.0'
+  sdk: '>=3.13.0 <4.0.0'
 
 resolution: workspace
 
 dependencies:
-  serinus: ^2.1.0
   grpc: ^5.1.0
+  meta: ^1.19.0
   protobuf: ^6.0.0
+  serinus: ^3.0.0-dev.4
 
 dev_dependencies:
-  lints: ^6.0.0
-  test: ^1.26.3
-  serinus_lint: ^0.1.0
-  
+  lints: ^6.1.0
+  serinus_lint: ^0.2.0-dev.1
+  test: ^1.34.0

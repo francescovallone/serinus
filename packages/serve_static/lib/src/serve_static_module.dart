@@ -1,54 +1,111 @@
 import 'package:serinus/serinus.dart';
 
 import 'serve_static_controller.dart';
+import 'static_asset.dart';
+import 'store_stub.dart' if (dart.library.io) 'store_io.dart' as platform_store;
 
-/// This module is a representation of the entrypoint of your plugin.
-/// It is the main class that will be used to register your plugin with the application.
-///
-/// This module should extend the [Module] class and override the [registerAsync] method.
-///
-/// You can also use the constructor to initialize any dependencies that your plugin may have.
+/// Serinus v3 module for serving static files and assets from the filesystem
+/// (on `dart:io`) or from any WASM-compatible [StaticAssetStore] (such as
+/// [MemoryAssetStore]).
 class ServeStaticModule extends Module {
-  /// The [rootPath] property contains the root path used to serve files.
-  final String rootPath;
-
-  /// The [renderPath] property contains the path used to render files.
-  final String renderPath;
-
-  /// The [serveRoot] property contains the root path to serve files from.
+  /// Mount URL prefix (e.g. `'/public'` or `'/'`).
   final String serveRoot;
 
-  /// The [exclude] property contains the excluded paths of the controller.
-  final List<String> exclude;
+  /// Backing [StaticAssetStore] serving assets.
+  final StaticAssetStore store;
 
-  /// The [extensions] property contains the extensions whitelist of the controller.
-  final List<String> extensions;
-
-  /// The [index] property contains the index files of the controller.
-  final List<String> index;
-
-  /// The [redirect] property indicates whether to redirect to index files or not.
-  final bool redirect;
-
-  /// The [ServeStaticModule] constructor is used to create a new instance of the [ServeStaticModule] class.
-  ServeStaticModule({
-    this.rootPath = '/public',
-    this.renderPath = '*',
-    this.serveRoot = '',
-    this.exclude = const [],
-    this.extensions = const [],
-    this.index = const ['index.html'],
-    this.redirect = true,
+  ServeStaticModule._({
+    required this.serveRoot,
+    required this.store,
+    required List<String> exclude,
+    required List<String> extensions,
+    required List<String> index,
+    required String? fallbackIndex,
+    required DotfilesPolicy dotfiles,
+    required ServeStaticOptions options,
+    super.moduleKey,
   }) : super(
          controllers: [
            ServeStaticController(
-             rootPath,
-             routePath: '/$renderPath$serveRoot',
+             serveRoot,
+             store: store,
              exclude: exclude,
              extensions: extensions,
-             redirect: redirect,
              index: index,
+             fallbackIndex: fallbackIndex,
+             dotfiles: dotfiles,
+             options: options,
            ),
          ],
        );
+
+  /// Creates a [ServeStaticModule] serving from [store] or, when [store] is
+  /// omitted on `dart:io`, from [rootDirectory] on disk (defaults to `'public'`).
+  factory ServeStaticModule({
+    String rootDirectory = 'public',
+    String serveRoot = '/public',
+    StaticAssetStore? store,
+    List<String> exclude = const [],
+    List<String> extensions = const [],
+    List<String> index = const ['index.html'],
+    String? fallbackIndex,
+    DotfilesPolicy dotfiles = DotfilesPolicy.ignore,
+    bool enableETag = true,
+    bool enableRanges = true,
+    Duration? maxAge,
+    bool immutable = false,
+    String? cacheControl,
+    Headers defaultHeaders = Headers.empty,
+    Object? moduleKey,
+  }) => ServeStaticModule._(
+    serveRoot: serveRoot,
+    store: store ?? platform_store.createDefaultAssetStore(rootDirectory),
+    exclude: exclude,
+    extensions: extensions,
+    index: index,
+    fallbackIndex: fallbackIndex,
+    dotfiles: dotfiles,
+    options: ServeStaticOptions(
+      enableETag: enableETag,
+      enableRanges: enableRanges,
+      maxAge: maxAge,
+      immutable: immutable,
+      cacheControl: cacheControl,
+      defaultHeaders: defaultHeaders,
+    ),
+    moduleKey: moduleKey,
+  );
+
+  /// Convenience factory for WASM, Edge Workers, and in-memory asset bundles.
+  factory ServeStaticModule.memory(
+    Map<String, Object> assets, {
+    String serveRoot = '/public',
+    List<String> exclude = const [],
+    List<String> extensions = const [],
+    List<String> index = const ['index.html'],
+    String? fallbackIndex,
+    DotfilesPolicy dotfiles = DotfilesPolicy.ignore,
+    bool enableETag = true,
+    bool enableRanges = true,
+    Duration? maxAge,
+    bool immutable = false,
+    String? cacheControl,
+    Headers defaultHeaders = Headers.empty,
+    Object? moduleKey,
+  }) => ServeStaticModule(
+    serveRoot: serveRoot,
+    store: MemoryAssetStore.fromMap(assets),
+    exclude: exclude,
+    extensions: extensions,
+    index: index,
+    fallbackIndex: fallbackIndex,
+    dotfiles: dotfiles,
+    enableETag: enableETag,
+    enableRanges: enableRanges,
+    maxAge: maxAge,
+    immutable: immutable,
+    cacheControl: cacheControl,
+    defaultHeaders: defaultHeaders,
+    moduleKey: moduleKey,
+  );
 }

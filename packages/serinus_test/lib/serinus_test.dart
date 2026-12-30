@@ -1,1040 +1,592 @@
+/// Zero-socket, 100% transport-agnostic testing utilities for Serinus v3.
+///
+/// Built directly on top of [InMemoryHttpEngine] with zero `dart:io` imports so
+/// tests execute identically across Dart VM, Native AOT, JS, and WebAssembly.
+library;
+
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:mime/mime.dart';
 import 'package:serinus/serinus.dart';
 import 'package:test/test.dart';
 
-class TestHeaders implements HttpHeaders {
-  TestHeaders(
-    this._headers, {
-    this.chunkedTransferEncoding = false,
-    this.contentLength = 0,
-    this.contentType,
-    this.date,
-    this.expires,
-    this.host,
-    this.ifModifiedSince,
-    this.persistentConnection = true,
-    this.port,
-  });
+/// Wraps an [InMemoryResponse] with ergonomic `package:test` assertions.
+final class TestResponse {
+  /// The underlying transport-agnostic [InMemoryResponse].
+  final InMemoryResponse raw;
 
-  TestHeaders.fromFlatMap(Map<String, String> headers)
-    : _headers = headers.map(
-        (key, value) => MapEntry(
-          key.toLowerCase(),
-          value.split(',').map((e) => e.trim()).toList(),
-        ),
-      ),
-      chunkedTransferEncoding = false,
-      contentLength = 0,
-      persistentConnection = true;
+  const TestResponse(this.raw);
 
-  final Map<String, List<String>> _headers;
+  /// The HTTP [StatusCode].
+  StatusCode get status => raw.status;
 
-  @override
-  bool chunkedTransferEncoding;
+  /// The numeric HTTP status code.
+  int get statusCode => raw.status.code;
 
-  @override
-  int contentLength;
+  /// Immutable multi-value response headers.
+  Headers get headers => raw.headers;
 
-  @override
-  ContentType? contentType;
+  /// Flat map of first header values (lowercased keys).
+  Map<String, String> get headersMap => {
+    for (final name in raw.headers.names) name: raw.headers[name]!,
+  };
 
-  @override
-  DateTime? date;
+  /// All `Set-Cookie` header values emitted by the response.
+  List<String> get setCookies => raw.headers.all(HeaderNames.setCookie);
 
-  @override
-  DateTime? expires;
+  /// Parsed `Content-Type` header, if present.
+  MediaType? get contentType => raw.headers.contentType;
 
-  @override
-  String? host;
+  /// Raw response body bytes.
+  Uint8List get bodyBytes => raw.bodyBytes;
 
-  @override
-  DateTime? ifModifiedSince;
-
-  @override
-  bool persistentConnection;
-
-  @override
-  int? port;
-
-  @override
-  List<String>? operator [](String name) {
-    return _headers[name.toLowerCase()];
-  }
-
-  @override
-  void add(String name, Object value, {bool preserveHeaderCase = false}) {
-    final values = _headers.putIfAbsent(name.toLowerCase(), () => <String>[]);
-    values.add(value.toString());
-  }
-
-  @override
-  void clear() {
-    _headers.clear();
-  }
-
-  @override
-  void forEach(void Function(String name, List<String> values) action) {
-    _headers.forEach(action);
-  }
-
-  @override
-  void noFolding(String name) {
-    // No-op for test implementation
-  }
-
-  @override
-  void remove(String name, Object value) {
-    final values = _headers[name.toLowerCase()];
-    values?.remove(value.toString());
-  }
-
-  @override
-  void removeAll(String name) {
-    _headers.remove(name.toLowerCase());
-  }
-
-  @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {
-    _headers[name.toLowerCase()] = [value.toString()];
-  }
-
-  @override
-  String? value(String name) {
-    final values = _headers[name.toLowerCase()];
-    if (values == null || values.isEmpty) {
-      return null;
-    }
-    if (values.length > 1) {
-      throw HttpException('Multiple values for header $name');
-    }
-    return values.first;
-  }
-}
-
-class TestHttpSession extends MapBase<dynamic, dynamic> implements HttpSession {
-  TestHttpSession() : _id = 'test-session-${_counter++}';
-
-  static int _counter = 0;
-
-  final String _id;
-  final Map<dynamic, dynamic> _store = {};
-  bool _destroyed = false;
-  bool _isNew = true;
-  DateTime _lastSeen = DateTime.now();
-  void Function()? _timeout;
-
-  void _touch() {
-    _lastSeen = DateTime.now();
-    _isNew = false;
-  }
-
-  @override
-  String get id => _id;
-
-  @override
-  bool get isNew => !_destroyed && _isNew;
-
-  DateTime get lastSeen => _lastSeen;
-
-  @override
-  void destroy() {
-    if (_destroyed) {
-      return;
-    }
-    _destroyed = true;
-    _store.clear();
-  }
-
-  @override
-  set onTimeout(void Function()? callback) {
-    _timeout = callback;
-  }
-
-  void triggerTimeout() {
-    _timeout?.call();
-  }
-
-  @override
-  dynamic operator [](Object? key) {
-    _touch();
-    return _store[key];
-  }
-
-  @override
-  void operator []=(dynamic key, dynamic value) {
-    _touch();
-    _store[key] = value;
-  }
-
-  @override
-  void clear() {
-    _touch();
-    _store.clear();
-  }
-
-  @override
-  Iterable<dynamic> get keys => _store.keys;
-
-  @override
-  dynamic remove(Object? key) {
-    _touch();
-    return _store.remove(key);
-  }
-
-  @override
-  String toString() => 'TestHttpSession id:$id $_store';
-}
-
-class TestRequest extends IncomingMessage {
-  TestRequest({
-    required String method,
-    required Uri uri,
-    required SerinusHeaders headers,
-    required Uint8List bodyBytes,
-    required List<Cookie> cookies,
-    required ContentType contentType,
-    required String host,
-    required int port,
-    Session? session,
-  }) : _method = method.toUpperCase(),
-       _requestedUri = uri,
-       _headers = headers,
-       _bodyBytes = bodyBytes,
-       _cookies = List<Cookie>.unmodifiable(cookies),
-       _contentType = contentType,
-       _host = host,
-       _port = port,
-       _session = session ?? Session(TestHttpSession()),
-       _id = 'test-request-${_counter++}';
-
-  static int _counter = 0;
-
-  final String _method;
-  final Uri _requestedUri;
-  final SerinusHeaders _headers;
-  final Uint8List _bodyBytes;
-  final List<Cookie> _cookies;
-  final ContentType _contentType;
-  final String _host;
-  final int _port;
-  final Session _session;
-  final String _id;
-  String? _bodyCache;
-  dynamic _jsonCache;
-  String? _webSocketKey;
-
-  @override
-  String get id => _id;
-
-  @override
-  String get path => _requestedUri.path;
-
-  @override
-  Uri get uri => Uri(path: _requestedUri.path, query: _requestedUri.query);
-
-  @override
-  String get method => _method;
-
-  @override
-  SerinusHeaders get headers => _headers;
-
-  @override
-  Map<String, String> get queryParameters => _requestedUri.queryParameters;
-
-  @override
-  Session get session => _session;
-
-  @override
-  HttpConnectionInfo? get clientInfo => null;
-
-  @override
-  ContentType get contentType => _contentType;
-
-  @override
-  String get host => _host;
-
-  @override
-  String get hostname => _host;
-
-  @override
-  List<Cookie> get cookies => _cookies;
-
-  @override
-  int get port => _port;
-
-  @override
-  List<String> get segments => _requestedUri.pathSegments;
-
-  @override
-  String body() {
-    _bodyCache ??= utf8.decode(_bodyBytes);
-    return _bodyCache!;
-  }
-
-  @override
-  dynamic json() {
-    if (_bodyBytes.isEmpty) {
-      return null;
-    }
-    _jsonCache ??= jsonDecode(utf8.decode(_bodyBytes));
-    return _jsonCache;
-  }
-
-  @override
-  Future<Uint8List> bytes() async {
-    return Uint8List.fromList(_bodyBytes);
-  }
-
-  @override
-  Stream<List<int>> stream() {
-    if (_bodyBytes.isEmpty) {
-      return const Stream<List<int>>.empty();
-    }
-    return Stream<List<int>>.fromIterable([List<int>.from(_bodyBytes)]);
-  }
-
-  @override
-  Future<FormData> formData({
-    Future<void> Function(MimeMultipart part)? onPart,
-  }) async {
-    if (_contentType.isUrlEncoded) {
-      return FormData.parseUrlEncoded(body());
-    }
-    if (_contentType.isMultipart) {
-      throw UnsupportedError(
-        'Multipart form data is not supported by SerinusTestApplication.',
-      );
-    }
-    throw BadRequestException(
-      'The content type is not supported for form data',
-    );
-  }
-
-  @override
-  DateTime? get ifModifiedSince {
-    if (ifModifiedSinceCache != null) {
-      return ifModifiedSinceCache;
-    }
-    final value = _headers['if-modified-since'];
-    if (value == null) {
-      return null;
-    }
-    try {
-      ifModifiedSinceCache = HttpDate.parse(value);
-    } catch (_) {
-      ifModifiedSinceCache = null;
-    }
-    return ifModifiedSinceCache;
-  }
-
-  @override
-  int get contentLength => _bodyBytes.length;
-
-  @override
-  bool get isWebSocket {
-    if (_method != 'GET') {
-      return false;
-    }
-    final connection = _headers['connection'];
-    if (connection == null) {
-      return false;
-    }
-    final tokens = connection
-        .toLowerCase()
-        .split(',')
-        .map((token) => token.trim());
-    if (!tokens.contains('upgrade')) {
-      return false;
-    }
-    final upgrade = _headers['upgrade'];
-    if (upgrade == null || upgrade.toLowerCase() != 'websocket') {
-      return false;
-    }
-    _webSocketKey = _headers['sec-websocket-key'];
-    return _webSocketKey != null && _webSocketKey!.isNotEmpty;
-  }
-
-  @override
-  String get webSocketKey => _webSocketKey ?? '';
-
-  @override
-  bool get fresh => true;
-
-  @override
-  Uri get requestedUri => _requestedUri;
-}
-
-class TestResponse
-    extends OutgoingMessage<StreamController<List<int>>, SerinusHeaders> {
-  TestResponse({required this.preserveHeaderCase, String? poweredByHeader})
-    : _headers = SerinusHeaders(TestHeaders({})),
-      _cookies = <Cookie>[],
-      _poweredByHeader = poweredByHeader,
-      _builder = BytesBuilder(),
-      super(StreamController<List<int>>.broadcast(sync: true)) {
-    if (poweredByHeader != null) {
-      _headers.addAll({'x-powered-by': poweredByHeader});
-    }
-  }
-
-  final bool preserveHeaderCase;
-  final BytesBuilder _builder;
-  final SerinusHeaders _headers;
-  final List<Cookie> _cookies;
-  final String? _poweredByHeader;
-  bool _isClosed = false;
-  int _statusCode = HttpStatus.ok;
-  Redirect? _redirect;
-  ContentType? _contentType;
-
-  bool get hasRedirect => _redirect != null;
-
-  Redirect? get redirectInfo => _redirect;
-
-  @override
-  int get statusCode => _statusCode;
-
-  ContentType? get resolvedContentType => _contentType;
-
-  Map<String, String> get headersMap => _headers.asMap();
-
-  Uint8List get bodyBytes => _builder.toBytes();
-
+  /// Decodes the response body as text (UTF-8 by default).
   String bodyAsString([Encoding encoding = utf8]) {
-    if (_builder.isEmpty) {
-      return '';
-    }
-    return encoding.decode(bodyBytes);
+    if (bodyBytes.isEmpty) return '';
+    return identical(encoding, utf8) ? raw.bodyText : encoding.decode(bodyBytes);
   }
 
-  dynamic bodyAsJson([Encoding encoding = utf8]) {
-    if (_builder.isEmpty) {
-      return null;
-    }
-    return json.decode(bodyAsString(encoding));
+  /// Decodes the response body as JSON, returning `null` if empty.
+  Object? bodyAsJson([Encoding encoding = utf8]) {
+    if (bodyBytes.isEmpty) return null;
+    return identical(encoding, utf8)
+        ? raw.bodyJson
+        : json.decode(encoding.decode(bodyBytes));
   }
 
-  @override
-  bool get isClosed => _isClosed;
-
-  @override
-  Future<Socket> detachSocket({bool writeHeaders = false}) {
-    throw UnsupportedError('Detach socket is not available in tests');
-  }
-
-  @override
-  Future<void> flushAndClose() async {
-    if (_isClosed) {
-      return;
-    }
-    if (!original.isClosed) {
-      await original.close();
-    }
-    _isClosed = true;
-  }
-
-  @override
-  SerinusHeaders get currentHeaders => _headers;
-
-  @override
-  List<Cookie> get cookies => _cookies;
-
-  @override
-  void addStream(Stream<List<int>> stream, {bool close = true}) {
-    stream.listen(
-      (chunk) {
-        _builder.add(chunk);
-        original.add(List<int>.from(chunk));
-      },
-      onDone: () {
-        if (close) {
-          _close();
-        }
-      },
-    );
-  }
-
-  @override
-  void contentType(ContentType contentType, {bool preserveHeaderCase = true}) {
-    _contentType = contentType;
-    headers({
-      HttpHeaders.contentTypeHeader: contentType.toString(),
-    }, preserveHeaderCase: preserveHeaderCase);
-  }
-
-  @override
-  void headers(Map<String, String> headers, {bool preserveHeaderCase = true}) {
-    if (!_headers.containsKey('x-powered-by') && _poweredByHeader != null) {
-      _headers.addAll({'x-powered-by': _poweredByHeader});
-    }
-    _headers.addAll(headers);
-  }
-
-  void expectHttpException(SerinusException exception, {bool strict = false}) {
+  /// Asserts that the response has [expected] [StatusCode].
+  TestResponse expectStatus(StatusCode expected) {
     expect(
       statusCode,
-      exception.statusCode,
-      reason:
-          'Expected status code ${exception.statusCode} but found $statusCode',
+      expected.code,
+      reason: 'Expected status ${expected.code} (${expected.reasonPhrase}) '
+          'but found $statusCode (${status.reasonPhrase}). Body: ${bodyAsString()}',
     );
-    if (strict) {
-      expect(
-        bodyAsJson()['message'],
-        exception.message,
-        reason: 'Expected response body is not "${exception.message}"',
-      );
-    }
+    return this;
   }
 
-  void expectStatusCode(int statusCode) {
+  /// Asserts that the response has numeric [expected] status code.
+  TestResponse expectStatusCode(int expected) {
     expect(
-      this.statusCode,
       statusCode,
-      reason: 'Expected status code $statusCode but found ${this.statusCode}',
+      expected,
+      reason: 'Expected status code $expected but found $statusCode. '
+          'Body: ${bodyAsString()}',
     );
+    return this;
   }
 
-  void expectJsonBody(dynamic expectedBody, {Encoding encoding = utf8}) {
-    final actualBody = bodyAsJson(encoding);
+  /// Asserts that response header [name] matches [matcher].
+  TestResponse expectHeader(String name, Object? matcher) {
     expect(
-      actualBody,
+      headers[name],
+      matcher,
+      reason: 'Expected header "$name" to match $matcher, '
+          'found "${headers[name]}".',
+    );
+    return this;
+  }
+
+  /// Asserts that response header [name] is absent.
+  TestResponse expectNoHeader(String name) {
+    expect(
+      headers.contains(name),
+      isFalse,
+      reason: 'Expected header "$name" to be absent, found "${headers[name]}".',
+    );
+    return this;
+  }
+
+  /// Asserts that a `Set-Cookie` header for [name] was sent, optionally
+  /// matching its cookie value against [valueMatcher].
+  TestResponse expectCookie(String name, [Object? valueMatcher]) {
+    final prefix = '$name=';
+    final match = setCookies.where((c) => c.startsWith(prefix)).firstOrNull;
+    expect(
+      match,
+      isNotNull,
+      reason: 'Expected Set-Cookie for "$name", found: $setCookies',
+    );
+    if (valueMatcher != null && match != null) {
+      final rest = match.substring(prefix.length);
+      final semi = rest.indexOf(';');
+      final cookieValue = semi == -1 ? rest : rest.substring(0, semi);
+      expect(cookieValue, valueMatcher);
+    }
+    return this;
+  }
+
+  /// Asserts that the response body is empty.
+  TestResponse expectEmptyBody() {
+    expect(
+      bodyBytes,
+      isEmpty,
+      reason: 'Expected empty body, found ${bodyBytes.length} bytes: '
+          '"${bodyAsString()}"',
+    );
+    return this;
+  }
+
+  /// Asserts that the decoded JSON body matches [expectedBody].
+  TestResponse expectJsonBody(Object? expectedBody, {Encoding encoding = utf8}) {
+    expect(
+      bodyAsJson(encoding),
       expectedBody,
-      reason: 'Expected response body is not $expectedBody',
+      reason: 'JSON body mismatch.',
     );
+    return this;
   }
 
-  void expectStringBody(
+  /// Asserts that the decoded text body equals (or contains when `exact: false`)
+  /// [expectedBody].
+  TestResponse expectStringBody(
     String expectedBody, {
     Encoding encoding = utf8,
     bool exact = true,
   }) {
     final actualBody = bodyAsString(encoding);
-    if (exact) {
+    expect(
+      actualBody,
+      exact ? equals(expectedBody) : contains(expectedBody),
+      reason: exact
+          ? 'Expected body "$expectedBody", found "$actualBody".'
+          : 'Expected body to contain "$expectedBody", found "$actualBody".',
+    );
+    return this;
+  }
+
+  /// Asserts that the response corresponds to [exception] (RFC 9457 Problem
+  /// Details). When [strict] is `true`, also asserts `detail == exception.message`.
+  TestResponse expectHttpException(
+    HttpException exception, {
+    bool strict = false,
+  }) {
+    expectStatus(exception.status);
+    if (strict) {
+      final decoded = bodyAsJson();
+      expect(decoded, isA<Map<String, Object?>>());
+      final map = decoded! as Map<String, Object?>;
       expect(
-        actualBody,
-        expectedBody,
-        reason: 'Expected response body is not "$expectedBody"',
-      );
-    } else {
-      expect(
-        actualBody,
-        contains(expectedBody),
-        reason: 'Expected response body to contain "$expectedBody"',
+        map['detail'],
+        exception.message,
+        reason: 'Expected problem detail "${exception.message}", '
+            'found "${map['detail']}".',
       );
     }
+    return this;
   }
 
-  @override
-  Future<void> redirect(Redirect redirect) async {
-    _redirect = redirect;
-    status(redirect.statusCode);
-    headers({
-      HttpHeaders.locationHeader: redirect.location,
-    }, preserveHeaderCase: preserveHeaderCase);
-    _close();
-  }
-
-  @override
-  void send([List<int> data = const []]) {
-    if (data.isNotEmpty) {
-      _builder.add(data);
-      original.add(List<int>.from(data));
-    }
-    _close();
-  }
-
-  @override
-  void status(int statusCode) {
-    _statusCode = statusCode;
-  }
-
-  @override
-  void write(String data) {
-    final bytes = utf8.encode(data);
-    _builder.add(bytes);
-    original.add(bytes);
-  }
-
-  void _close() {
-    if (_isClosed) {
-      return;
-    }
-    _isClosed = true;
-    if (!original.isClosed) {
-      original.close();
-    }
-  }
-
-  @override
-  void header(String key, String value, {bool preserveHeaderCase = true}) {
-    _headers[preserveHeaderCase ? key : key.toLowerCase()] = value;
+  /// Asserts RFC 9457 `application/problem+json` response fields.
+  TestResponse expectProblemDetails({
+    required StatusCode status,
+    String? type,
+    String? title,
+    Object? detail,
+  }) {
+    expectStatus(status);
+    expect(
+      contentType?.mimeType,
+      MediaType.problemJson.mimeType,
+      reason: 'Expected application/problem+json content type.',
+    );
+    final decoded = bodyAsJson();
+    expect(decoded, isA<Map<String, Object?>>());
+    final map = decoded! as Map<String, Object?>;
+    expect(map['status'], status.code);
+    if (type != null) expect(map['type'], type);
+    if (title != null) expect(map['title'], title);
+    if (detail != null) expect(map['detail'], detail);
+    return this;
   }
 }
 
-class SerinusTestHttpAdapter
-    extends HttpAdapter<void, TestRequest, TestResponse> {
-  SerinusTestHttpAdapter({
-    required super.host,
-    required super.port,
-    required super.poweredByHeader,
-    super.preserveHeaderCase,
-    super.notFoundHandler,
-    super.rawBody,
-  });
+/// Zero-socket test harness wrapping a [SerinusApplication] backed by
+/// [InMemoryHttpEngine].
+final class SerinusTestApplication {
+  /// The underlying [SerinusApplication].
+  final SerinusApplication app;
 
-  RequestCallback<TestRequest, TestResponse>? _handler;
-  bool get hasHandler => _handler != null;
+  /// The in-memory [HttpEngine] dispatching requests directly to [app].
+  final InMemoryHttpEngine engine;
 
-  @override
-  String get name => 'http';
-
-  @override
-  bool get isOpen => true;
-
-  @override
-  Future<void> init(ApplicationConfig config) async {}
-
-  @override
-  Future<void> close() async {
-    _handler = null;
-  }
-
-  @override
-  Future<void> listen({
-    required RequestCallback<TestRequest, TestResponse> onRequest,
-    ErrorHandler? onError,
-  }) async {
-    _handler = onRequest;
-  }
-
-  @override
-  Future<void> redirect(
-    TestResponse response,
-    Redirect redirect,
-    ResponseContext properties,
-  ) async {
-    response.headers(
-      properties.headers,
-      preserveHeaderCase: preserveHeaderCase,
-    );
-    response.cookies.addAll(properties.cookies);
-    await response.redirect(redirect);
-  }
-
-  @override
-  Future<void> render(
-    TestResponse response,
-    View view,
-    ResponseContext properties,
-  ) async {
-    if (viewEngine == null) {
-      throw StateError('ViewEngine is required to render views');
-    }
-    response.headers(
-      properties.headers,
-      preserveHeaderCase: preserveHeaderCase,
-    );
-    response.cookies.addAll(properties.cookies);
-    final rendered = await viewEngine!.render(view);
-    response.contentType(
-      properties.contentType ?? ContentType.html,
-      preserveHeaderCase: preserveHeaderCase,
-    );
-    response.headers({
-      HttpHeaders.contentLengthHeader: rendered.length.toString(),
-    }, preserveHeaderCase: preserveHeaderCase);
-    response.status(properties.statusCode);
-    response.send(Uint8List.fromList(utf8.encode(rendered)));
-  }
-
-  @override
-  Future<void> reply(
-    TestResponse response,
-    TestRequest request,
-    WrappedResponse body,
-    ResponseContext properties,
-  ) async {
-    response.headers(
-      properties.headers,
-      preserveHeaderCase: preserveHeaderCase,
-    );
-    response.cookies.addAll(properties.cookies);
-    final data = body.toBytes();
-    response.contentType(
-      properties.contentType ?? ContentType.text,
-      preserveHeaderCase: preserveHeaderCase,
-    );
-    final length = properties.contentLength ?? data.length;
-    response.headers({
-      HttpHeaders.contentLengthHeader: length.toString(),
-    }, preserveHeaderCase: preserveHeaderCase);
-    response.status(properties.statusCode);
-    if (data.isEmpty) {
-      response.send();
-    } else {
-      response.send(data);
-    }
-  }
-
-  Future<TestResponse> dispatch(TestRequest request) async {
-    final handler = _handler;
-    if (handler == null) {
-      throw StateError('Call serve() before dispatching requests');
-    }
-    final response = TestResponse(
-      preserveHeaderCase: preserveHeaderCase,
-      poweredByHeader: poweredByHeader,
-    );
-    await handler(request, response);
-    if (!response.isClosed) {
-      await response.flushAndClose();
-    }
-    return response;
-  }
-}
-
-class SerinusTestApplication extends SerinusApplication {
-  SerinusTestApplication({
-    required super.entrypoint,
-    required super.config,
-    super.levels,
-    super.logger,
-  });
+  /// Default `Host` header sent on synthetic requests.
+  final String defaultHost;
 
   bool _served = false;
 
-  SerinusTestHttpAdapter get _adapter =>
-      config.serverAdapter as SerinusTestHttpAdapter;
+  SerinusTestApplication({
+    required this.app,
+    required this.engine,
+    this.defaultHost = 'localhost',
+  });
 
-  @override
+  DiContainer get container => app.container;
+  ModuleScope get rootScope => app.rootScope;
+  List<RegisteredRoute> get routes => app.routes;
+  bool get isInitialized => app.isInitialized;
+  bool get isRunning => app.isRunning;
+
+  /// Delegates global pipeline registration before [initialize]/[serve].
+  void use(Object component) => app.use(component);
+  void useMiddleware(MiddlewareFn middleware) => app.useMiddleware(middleware);
+  void useGuard(Guard guard) => app.useGuard(guard);
+  void useInterceptor(Interceptor interceptor) => app.useInterceptor(interceptor);
+  void useHook(Hook hook) => app.useHook(hook);
+  void useExceptionFilter(ExceptionFilter<Object> filter) =>
+      app.useExceptionFilter(filter);
+  void useTracer(Tracer tracer) => app.useTracer(tracer);
+
+  Future<void> initialize() => app.initialize();
+
   Future<void> serve() async {
-    if (_served) {
-      return;
-    }
-    await super.serve();
+    if (_served) return;
+    await app.serve();
     _served = true;
   }
 
+  Future<void> close() async {
+    _served = false;
+    await app.close();
+  }
+
+  /// Resolves a singleton provider by [Type] from the root module scope.
+  T read<T extends Object>() => app.read<T>();
+
+  /// Resolves a provider by [InjectionKey] / [Token].
+  T readKey<T>(InjectionKey<T> key) => app.readKey<T>(key);
+
+  /// Resolves a provider by [Type], returning `null` if not registered.
+  T? tryRead<T extends Object>() => app.rootScope.tryRead<T>();
+
+  /// v2-compatible alias for [tryRead<T>()].
+  T? getProvider<T extends Object>() => tryRead<T>();
+
+  /// Dispatches a synthetic HTTP request through the full Serinus v3 pipeline.
   Future<TestResponse> request(
-    String method,
+    HttpMethod method,
     String path, {
     Map<String, String>? headers,
-    Map<String, String>? queryParameters,
-    dynamic body,
-    ContentType? contentType,
+    Headers? rawHeaders,
+    Map<String, Object?>? queryParameters,
+    Object? body,
+    MediaType? contentType,
     Encoding encoding = utf8,
-    List<Cookie>? cookies,
+    List<HttpCookie>? cookies,
+    AbortSignal? signal,
+    ConnectionInfo connectionInfo = const ConnectionInfo(),
   }) async {
-    if (!_adapter.hasHandler) {
+    if (!_served) {
       await serve();
     }
+
     final uri = _resolveUri(path, queryParameters);
-    final normalizedHeaders = <String, String>{
-      HttpHeaders.hostHeader: '${config.host}:${config.port}',
-      if (headers != null) ...headers,
-    };
-    final cookiesList = cookies ?? const <Cookie>[];
-    final cookieHeader = _formatCookies(cookiesList);
-    if (cookieHeader != null) {
-      normalizedHeaders[HttpHeaders.cookieHeader] = cookieHeader;
+    final mutableHeaders = rawHeaders != null
+        ? rawHeaders.toMutable()
+        : MutableHeaders();
+    if (headers != null) {
+      headers.forEach(mutableHeaders.set);
     }
-    final resolvedBytes = await _encodeBody(body, encoding);
-    final resolvedContentType = _resolveContentType(
-      contentType,
-      normalizedHeaders,
-      body,
-      encoding,
-    );
-    if (resolvedBytes.isNotEmpty) {
-      normalizedHeaders.putIfAbsent(
-        HttpHeaders.contentLengthHeader,
-        () => resolvedBytes.length.toString(),
+    mutableHeaders.setIfAbsent(HeaderNames.host, defaultHost);
+
+    if (cookies != null && cookies.isNotEmpty) {
+      final formatted = cookies.map((c) => '${c.name}=${c.value}').join('; ');
+      final existing = mutableHeaders[HeaderNames.cookie];
+      mutableHeaders.set(
+        HeaderNames.cookie,
+        existing == null || existing.isEmpty ? formatted : '$existing; $formatted',
       );
     }
-    if (!normalizedHeaders.containsKey(HttpHeaders.contentTypeHeader) &&
-        resolvedContentType != null) {
-      normalizedHeaders[HttpHeaders.contentTypeHeader] = resolvedContentType
-          .toString();
+
+    final (requestBody, inferredType) = await _buildBody(
+      body,
+      encoding,
+      mutableHeaders,
+    );
+
+    final effectiveType = contentType ?? inferredType;
+    if (effectiveType != null) {
+      mutableHeaders.setIfAbsent(
+        HeaderNames.contentType,
+        effectiveType.toHeaderValue(),
+      );
     }
-    final requestHeaders = TestHeaders.fromFlatMap(normalizedHeaders);
-    final request = TestRequest(
+
+    final immutableHeaders = mutableHeaders.toImmutable();
+    final req = Request(
       method: method,
       uri: uri,
-      headers: SerinusHeaders(requestHeaders),
-      bodyBytes: resolvedBytes,
-      cookies: cookiesList,
-      contentType:
-          resolvedContentType ?? ContentType('text', 'plain', charset: 'utf-8'),
-      host: config.host,
-      port: config.port,
+      headers: immutableHeaders,
+      body: requestBody ?? RequestBody.empty(headers: immutableHeaders),
+      connectionInfo: connectionInfo,
+      signal: signal,
     );
-    return _adapter.dispatch(request);
+
+    final res = await engine.dispatch(req);
+    return TestResponse(res);
   }
 
   Future<TestResponse> get(
     String path, {
     Map<String, String>? headers,
-    Map<String, String>? queryParameters,
-    List<Cookie>? cookies,
-  }) {
-    return request(
-      'GET',
-      path,
-      headers: headers,
-      queryParameters: queryParameters,
-      cookies: cookies,
-    );
-  }
+    Headers? rawHeaders,
+    Map<String, Object?>? queryParameters,
+    List<HttpCookie>? cookies,
+    AbortSignal? signal,
+  }) => request(
+    HttpMethod.get,
+    path,
+    headers: headers,
+    rawHeaders: rawHeaders,
+    queryParameters: queryParameters,
+    cookies: cookies,
+    signal: signal,
+  );
 
   Future<TestResponse> post(
     String path, {
     Map<String, String>? headers,
-    Map<String, String>? queryParameters,
-    dynamic body,
-    ContentType? contentType,
+    Headers? rawHeaders,
+    Map<String, Object?>? queryParameters,
+    Object? body,
+    MediaType? contentType,
     Encoding encoding = utf8,
-    List<Cookie>? cookies,
-  }) {
-    return request(
-      'POST',
-      path,
-      headers: headers,
-      queryParameters: queryParameters,
-      body: body,
-      contentType: contentType,
-      encoding: encoding,
-      cookies: cookies,
-    );
-  }
+    List<HttpCookie>? cookies,
+    AbortSignal? signal,
+  }) => request(
+    HttpMethod.post,
+    path,
+    headers: headers,
+    rawHeaders: rawHeaders,
+    queryParameters: queryParameters,
+    body: body,
+    contentType: contentType,
+    encoding: encoding,
+    cookies: cookies,
+    signal: signal,
+  );
 
   Future<TestResponse> put(
     String path, {
     Map<String, String>? headers,
-    Map<String, String>? queryParameters,
-    dynamic body,
-    ContentType? contentType,
+    Headers? rawHeaders,
+    Map<String, Object?>? queryParameters,
+    Object? body,
+    MediaType? contentType,
     Encoding encoding = utf8,
-    List<Cookie>? cookies,
-  }) {
-    return request(
-      'PUT',
-      path,
-      headers: headers,
-      queryParameters: queryParameters,
-      body: body,
-      contentType: contentType,
-      encoding: encoding,
-      cookies: cookies,
-    );
-  }
+    List<HttpCookie>? cookies,
+    AbortSignal? signal,
+  }) => request(
+    HttpMethod.put,
+    path,
+    headers: headers,
+    rawHeaders: rawHeaders,
+    queryParameters: queryParameters,
+    body: body,
+    contentType: contentType,
+    encoding: encoding,
+    cookies: cookies,
+    signal: signal,
+  );
 
   Future<TestResponse> patch(
     String path, {
     Map<String, String>? headers,
-    Map<String, String>? queryParameters,
-    dynamic body,
-    ContentType? contentType,
+    Headers? rawHeaders,
+    Map<String, Object?>? queryParameters,
+    Object? body,
+    MediaType? contentType,
     Encoding encoding = utf8,
-    List<Cookie>? cookies,
-  }) {
-    return request(
-      'PATCH',
-      path,
-      headers: headers,
-      queryParameters: queryParameters,
-      body: body,
-      contentType: contentType,
-      encoding: encoding,
-      cookies: cookies,
-    );
-  }
+    List<HttpCookie>? cookies,
+    AbortSignal? signal,
+  }) => request(
+    HttpMethod.patch,
+    path,
+    headers: headers,
+    rawHeaders: rawHeaders,
+    queryParameters: queryParameters,
+    body: body,
+    contentType: contentType,
+    encoding: encoding,
+    cookies: cookies,
+    signal: signal,
+  );
 
   Future<TestResponse> delete(
     String path, {
     Map<String, String>? headers,
-    Map<String, String>? queryParameters,
-    dynamic body,
-    ContentType? contentType,
+    Headers? rawHeaders,
+    Map<String, Object?>? queryParameters,
+    Object? body,
+    MediaType? contentType,
     Encoding encoding = utf8,
-    List<Cookie>? cookies,
-  }) {
-    return request(
-      'DELETE',
-      path,
-      headers: headers,
-      queryParameters: queryParameters,
-      body: body,
-      contentType: contentType,
-      encoding: encoding,
-      cookies: cookies,
-    );
-  }
+    List<HttpCookie>? cookies,
+    AbortSignal? signal,
+  }) => request(
+    HttpMethod.delete,
+    path,
+    headers: headers,
+    rawHeaders: rawHeaders,
+    queryParameters: queryParameters,
+    body: body,
+    contentType: contentType,
+    encoding: encoding,
+    cookies: cookies,
+    signal: signal,
+  );
 
   Future<TestResponse> head(
     String path, {
     Map<String, String>? headers,
-    Map<String, String>? queryParameters,
-    List<Cookie>? cookies,
-  }) {
-    return request(
-      'HEAD',
-      path,
-      headers: headers,
-      queryParameters: queryParameters,
-      cookies: cookies,
-    );
-  }
+    Headers? rawHeaders,
+    Map<String, Object?>? queryParameters,
+    List<HttpCookie>? cookies,
+    AbortSignal? signal,
+  }) => request(
+    HttpMethod.head,
+    path,
+    headers: headers,
+    rawHeaders: rawHeaders,
+    queryParameters: queryParameters,
+    cookies: cookies,
+    signal: signal,
+  );
 
   Future<TestResponse> options(
     String path, {
     Map<String, String>? headers,
-    Map<String, String>? queryParameters,
-    List<Cookie>? cookies,
-  }) {
-    return request(
-      'OPTIONS',
-      path,
-      headers: headers,
-      queryParameters: queryParameters,
-      cookies: cookies,
-    );
-  }
+    Headers? rawHeaders,
+    Map<String, Object?>? queryParameters,
+    List<HttpCookie>? cookies,
+    AbortSignal? signal,
+  }) => request(
+    HttpMethod.options,
+    path,
+    headers: headers,
+    rawHeaders: rawHeaders,
+    queryParameters: queryParameters,
+    cookies: cookies,
+    signal: signal,
+  );
 
-  T? getProvider<T extends Provider>() {
-    // ignore: invalid_use_of_visible_for_testing_member
-    return container.modulesContainer.get<T>();
-  }
-
-  T? getModule<T extends Module>() {
-    // ignore: invalid_use_of_visible_for_testing_member
-    return container.modulesContainer.getModuleByToken(
-          InjectionToken.fromType(T),
-        )
-        as T?;
-  }
-
-  Uri _resolveUri(String path, Map<String, String>? queryParameters) {
+  Uri _resolveUri(String path, Map<String, Object?>? queryParameters) {
     final normalizedPath = path.startsWith('/') ? path : '/$path';
-    return Uri(
-      scheme: config.securityContext != null ? 'https' : 'http',
-      host: config.host,
-      port: config.port,
-      path: normalizedPath,
-      queryParameters: queryParameters == null || queryParameters.isEmpty
-          ? null
-          : queryParameters,
-    );
+    final parsed = Uri.parse(normalizedPath);
+    if (queryParameters == null || queryParameters.isEmpty) {
+      return parsed;
+    }
+    final merged = <String, Object>{
+      ...parsed.queryParametersAll,
+      for (final e in queryParameters.entries)
+        if (e.value != null)
+          e.key: e.value is Iterable
+              ? [for (final item in e.value! as Iterable) '$item']
+              : '${e.value}',
+    };
+    return parsed.replace(queryParameters: merged);
   }
 
-  String? _formatCookies(List<Cookie> cookies) {
-    if (cookies.isEmpty) {
-      return null;
-    }
-    return cookies.map((cookie) => '${cookie.name}=${cookie.value}').join('; ');
-  }
-
-  Future<Uint8List> _encodeBody(dynamic body, Encoding encoding) async {
-    if (body == null) {
-      return Uint8List(0);
-    }
-    if (body is Uint8List) {
-      return body;
-    }
-    if (body is List<int>) {
-      return Uint8List.fromList(body);
-    }
-    if (body is String) {
-      return Uint8List.fromList(encoding.encode(body));
-    }
-    if (body is Stream<List<int>>) {
-      final buffer = <int>[];
-      await for (final chunk in body) {
-        buffer.addAll(chunk);
-      }
-      return Uint8List.fromList(buffer);
-    }
-    if (body is File) {
-      return Uint8List.fromList(await body.readAsBytes());
-    }
-    try {
-      return Uint8List.fromList(utf8.encode(json.encode(body)));
-    } catch (_) {
-      return Uint8List.fromList(encoding.encode(body.toString()));
-    }
-  }
-
-  ContentType? _resolveContentType(
-    ContentType? explicitType,
-    Map<String, String> headers,
-    dynamic body,
+  Future<(RequestBody?, MediaType?)> _buildBody(
+    Object? body,
     Encoding encoding,
-  ) {
-    if (explicitType != null) {
-      return explicitType;
-    }
-    final header = headers[HttpHeaders.contentTypeHeader];
-    if (header != null) {
-      try {
-        return ContentType.parse(header);
-      } catch (_) {
-        return null;
+    MutableHeaders mutableHeaders,
+  ) async {
+    if (body == null) return (null, null);
+    if (body is RequestBody) return (body, null);
+
+    Uint8List bytes;
+    MediaType inferred;
+
+    if (body is Uint8List) {
+      bytes = body;
+      inferred = MediaType.octetStream;
+    } else if (body is List<int>) {
+      bytes = Uint8List.fromList(body);
+      inferred = MediaType.octetStream;
+    } else if (body is Stream<List<int>>) {
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in body) {
+        builder.add(chunk);
+      }
+      bytes = builder.takeBytes();
+      inferred = MediaType.octetStream;
+    } else if (body is String) {
+      bytes = Uint8List.fromList(encoding.encode(body));
+      inferred = MediaType.textPlain;
+    } else if (body is JsonEncodable) {
+      bytes = encodeJsonUtf8(body.toJson(), codec: app.codecs.jsonCodec);
+      inferred = MediaType.json;
+    } else if (body is Map || body is Iterable || body is num || body is bool) {
+      bytes = encodeJsonUtf8(body, codec: app.codecs.jsonCodec);
+      inferred = MediaType.json;
+    } else {
+      final encoded = app.codecs.tryEncode(body);
+      if (encoded != null) {
+        bytes = encodeJsonUtf8(encoded, codec: app.codecs.jsonCodec);
+        inferred = MediaType.json;
+      } else {
+        bytes = Uint8List.fromList(encoding.encode(body.toString()));
+        inferred = MediaType.textPlain;
       }
     }
-    if (body == null) {
-      return ContentType('text', 'plain', charset: encoding.name);
-    }
-    if (body is Uint8List ||
-        body is List<int> ||
-        body is Stream<List<int>> ||
-        body is File) {
-      return ContentType.binary;
-    }
-    if (body is String) {
-      return ContentType('text', 'plain', charset: encoding.name);
-    }
-    if (body is Map || body is Iterable || body is num || body is bool) {
-      return ContentType.json;
-    }
-    return ContentType('application', 'octet-stream');
+
+    mutableHeaders.setIfAbsent(HeaderNames.contentLength, '${bytes.length}');
+    return (
+      RequestBody.bytes(
+        bytes,
+        headers: mutableHeaders.toImmutable(),
+        maxBytes: engine.maxBodySize,
+      ),
+      inferred,
+    );
   }
 }
 
+/// Extension on [serinus] to create zero-socket [SerinusTestApplication]s.
 extension SerinusFactoryTestExtension on SerinusFactory {
-  Future<SerinusTestApplication> createTestApplication({
+  /// Creates a zero-socket [SerinusTestApplication] backed by
+  /// [InMemoryHttpEngine] (compatible with Dart VM, JS, and WebAssembly).
+  SerinusTestApplication createTestApplication({
     required Module entrypoint,
     String host = 'localhost',
-    int port = 3000,
-    Set<LogLevel>? logLevels,
-    LoggerService? logger,
-    String poweredByHeader = 'Powered by Serinus Test',
-    ModelProvider? modelProvider,
-    bool rawBody = false,
-    NotFoundHandler? notFoundHandler,
-  }) async {
-    final adapter = SerinusTestHttpAdapter(
-      host: host,
-      port: port,
-      poweredByHeader: poweredByHeader,
-      rawBody: rawBody,
-      notFoundHandler: notFoundHandler,
+    ContainerOverrides? overrides,
+    List<ModelCodec> codecs = const [],
+    Codec<Object?, List<int>>? jsonCodec,
+    VersioningStrategy? versioning,
+    GlobalPrefix? globalPrefix,
+    TrailingSlashPolicy trailingSlashPolicy = TrailingSlashPolicy.strict,
+    bool autoHead = true,
+    bool autoOptions = true,
+    int maxBodySize = RequestBody.defaultMaxBytes,
+    bool exposeErrorDetails = false,
+    Logger? logger,
+    ViewEngine? viewEngine,
+    Tracer? tracer,
+  }) {
+    final engine = InMemoryHttpEngine(
+      maxBodySize: maxBodySize,
+      exposeErrorDetails: exposeErrorDetails,
+      jsonCodec: jsonCodec,
     );
-    final config = ApplicationConfig(
-      serverAdapter: adapter,
-      modelProvider: modelProvider,
-    );
-    await adapter.init(config);
-    final app = SerinusTestApplication(
+    final app = createApplication(
       entrypoint: entrypoint,
-      config: config,
-      levels: logLevels ?? {LogLevel.none},
-      logger: logger,
+      engine: engine,
+      versioning: versioning,
+      globalPrefix: globalPrefix,
+      trailingSlashPolicy: trailingSlashPolicy,
+      autoHead: autoHead,
+      autoOptions: autoOptions,
+      overrides: overrides,
+      codecs: codecs,
+      jsonCodec: jsonCodec,
+      logger: logger ?? const NoopLogger(),
+      viewEngine: viewEngine,
+      tracer: tracer,
     );
-    return app;
+    return SerinusTestApplication(
+      app: app,
+      engine: engine,
+      defaultHost: host,
+    );
   }
 }

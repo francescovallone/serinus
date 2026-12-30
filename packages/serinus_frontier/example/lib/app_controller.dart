@@ -1,13 +1,12 @@
 import 'package:serinus/serinus.dart';
-
-import 'app_routes.dart';
+import 'package:serinus_frontier/serinus_frontier.dart';
 
 class AppController extends Controller {
   AppController() : super('/') {
-    on(HelloWorldRoute(), _handleEcho);
-  }
-
-  Future<String> _handleEcho(RequestContext context) async {
-    return 'Echo!';
+    get(
+      '/',
+      (HttpContext ctx) => 'Echo!',
+      metadata: frontierMeta('Header'),
+    );
   }
 }

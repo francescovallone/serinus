@@ -6,19 +6,13 @@ import 'app_provider.dart';
 
 class AppModule extends Module {
   AppModule()
-      : super(
-          imports: [
-            ConfigModule(sources: [
-              EnvFile('.env'),
-            ])
-          ],
-          controllers: [AppController()],
-          providers: [
-            Provider.composed<AppProvider>(
-              (CompositionContext context) async =>
-                  AppProvider(context.use<ConfigService>()),
-              inject: [ConfigService],
-            )
-          ],
-        );
+    : super(
+        imports: [
+          ConfigModule(sources: const [EnvFile('.env')]),
+        ],
+        controllers: [AppController.new],
+        providers: [
+          provide(() => AppProvider(inject<ConfigService>())),
+        ],
+      );
 }

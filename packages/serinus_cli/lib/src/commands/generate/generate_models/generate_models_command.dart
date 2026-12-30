@@ -88,9 +88,9 @@ class GenerateModelsCommand extends Command<int> {
     String? output,
   ]) async {
     final modelProviderProgress = _logger?.progress(
-      'Generating model provider...',
+      'Generating Serinus v3 model codecs...',
     );
-    final modelProvider = File('${output ?? path}/lib/model_provider.dart');
+    final modelProvider = File('${output ?? path}/lib/model_codecs.dart');
     final modelsConfig = config.models;
     if (!modelProvider.existsSync()) {
       modelProvider.createSync(recursive: true);
@@ -250,7 +250,8 @@ class GenerateModelsCommand extends Command<int> {
         if (content.contains('class') &&
             (serializeKeywords.any((e) => content.contains(e.keyword)) ||
                 deserializeKeywords.any((e) => content.contains(e.keyword))) &&
-            !entity.path.endsWith('model_provider.dart')) {
+            !entity.path.endsWith('model_provider.dart') &&
+            !entity.path.endsWith('model_codecs.dart')) {
           files.add(entity);
         }
       } else if (entity is Directory) {
@@ -268,6 +269,23 @@ class GenerateModelsCommand extends Command<int> {
   }
 
   Future<String> _getContent(List<Model> models, String name) async {
+    final codecEntries = <String>[];
+    for (final model in models) {
+      if (model.hasFromJson && model.hasToJson) {
+        codecEntries.add(
+          'jsonCodec<${model.name}>(${model.fromJson}, toJson: (m) => m.${model.toJson}())',
+        );
+      } else if (model.hasFromJson) {
+        codecEntries.add(
+          'jsonCodec<${model.name}>(${model.fromJson})',
+        );
+      } else if (model.hasToJson) {
+        codecEntries.add(
+          'JsonCodec<${model.name}>(toJson: (m) => m.${model.toJson}())',
+        );
+      }
+    }
+
     final library = Library((b) {
       b.directives.addAll([
         Directive.import('package:serinus/serinus.dart'),
@@ -275,53 +293,19 @@ class GenerateModelsCommand extends Command<int> {
             .map((e) => e.filename)
             .where((e) => p.isRelative(e) || e.startsWith('package:'))
             .toSet())
-          Directive.import(model)
+          Directive.import(model),
       ]);
       b.body.add(
-        Class((c) {
-          c
-            ..name = '${name.pascalCase}ModelProvider'
-            ..extend = refer('ModelProvider');
-          c.methods.add(
-            Method((m) {
-              m.annotations.add(
-                refer('override'),
-              );
-              m
-                ..name = 'toJsonModels'
-                ..returns = refer('Map<String, Function>')
-                ..type = MethodType.getter
-                ..body = Code('''
-                return {
-                  ${models.where((e) => e.hasToJson).map((e) {
-                  return '"${e.name}": (model) => (model as ${e.name}).${e.toJson}()';
-                }).join(',\n')}
-                };
-              ''');
-            }),
-          );
-          c.methods.add(
-            Method((m) {
-              m.annotations.add(
-                refer('override'),
-              );
-              m
-                ..name = 'fromJsonModels'
-                ..returns = refer('Map<String, Function>')
-                ..type = MethodType.getter
-                ..body = Code('''
-                return {
-                  ${models.where((e) => e.hasFromJson).map((e) {
-                  return '"${e.name}": (json) => ${e.fromJson}(json)';
-                }).join(',\n')}
-                };
-              ''');
-            }),
-          );
-          c.docs.addAll([
-            '/// The [${name.pascalCase}ModelProvider] is used to provide models for the Serinus application.',
-            '/// It contains mappings for serializing and deserializing models to and from JSON.',
-          ]);
+        Field((f) {
+          f
+            ..docs.addAll([
+              '/// Generated Serinus v3 [ModelCodec] list for $name.',
+              '/// Pass this list to `Module(codecs: ...)` or `serinus.createApplication(codecs: ...)`.',
+            ])
+            ..modifier = FieldModifier.final$
+            ..type = refer('List<ModelCodec>')
+            ..name = '${name.camelCase}ModelCodecs'
+            ..assignment = Code('[\n${codecEntries.join(',\n')}\n]');
         }),
       );
     });

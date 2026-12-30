@@ -1,37 +1,59 @@
-import 'package:dotenv_plus/dotenv_plus.dart';
 import 'package:serinus/serinus.dart';
-import 'package:serinus_config/src/config_service.dart';
 
-/// A module that provides a [ConfigService] that can be used to access environment variables.
+import 'config.dart';
+import 'config_schema.dart';
+import 'config_service.dart';
+import 'config_source.dart';
+
+/// Serinus v3 module that asynchronously loads configuration from [sources] and
+/// provides [ConfigService] (plus any typed [extensions] or validated
+/// [ConfigSchema] object) via DI with zero global mutable state.
 class ConfigModule extends Module {
   final List<ConfigSource> sources;
-
   final bool useInterpolation;
-
   final bool useSectionKeys;
-
   final List<ConfigExtension> extensions;
-
   final String sectionSeparator;
-
   final ConfigValidationSchema? schema;
 
-  /// Create a new instance of [ConfigModule].
-  ///
-  /// Optionally, you can pass a [ConfigModuleOptions] object to configure the module.
   ConfigModule({
-    this.sources = const [],
+    required this.sources,
     this.extensions = const [],
     this.useInterpolation = false,
     this.useSectionKeys = false,
     this.sectionSeparator = '.',
     this.schema,
     super.isGlobal = false,
-  }) : assert(sources.isNotEmpty, 'At least one source must be provided');
+    super.moduleKey,
+  }) : assert(sources.isNotEmpty, 'At least one ConfigSource must be provided');
+
+  /// Creates a fail-fast typed [ConfigModule] validated by [schema] at boot
+  /// that registers BOTH [ConfigService] and the strongly typed [T] in DI.
+  static Module typed<T extends Object>({
+    required ConfigSchema<T> schema,
+    required List<ConfigSource> sources,
+    Token<T>? token,
+    bool useInterpolation = false,
+    bool useSectionKeys = false,
+    String sectionSeparator = '.',
+    List<ConfigExtension> extensions = const [],
+    bool isGlobal = true,
+    Object? moduleKey,
+  }) => _TypedConfigModule<T>(
+    typedSchema: schema,
+    token: token,
+    sources: sources,
+    useInterpolation: useInterpolation,
+    useSectionKeys: useSectionKeys,
+    sectionSeparator: sectionSeparator,
+    extensions: extensions,
+    isGlobal: isGlobal,
+    moduleKey: moduleKey,
+  );
 
   @override
-  Future<DynamicModule> registerAsync(ApplicationConfig config) async {
-    final config = await Config.load(
+  Future<DynamicDiModule> configureAsync(DependencyRef ref) async {
+    final loaded = await Config.load(
       sources: sources,
       useInterpolation: useInterpolation,
       useSectionKeys: useSectionKeys,
@@ -39,59 +61,63 @@ class ConfigModule extends Module {
       extensions: extensions,
       schema: schema,
     );
-    final registry = ConfigRegistry();
-    for (final source in config.extensions) {
-      registry.register(source);
-    }
-    providers = [ConfigService(config)];
-    return DynamicModule(
-      providers: providers,
-      exports: [if (!isGlobal) ...(providers.map((e) => e.runtimeType))],
+    final service = ConfigService(loaded);
+    return DynamicDiModule(
+      providers: [
+        provideValue<ConfigService>(service),
+        for (final ext in loaded.resolvedExtensions) ext.binding,
+      ],
+      exports: [
+        ConfigService,
+        for (final ext in loaded.resolvedExtensions) ext.exportKey,
+      ],
+      isGlobal: isGlobal,
     );
   }
 }
 
-class ConfigRegistry {
-  final Map<Type, Object> _registry = {};
+final class _TypedConfigModule<T extends Object> extends ConfigModule {
+  final ConfigSchema<T> typedSchema;
+  final Token<T>? token;
 
-  void register(Object instance) {
-    _registry[instance.runtimeType] = instance;
-  }
-
-  Object get(Type type) {
-    final instance = _registry[type];
-    if (instance == null) {
-      throw ArgumentError('No instance of type $type found in registry');
-    }
-    return instance;
-  }
-
-  static final ConfigRegistry _instance = ConfigRegistry._internal();
-
-  factory ConfigRegistry() {
-    return _instance;
-  }
-
-  ConfigRegistry._internal();
-}
-
-class ConfigFeatureModule extends Module {
-  final List<Type> dependencies;
-
-  ConfigFeatureModule(this.dependencies);
+  _TypedConfigModule({
+    required this.typedSchema,
+    this.token,
+    required super.sources,
+    super.useInterpolation,
+    super.useSectionKeys,
+    super.sectionSeparator,
+    super.extensions,
+    super.isGlobal,
+    super.moduleKey,
+  });
 
   @override
-  Future<DynamicModule> registerAsync(ApplicationConfig config) async {
-    final registry = ConfigRegistry();
-    final providers = <Provider>[];
-    final exports = <Type>[];
-
-    for (final dependency in dependencies) {
-      final instance = registry.get(dependency);
-      providers.add(Provider.forValue(instance, asType: dependency));
-      exports.add(Export(instance.runtimeType));
-    }
-
-    return DynamicModule(providers: providers, exports: exports);
+  Future<DynamicDiModule> configureAsync(DependencyRef ref) async {
+    final loaded = await Config.load(
+      sources: sources,
+      useInterpolation: useInterpolation,
+      useSectionKeys: useSectionKeys,
+      sectionSeparator: sectionSeparator,
+      extensions: extensions,
+    );
+    final validated = typedSchema.parse(
+      loaded.values,
+      sectionSeparator: sectionSeparator,
+    );
+    final service = ConfigService(loaded);
+    return DynamicDiModule(
+      providers: [
+        provideValue<ConfigService>(service),
+        provideValue<T>(validated, token: token),
+        for (final ext in loaded.resolvedExtensions) ext.binding,
+      ],
+      exports: [
+        ConfigService,
+        token ?? T,
+        for (final ext in loaded.resolvedExtensions) ext.exportKey,
+      ],
+      isGlobal: isGlobal,
+    );
   }
 }

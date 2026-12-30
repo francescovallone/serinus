@@ -62,7 +62,8 @@ class AgentsCommand extends Command<int> {
         'versioning.md',
         'global_prefix.md',
         'session.md',
-        'model_provider.md'
+        'codecs.md',
+        'tracing.md',
       ],
       'security': [
         'rate_limiting.md',
@@ -94,7 +95,7 @@ class AgentsCommand extends Command<int> {
       // Check if versionTag exists on GitHub otherwise fallback to main
       final checkUrl = Uri.parse(baseUrl);
       final checkResponse = await http.get(checkUrl);
-      print('Checking URL: $checkUrl - Status: ${checkResponse.statusCode}');
+      _logger.detail('Checking URL: $checkUrl - Status: ${checkResponse.statusCode}');
       if (checkResponse.statusCode != 200) {
         _logger.warn(
             'Version $versionTag not found on GitHub, falling back to main branch for docs.');

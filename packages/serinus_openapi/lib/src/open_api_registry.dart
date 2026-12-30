@@ -1,13 +1,12 @@
-import 'dart:io';
-
-import 'package:analyzer/dart/element/element.dart';
 import 'package:openapi_types/openapi_types.dart';
 import 'package:serinus/serinus.dart';
 
-import 'analyzer/analyzer.dart';
 import 'analyzer/models.dart';
 import 'open_api_generator.dart';
 import 'open_api_module.dart';
+import 'open_api_platform_stub.dart'
+    if (dart.library.io) 'open_api_platform_io.dart'
+    as platform;
 import 'path_template.dart';
 import 'render/open_api_render_factory.dart';
 import 'render/swagger_ui.dart';
@@ -127,7 +126,7 @@ class OpenApiRegistry with OnApplicationBootstrap {
     }
     final sep = raw.endsWith('/') || raw.endsWith(r'\')
         ? ''
-        : Platform.pathSeparator;
+        : platform.platformPathSeparator;
     final ext = parseType == OpenApiParseType.yaml ? 'yaml' : 'json';
     return '$raw${sep}openapi.$ext';
   }
@@ -152,43 +151,39 @@ class OpenApiRegistry with OnApplicationBootstrap {
   Future<void> onApplicationBootstrap() async {
     final specUrl = _computeRawSpecUrl();
     final targetPath = resolvedSpecFilePath;
-    final file = targetPath != null ? File(targetPath) : null;
     final parser = OpenApiParser();
 
-    if (!analyze &&
-        reuseExistingSpecFile &&
-        file != null &&
-        file.existsSync()) {
-      final rawText = await file.readAsString();
-      final parsedDoc = parseType == OpenApiParseType.yaml
-          ? parser.parseFromYaml(rawText)
-          : parser.parseFromJson(rawText);
-      _cacheOutputs(
-        doc: parsedDoc,
-        specText: rawText,
-        specUrl: specUrl,
-      );
-      return;
+    if (!analyze && reuseExistingSpecFile && targetPath != null) {
+      final rawText = await platform.readExistingSpecFile(targetPath);
+      if (rawText != null) {
+        final parsedDoc = parseType == OpenApiParseType.yaml
+            ? parser.parseFromYaml(rawText)
+            : parser.parseFromJson(rawText);
+        _cacheOutputs(
+          doc: parsedDoc,
+          specText: rawText,
+          specUrl: specUrl,
+        );
+        return;
+      }
     }
 
     Map<String, List<RouteDescription>>? analyzedControllers;
-    final definitionsV2 = <String, SchemaObjectV2>{};
-    final componentSchemasV3 = <String, OpenApiObject<Map<dynamic, dynamic>>>{};
+    Map<String, SchemaObjectV2> definitionsV2 = const {};
+    Map<String, OpenApiObject<Map<dynamic, dynamic>>> componentSchemasV3 =
+        const {};
 
     if (analyze) {
-      int? modificationStamp;
-      if (file != null && file.existsSync() && optimizedAnalysis) {
-        modificationStamp = file.lastModifiedSync().millisecondsSinceEpoch;
-      }
-      final analyzer = Analyzer(
-        version,
+      final analysis = await platform.runStaticAnalysis(
+        version: version,
         includeGeneratedFiles: includeGeneratedFiles,
+        includePaths: includePaths,
+        optimizedAnalysis: optimizedAnalysis,
+        targetFilePath: targetPath,
       );
-      analyzedControllers = await analyzer.analyze(
-        modificationStamp,
-        includePaths.isEmpty ? null : includePaths,
-      );
-      _collectGeneratedSchemas(analyzer, definitionsV2, componentSchemasV3);
+      analyzedControllers = analysis.analyzedControllers;
+      definitionsV2 = analysis.definitionsV2;
+      componentSchemasV3 = analysis.componentSchemasV3;
     }
 
     final generated = OpenApiGenerator.generate(
@@ -214,11 +209,8 @@ class OpenApiRegistry with OnApplicationBootstrap {
       specUrl: specUrl,
     );
 
-    if (file != null) {
-      if (!file.existsSync()) {
-        await file.create(recursive: true);
-      }
-      await file.writeAsString(specText);
+    if (targetPath != null) {
+      await platform.writeSpecFile(targetPath, specText);
     }
   }
 
@@ -245,36 +237,5 @@ class OpenApiRegistry with OnApplicationBootstrap {
     final gp = app?.globalPrefix;
     final mounted = gp == null ? normalizedPath : gp.apply(normalizedPath);
     return '${OpenApiPathTemplates.normalizePath(mounted)}?raw=true';
-  }
-
-  void _collectGeneratedSchemas(
-    Analyzer analyzer,
-    Map<String, SchemaObjectV2> definitionsV2,
-    Map<String, OpenApiObject<Map<dynamic, dynamic>>> componentSchemasV3,
-  ) {
-    final seen = <String, InterfaceElement>{};
-    for (final entry in analyzer.modelTypeSchemas.entries) {
-      final modelName = entry.key.name ?? entry.key.displayName;
-      if (modelName.isEmpty) continue;
-
-      final previous = seen[modelName];
-      if (previous != null && previous != entry.key) {
-        throw StateError(
-          'OpenAPI schema name collision for "$modelName". '
-          'Use unique model names to avoid schema overwrite.',
-        );
-      }
-      seen[modelName] = entry.key;
-
-      final descriptor = entry.value;
-      switch (version) {
-        case OpenApiVersion.v2:
-          definitionsV2[modelName] = descriptor.toV2();
-        case OpenApiVersion.v3_0:
-          componentSchemasV3[modelName] = descriptor.toV3(use31: false);
-        case OpenApiVersion.v3_1:
-          componentSchemasV3[modelName] = descriptor.toV3(use31: true);
-      }
-    }
   }
 }

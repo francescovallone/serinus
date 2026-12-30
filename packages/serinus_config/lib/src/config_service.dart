@@ -1,44 +1,29 @@
-import 'package:dotenv_plus/dotenv_plus.dart';
-import 'package:serinus/serinus.dart';
+import 'config.dart';
 
-/// A service that provides access to environment variables.
-class ConfigService extends Provider {
-  /// The [DotEnv] instance used to access environment variables.
+/// Injectable service exposing loaded configuration values and sections.
+final class ConfigService {
   final Config _config;
 
-  Map<String, dynamic> get config => _config.values;
+  const ConfigService(this._config);
 
-  ConfigService(this._config);
+  /// Unmodifiable view of all loaded configuration values.
+  Map<String, Object?> get config => _config.values;
 
-  /// Get the value of an environment variable or throw an exception if it is not set.
-  ///
-  /// Throws a [PreconditionFailedException] if the environment variable is not set.
-  ///
-  /// Example:
-  ///
-  /// ```dart
-  /// final value = configService.getOrThrow('TEST');
-  /// ```
-  ///
-  /// If the environment variable `TEST` is not set, this will throw a [PreconditionFailedException].
-  T getOrThrow<T>(String key, {T? fallbackValue}) {
-    return _config.getOrThrow<T>(key, fallbackValue: fallbackValue);
-  }
+  /// Whether [key] exists in the configuration.
+  bool containsKey(String key) => _config.containsKey(key);
 
-  /// Get the value of an environment variable or return `null` if it is not set.
-  ///
-  /// Example:
-  ///
-  /// ```dart
-  /// final value = configService.getOrNull('TEST');
-  /// ```
-  ///
-  /// If the environment variable `TEST` is not set, this will return `null`.
-  T? get<T>(String key) {
-    return _config.get<T>(key);
-  }
+  /// Retrieves [key] as [T], returning [fallbackValue] if absent or throwing
+  /// [ConfigException] if missing.
+  T getOrThrow<T>(String key, {T? fallbackValue}) =>
+      _config.getOrThrow<T>(key, fallbackValue: fallbackValue);
 
-  Config section(String section) {
-    return _config.section(section);
-  }
+  /// Retrieves [key] as [T], or `null` if absent.
+  T? get<T>(String key) => _config.get<T>(key);
+
+  /// Retrieves [key] as [T], returning [defaultValue] if absent.
+  T getOrDefault<T>(String key, T defaultValue) =>
+      _config.get<T>(key) ?? defaultValue;
+
+  /// Returns a scoped [Config] view for [sectionKey].
+  Config section(String sectionKey) => _config.section(sectionKey);
 }

@@ -1,23 +1,26 @@
 name: serinus_serve_static
-description: "A Serinus Plugin to serve static files in a Serinus Application"
-version: 2.0.0
+description: WASM-compatible, RFC 9110-compliant static asset serving plugin for Serinus v3 with filesystem and in-memory stores.
+version: 3.0.0-dev.1
 repository: https://github.com/francescovallone/serinus
 homepage: https://serinus.app/
 documentation: https://serinus.app/techniques/serve_static.html
-tag: 
+topics:
   - server
   - static
   - backend
   - web
   - http
 
-
 environment:
-  sdk: '>=3.9.0 <4.0.0'
+  sdk: '>=3.13.0 <4.0.0'
 
 resolution: workspace
 
 dependencies:
-  serinus: ^2.0.0
-  mime: ^2.0.0
-  
+  meta: ^1.19.0
+  serinus: ^3.0.0-dev.4
+
+dev_dependencies:
+  lints: ^6.1.0
+  serinus_test: ^1.0.0-dev.1
+  test: ^1.34.0

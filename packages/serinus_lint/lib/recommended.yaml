@@ -1,4 +1,11 @@
+include: package:lints/recommended.yaml
+
 analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+
   exclude:
     - build/**
 
@@ -6,7 +13,7 @@ analyzer:
     close_sinks: ignore
     missing_required_param: error
     missing_return: error
-  
+
 formatter:
   page_width: 80
   trailing_commas: preserve
@@ -16,19 +23,23 @@ linter:
     - always_declare_return_types
     - always_put_control_body_on_new_line
     - always_put_required_named_parameters_first
-    - directives_ordering
-    - prefer_relative_imports
-    - prefer_single_quotes
-    - avoid_print
     - avoid_classes_with_only_static_members
     - avoid_futureor_void
+    - avoid_print
     - avoid_returning_null_for_void
+    - cancel_subscriptions
+    - directives_ordering
     - eol_at_end_of_file
     - prefer_adjacent_string_concatenation
+    - prefer_final_locals
     - prefer_iterable_whereType
+    - prefer_relative_imports
+    - prefer_single_quotes
+    - unawaited_futures
     - unnecessary_async
     - unnecessary_await_in_return
+    - unnecessary_getters_setters
     - unnecessary_late
     - unnecessary_new
     - unnecessary_this
-    - unnecessary_getters_setters
+    - use_super_parameters

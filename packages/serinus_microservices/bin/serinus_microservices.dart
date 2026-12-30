@@ -1,60 +1,34 @@
 // coverage:ignore-file
 // ignore_for_file: avoid_print
 import 'package:serinus/serinus.dart';
-import 'package:serinus_microservices/transporters/tcp/tcp_transport.dart';
+import 'package:serinus_microservices/io.dart';
 
-class TestProvider extends Provider {
+class CounterService {
   int counter = 0;
 
-  void increment() {
-    counter++;
-  }
-}
-
-class TestModule extends Module {
-  TestModule() : super(providers: [TestProvider()], exports: [TestProvider]);
-}
-
-class Test2Module extends Module {
-  Test2Module()
-    : super(imports: [TestModule()], controllers: [Test2Controller()]);
-}
-
-class Test2Controller extends Controller {
-  Test2Controller() : super('/test2') {
-    on(Route.get('/'), (RequestContext context) async {
-      final provider = context.use<TestProvider>();
-      provider.increment();
-      return 'Counter: ${provider.counter}';
-    });
-  }
+  int increment() => ++counter;
 }
 
 class AppController extends Controller with RpcController {
+  final CounterService counter = inject();
+
   AppController() : super('/app') {
-    on(Route.get('/'), (RequestContext context) async {
-      final provider = context.use<TestProvider>();
-      return 'Counter: ${provider.counter}';
-    });
-    onMessage(RpcRoute(pattern: '*'), (RpcContext context) async {
-      final provider = context.use<TestProvider>();
-      return 'Counter: ${provider.counter}';
-    });
+    onMessage('counter.inc', (_) => {'counter': counter.increment()});
   }
 }
 
 class AppModule extends Module {
   AppModule()
     : super(
-        imports: [Test2Module(), TestModule()],
-        controllers: [AppController()],
+        providers: [provide(CounterService.new)],
+        controllers: [AppController.new],
       );
 }
 
-void main(List<String> arguments) async {
-  final application = await serinus.createMicroservice(
+Future<void> main() async {
+  final app = serinus.createMicroservice(
     entrypoint: AppModule(),
-    transport: TcpTransport(TcpOptions(port: 3001)),
+    transport: TcpTransport(const TcpOptions(port: 3001)),
   );
-  await application.serve();
+  await app.serve();
 }
