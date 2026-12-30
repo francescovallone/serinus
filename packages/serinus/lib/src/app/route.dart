@@ -1,4 +1,5 @@
 import 'package:meta/meta.dart';
+import 'package:serinus_contract/serinus_contract.dart';
 
 import '../../http.dart';
 
@@ -34,6 +35,7 @@ final class Route {
   final List<ExceptionFilter<Object>> exceptionFilters;
   final Map<String, Object?> metadata;
   final RouteOpenApi? openApi;
+  final Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>? contract;
 
   const Route({
     required this.method,
@@ -47,6 +49,7 @@ final class Route {
     this.exceptionFilters = const [],
     this.metadata = const {},
     this.openApi,
+    this.contract,
   });
 
   /// Effective HTTP methods registered for this route.
@@ -298,6 +301,7 @@ final class RegisteredRoute {
   final OpenApiSchemaDescribable? bodySchema;
   final Map<String, Object?> metadata;
   final RouteOpenApi? openApi;
+  final Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>? contract;
   final String controllerName;
   final String moduleName;
 
@@ -313,5 +317,6 @@ final class RegisteredRoute {
     this.bodySchema,
     this.metadata = const {},
     this.openApi,
+    this.contract,
   });
 }

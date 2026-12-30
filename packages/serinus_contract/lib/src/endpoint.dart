@@ -226,6 +226,12 @@ final class Endpoint<TParams, TQuery, TBody, TRes, TErr> {
   bool get hasBody => !_isVoidType<TBody>();
   bool get hasResponse => !_isVoidType<TRes>();
 
+  Type get paramsType => TParams;
+  Type get queryType => TQuery;
+  Type get bodyType => TBody;
+  Type get responseType => TRes;
+  Type get errorType => TErr;
+
   /// Resolves the effective [ErrorCodec], automatically defaulting to
   /// [ErrorCodec.problem] when [TErr] is [ContractProblem].
   ErrorCodec<TErr>? get effectiveErrorCodec {

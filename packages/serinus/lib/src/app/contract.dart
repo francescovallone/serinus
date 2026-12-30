@@ -270,6 +270,7 @@ Route _buildRoute<TParams, TQuery, TBody, TRes, TErr>({
   required Map<String, Object?> metadata,
 }) {
   final resSchema = endpoint.response?.toJsonSchema;
+  final status = StatusCode(endpoint.successStatus);
   final openApi = RouteOpenApi(
     operationId: endpoint.operationId,
     summary: endpoint.summary,
@@ -278,8 +279,8 @@ Route _buildRoute<TParams, TQuery, TBody, TRes, TErr>({
     deprecated: endpoint.deprecated,
     responses: [
       ResponseMetadata(
-        status: StatusCode(endpoint.successStatus),
-        description: 'Success',
+        status: status,
+        description: status.reasonPhrase,
         mediaType: endpoint.response != null
             ? _parseMediaType(endpoint.response!.contentType)
             : MediaType.json,
@@ -300,6 +301,7 @@ Route _buildRoute<TParams, TQuery, TBody, TRes, TErr>({
     exceptionFilters: exceptionFilters,
     metadata: metadata,
     openApi: openApi,
+    contract: endpoint,
   );
 }
 

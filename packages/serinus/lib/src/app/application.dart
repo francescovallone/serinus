@@ -106,7 +106,9 @@ final class SerinusApplication {
            engine ?? platform.createDefaultHttpEngine(jsonCodec: jsonCodec),
        logger = logger ?? ConsoleLogger(),
        _container = DiContainer(overrides: overrides),
-       _codecs = CodecRegistry(codecs, jsonCodec);
+       _codecs = CodecRegistry(codecs, jsonCodec) {
+    _container.registerHostValue<SerinusApplication>(this);
+  }
 
   /// Codec registry for automatic body decoding and model encoding.
   CodecRegistry get codecs => _codecs;
@@ -180,6 +182,7 @@ final class SerinusApplication {
   void useMiddleware(MiddlewareFn middleware) {
     _ensureMutable();
     _globalMiddlewares.add(middleware);
+    logger.debug('Global MiddlewareFn added to application');
   }
 
   /// Registers an OOP [Middleware], [Guard], [Interceptor], [Hook], or
@@ -189,14 +192,29 @@ final class SerinusApplication {
     switch (component) {
       case Middleware():
         _globalMiddlewares.add(component.toMiddlewareFn());
+        logger.debug(
+          'Global Middleware ${component.runtimeType} added to application',
+        );
       case Guard():
         _globalGuards.add(component);
+        logger.debug(
+          'Global Guard ${component.runtimeType} added to application',
+        );
       case Interceptor():
         _globalInterceptors.add(component);
+        logger.debug(
+          'Global Interceptor ${component.runtimeType} added to application',
+        );
       case Hook():
         _globalHooks.add(component);
+        logger.debug(
+          'Global Hook ${component.runtimeType} added to application',
+        );
       case ExceptionFilter<Object>():
         _globalExceptionFilters.add(component);
+        logger.debug(
+          'Global ExceptionFilter ${component.runtimeType} added to application',
+        );
       default:
         throw ArgumentError(
           'Unsupported component type ${component.runtimeType}. Expected '
@@ -209,6 +227,7 @@ final class SerinusApplication {
   void useGuard(Guard guard) {
     _ensureMutable();
     _globalGuards.add(guard);
+    logger.debug('Global Guard ${guard.runtimeType} added to application');
   }
 
   /// Registers a global [Interceptor] wrapping handler execution after body
@@ -216,18 +235,25 @@ final class SerinusApplication {
   void useInterceptor(Interceptor interceptor) {
     _ensureMutable();
     _globalInterceptors.add(interceptor);
+    logger.debug(
+      'Global Interceptor ${interceptor.runtimeType} added to application',
+    );
   }
 
   /// Registers a global v2-compatible [Hook].
   void useHook(Hook hook) {
     _ensureMutable();
     _globalHooks.add(hook);
+    logger.debug('Global Hook ${hook.runtimeType} added to application');
   }
 
   /// Registers a global polymorphic [ExceptionFilter].
   void useExceptionFilter(ExceptionFilter<Object> filter) {
     _ensureMutable();
     _globalExceptionFilters.add(filter);
+    logger.debug(
+      'Global ExceptionFilter ${filter.runtimeType} added to application',
+    );
   }
 
   /// Attaches an OpenTelemetry-compatible [Tracer] for request and RPC spans.
@@ -263,7 +289,18 @@ final class SerinusApplication {
   Future<void> initialize() async {
     if (_initialized) return;
 
-    _rootScope = await _container.initialize(entrypoint);
+    final instanceLoader = logger.child('InstanceLoader');
+    _rootScope = await _container.initialize(
+      entrypoint,
+      onModuleInitialized: (scope) {
+        instanceLoader.info('Initializing ${scope.debugName} dependencies.');
+      },
+      onProviderInitialized: (scope, key) {
+        instanceLoader.debug(
+          'Initialized ${key.debugName} in ${scope.debugName}',
+        );
+      },
+    );
     _hasRequestScopedProviders = _container.hasRequestScopedProviders;
 
     for (final (_, instance) in _container.singletons) {
@@ -314,6 +351,7 @@ final class SerinusApplication {
       innerGlobal: innerGlobal,
       globalInterceptors: _globalInterceptors,
       globalExceptionFilters: _globalExceptionFilters,
+      logger: logger,
     );
     _registeredRoutes.addAll(compiled.routes);
 
@@ -321,6 +359,7 @@ final class SerinusApplication {
       controllers: compiled.controllers,
       codecs: _codecs,
       tracer: _tracer,
+      logger: logger,
     );
 
     _wsHandle = platform.mountWebSocketGateways(
@@ -330,6 +369,7 @@ final class SerinusApplication {
       globalPrefix: globalPrefix,
       trailingSlashPolicy: trailingSlashPolicy,
       jsonCodec: _codecs.jsonCodec,
+      logger: logger,
     );
 
     for (final (scope, route) in _wsHandle.routes) {
@@ -361,6 +401,9 @@ final class SerinusApplication {
     }
     if (_microservicesStarted) return;
     _microservicesStarted = true;
+    if (_microservices.isNotEmpty) {
+      logger.info('Starting microservices');
+    }
     for (final transport in _microservices) {
       await transport.start(_microserviceDispatcher!);
       logger.info('Microservice transport "${transport.name}" started');
@@ -407,6 +450,8 @@ final class SerinusApplication {
     if (_closed) return;
     _closed = true;
 
+    logger.info('Shutting down server');
+
     for (final dispose in _shutdownDisposers) {
       await dispose();
     }
@@ -414,6 +459,7 @@ final class SerinusApplication {
 
     await _wsHandle.closeDedicatedServers();
     if (_microservicesStarted) {
+      logger.info('Shutting down microservices');
       for (final transport in _microservices) {
         await transport.close();
       }

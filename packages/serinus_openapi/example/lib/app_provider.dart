@@ -1,6 +1,4 @@
-import 'package:serinus/serinus.dart';
-
-class AppProvider extends Provider {
+class AppProvider {
   AppProvider();
 
   String sendHelloWorld() {

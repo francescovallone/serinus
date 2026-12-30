@@ -3,43 +3,80 @@ import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:serinus/serinus.dart';
+
 import '../analyzer.dart';
 import '../models.dart';
 
-/// Public map of built-in Serinus exception class names to their
-/// default HTTP status code and default example JSON body.
-final builtInExceptionsMap = {
-  'BadRequestException': (400, BadRequestException().toJson()),
-  'UnauthorizedException': (401, UnauthorizedException().toJson()),
-  'ForbiddenException': (403, ForbiddenException().toJson()),
-  'NotFoundException': (404, NotFoundException().toJson()),
-  'MethodNotAllowedException': (405, MethodNotAllowedException().toJson()),
-  'NotAcceptableException': (406, NotAcceptableException().toJson()),
-  'RequestTimeoutException': (408, RequestTimeoutException().toJson()),
-  'ConflictException': (409, ConflictException().toJson()),
-  'GoneException': (410, GoneException().toJson()),
-  'PreconditionFailedException': (412, PreconditionFailedException().toJson()),
-  'PayloadTooLargeException': (413, PayloadTooLargeException().toJson()),
+/// Public map of built-in Serinus v3 [HttpException] class names to their
+/// default HTTP status code and RFC 9457 Problem Details example JSON body.
+final Map<String, (int, Map<String, Object?>)> builtInExceptionsMap = {
+  'BadRequestException': (400, const BadRequestException().toProblemDetails().toJson()),
+  'UnauthorizedException': (401, UnauthorizedException().toProblemDetails().toJson()),
+  'ForbiddenException': (403, const ForbiddenException().toProblemDetails().toJson()),
+  'NotFoundException': (404, const NotFoundException().toProblemDetails().toJson()),
+  'MethodNotAllowedException': (
+    405,
+    MethodNotAllowedException(const []).toProblemDetails().toJson(),
+  ),
+  'NotAcceptableException': (406, const NotAcceptableException().toProblemDetails().toJson()),
+  'RequestTimeoutException': (408, const RequestTimeoutException().toProblemDetails().toJson()),
+  'ConflictException': (409, const ConflictException().toProblemDetails().toJson()),
+  'GoneException': (410, const GoneException().toProblemDetails().toJson()),
+  'PreconditionFailedException': (
+    412,
+    const PreconditionFailedException().toProblemDetails().toJson(),
+  ),
+  'ContentTooLargeException': (
+    413,
+    ContentTooLargeException().toProblemDetails().toJson(),
+  ),
+  'PayloadTooLargeException': (
+    413,
+    ContentTooLargeException().toProblemDetails().toJson(),
+  ),
   'UnsupportedMediaTypeException': (
     415,
-    UnsupportedMediaTypeException().toJson(),
+    const UnsupportedMediaTypeException().toProblemDetails().toJson(),
+  ),
+  'RangeNotSatisfiableException': (
+    416,
+    RangeNotSatisfiableException(0).toProblemDetails().toJson(),
+  ),
+  'UnprocessableContentException': (
+    422,
+    UnprocessableContentException().toProblemDetails().toJson(),
   ),
   'UnprocessableEntityException': (
     422,
-    UnprocessableEntityException().toJson(),
+    UnprocessableContentException().toProblemDetails().toJson(),
   ),
-  'TooManyRequestsException': (429, TooManyRequestsException().toJson()),
+  'TooManyRequestsException': (
+    429,
+    TooManyRequestsException().toProblemDetails().toJson(),
+  ),
   'InternalServerErrorException': (
     500,
-    InternalServerErrorException().toJson(),
+    const InternalServerErrorException().toProblemDetails().toJson(),
   ),
-  'NotImplementedException': (501, NotImplementedException().toJson()),
-  'BadGatewayException': (502, BadGatewayException().toJson()),
-  'ServiceUnavailableException': (503, ServiceUnavailableException().toJson()),
-  'GatewayTimeoutException': (504, GatewayTimeoutException().toJson()),
+  'NotImplementedException': (
+    501,
+    const NotImplementedException().toProblemDetails().toJson(),
+  ),
+  'BadGatewayException': (
+    502,
+    const BadGatewayException().toProblemDetails().toJson(),
+  ),
+  'ServiceUnavailableException': (
+    503,
+    const ServiceUnavailableException().toProblemDetails().toJson(),
+  ),
+  'GatewayTimeoutException': (
+    504,
+    const GatewayTimeoutException().toProblemDetails().toJson(),
+  ),
   'HttpVersionNotSupportedException': (
     505,
-    HttpVersionNotSupportedException().toJson(),
+    const HttpVersionNotSupportedException().toProblemDetails().toJson(),
   ),
 };
 
@@ -71,16 +108,12 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
       return null;
     }
     final name = staticType.element.displayName;
-    if (builtInExceptionsMap.containsKey(name)) {
-      final (statusCode, example) = builtInExceptionsMap[name]!;
+    final directBuiltIn = builtInExceptionsMap[name];
+    if (directBuiltIn != null) {
+      final (statusCode, example) = directBuiltIn;
       final message =
-          _inferExceptionMessage(
-            expression,
-            staticType,
-            null,
-            null,
-          ) ??
-          example['message']?.toString();
+          _inferExceptionMessage(expression, staticType, null, null) ??
+          example['detail']?.toString();
       return ExceptionResponse(
         statusCode: statusCode,
         message: message,
@@ -88,19 +121,13 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
         example: _buildBuiltInExceptionExample(example, statusCode, message),
       );
     }
-    final superTypes = staticType.allSupertypes;
-    for (final superType in superTypes) {
-      final superName = superType.element.displayName;
-      if (builtInExceptionsMap.containsKey(superName)) {
-        final (statusCode, example) = builtInExceptionsMap[superName]!;
+    for (final superType in staticType.allSupertypes) {
+      final superBuiltIn = builtInExceptionsMap[superType.element.displayName];
+      if (superBuiltIn != null) {
+        final (statusCode, example) = superBuiltIn;
         final message =
-            _inferExceptionMessage(
-              expression,
-              staticType,
-              null,
-              null,
-            ) ??
-            example['message']?.toString();
+            _inferExceptionMessage(expression, staticType, null, null) ??
+            example['detail']?.toString();
         return ExceptionResponse(
           statusCode: statusCode,
           message: message,
@@ -130,19 +157,24 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
       statusCode: statusCode,
       message: message,
       typeName: name,
-      example: {'statusCode': statusCode, 'message': message},
+      example: {
+        'type': 'about:blank',
+        'title': StatusCode(statusCode).reasonPhrase,
+        'status': statusCode,
+        'detail': ?message,
+      },
     );
   }
 
   Map<String, dynamic> _buildBuiltInExceptionExample(
-    Map<String, dynamic> defaultExample,
+    Map<String, Object?> defaultExample,
     int statusCode,
     String? message,
   ) {
     return {
       ...defaultExample,
-      'statusCode': statusCode,
-      if (message != null) 'message': message,
+      'status': statusCode,
+      'detail': ?message,
     };
   }
 
@@ -152,25 +184,20 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
   }
 
   bool _isSerinusExceptionElement(InterfaceElement element) {
-    if (element.displayName != 'SerinusException') {
+    final name = element.displayName;
+    if (name != 'HttpException' && name != 'SerinusException') {
       return false;
     }
-    final identifier = element.library.uri.path;
-    return identifier.contains('serinus');
+    return element.library.uri.path.contains('serinus');
   }
 
   ClassDeclaration? _findClassDeclaration(InterfaceType type) {
-    final existing = _analyzer.findClassDeclaration(type.element);
-    if (existing != null) {
-      return existing;
-    }
-    return null;
+    return _analyzer.findClassDeclaration(type.element);
   }
 
   String? _constructorNameFromExpression(Expression expression) {
     if (expression is InstanceCreationExpression) {
-      final name = expression.constructorName.name;
-      return name?.name;
+      return expression.constructorName.name?.name;
     }
     return null;
   }
@@ -190,17 +217,12 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
         expression.argumentList.arguments,
         constructor,
       );
-      if (fromArgs != null) {
-        return fromArgs;
-      }
-      final ctorElement = expression.constructorName.element;
+      if (fromArgs != null) return fromArgs;
       final fromElement = _statusCodeFromConstructorElement(
-        ctorElement,
+        expression.constructorName.element,
         visited: <ConstructorElement>{},
       );
-      if (fromElement != null) {
-        return fromElement;
-      }
+      if (fromElement != null) return fromElement;
     }
     return _statusCodeFromClassDeclaration(
       classDeclaration,
@@ -225,18 +247,14 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
         constructor,
         expression.constructorName.element,
       );
-      if (fromArgs != null) {
-        return fromArgs;
-      }
+      if (fromArgs != null) return fromArgs;
       if (constructor != null && classDeclaration != null) {
         final fallback = _messageFromConstructorDeclaration(
           constructor,
           classDeclaration,
           <ConstructorDeclaration>{},
         );
-        if (fallback != null) {
-          return fallback;
-        }
+        if (fallback != null) return fallback;
       }
     }
     return _messageFromClassDeclaration(
@@ -251,16 +269,12 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     required Set<ConstructorDeclaration> visited,
     String? constructorName,
   }) {
-    if (classDeclaration == null) {
-      return null;
-    }
+    if (classDeclaration == null) return null;
     final constructor = _findConstructorDeclaration(
       classDeclaration,
       constructorName,
     );
-    if (constructor == null) {
-      return null;
-    }
+    if (constructor == null) return null;
     return _statusCodeFromConstructorDeclaration(
       constructor,
       classDeclaration,
@@ -273,15 +287,12 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     ClassDeclaration classDeclaration,
     Set<ConstructorDeclaration> visited,
   ) {
-    if (!visited.add(constructor)) {
-      return null;
-    }
+    if (!visited.add(constructor)) return null;
     for (final initializer in constructor.initializers) {
       if (initializer is RedirectingConstructorInvocation) {
-        final targetName = initializer.constructorName?.name;
         final target = _findConstructorDeclaration(
           classDeclaration,
-          targetName,
+          initializer.constructorName?.name,
         );
         final redirected = target != null
             ? _statusCodeFromConstructorDeclaration(
@@ -290,14 +301,10 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
                 visited,
               )
             : null;
-        if (redirected != null) {
-          return redirected;
-        }
+        if (redirected != null) return redirected;
       } else if (initializer is SuperConstructorInvocation) {
         final fromSuper = _statusCodeFromSuperInvocation(initializer);
-        if (fromSuper != null) {
-          return fromSuper;
-        }
+        if (fromSuper != null) return fromSuper;
       }
     }
     return null;
@@ -307,35 +314,23 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     ConstructorElement? element, {
     required Set<ConstructorElement> visited,
   }) {
-    if (element == null) {
-      return null;
-    }
-    if (!visited.add(element)) {
-      return null;
-    }
-
+    if (element == null || !visited.add(element)) return null;
     final redirected = element.redirectedConstructor;
     if (redirected != null) {
       final value = _statusCodeFromConstructorElement(
         redirected,
         visited: visited,
       );
-      if (value != null) {
-        return value;
-      }
+      if (value != null) return value;
     }
-
     final superConstructor = element.superConstructor;
     if (superConstructor != null) {
       final value = _statusCodeFromConstructorElement(
         superConstructor,
         visited: visited,
       );
-      if (value != null) {
-        return value;
-      }
+      if (value != null) return value;
     }
-
     return null;
   }
 
@@ -345,31 +340,22 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
   ) {
     for (final argument in arguments) {
       if (argument is NamedArgument &&
-          argument.name.stringValue == 'statusCode') {
+          (argument.name.lexeme == 'statusCode' ||
+              argument.name.lexeme == 'status')) {
         final value = _evaluateIntConstant(argument.argumentExpression);
-        if (value != null) {
-          return value;
-        }
+        if (value != null) return value;
       }
     }
-    if (constructor == null) {
-      return null;
-    }
+    if (constructor == null) return null;
     final positionalParams = _positionalParameters(constructor);
     var index = 0;
     for (final argument in arguments) {
-      if (argument is NamedArgument) {
-        continue;
-      }
-      if (index >= positionalParams.length) {
-        break;
-      }
-      final parameter = positionalParams[index];
-      if (_parameterName(parameter) == 'statusCode') {
+      if (argument is NamedArgument) continue;
+      if (index >= positionalParams.length) break;
+      final paramName = _parameterName(positionalParams[index]);
+      if (paramName == 'statusCode' || paramName == 'status') {
         final value = _evaluateIntConstant(argument);
-        if (value != null) {
-          return value;
-        }
+        if (value != null) return value;
       }
       index++;
     }
@@ -379,11 +365,10 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
   int? _statusCodeFromSuperInvocation(SuperConstructorInvocation invocation) {
     for (final argument in invocation.argumentList.arguments) {
       if (argument is NamedArgument &&
-          argument.name.stringValue == 'statusCode') {
+          (argument.name.lexeme == 'statusCode' ||
+              argument.name.lexeme == 'status')) {
         final value = _evaluateIntConstant(argument.argumentExpression);
-        if (value != null) {
-          return value;
-        }
+        if (value != null) return value;
       }
     }
     return null;
@@ -394,16 +379,12 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     required Set<ConstructorDeclaration> visited,
     String? constructorName,
   }) {
-    if (classDeclaration == null) {
-      return null;
-    }
+    if (classDeclaration == null) return null;
     final constructor = _findConstructorDeclaration(
       classDeclaration,
       constructorName,
     );
-    if (constructor == null) {
-      return null;
-    }
+    if (constructor == null) return null;
     return _messageFromConstructorDeclaration(
       constructor,
       classDeclaration,
@@ -416,15 +397,12 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     ClassDeclaration classDeclaration,
     Set<ConstructorDeclaration> visited,
   ) {
-    if (!visited.add(constructor)) {
-      return null;
-    }
+    if (!visited.add(constructor)) return null;
     for (final initializer in constructor.initializers) {
       if (initializer is RedirectingConstructorInvocation) {
-        final targetName = initializer.constructorName?.name;
         final target = _findConstructorDeclaration(
           classDeclaration,
-          targetName,
+          initializer.constructorName?.name,
         );
         final redirected = target != null
             ? _messageFromConstructorDeclaration(
@@ -433,25 +411,18 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
                 visited,
               )
             : null;
-        if (redirected != null) {
-          return redirected;
-        }
+        if (redirected != null) return redirected;
       } else if (initializer is SuperConstructorInvocation) {
         final fromSuper = _messageFromSuperInvocation(initializer, constructor);
-        if (fromSuper != null) {
-          return fromSuper;
-        }
+        if (fromSuper != null) return fromSuper;
       }
     }
-    final parameters = constructor.parameters.parameters;
-    for (final parameter in parameters) {
+    for (final parameter in constructor.parameters.parameters) {
       if (_parameterName(parameter) == 'message') {
         final defaultValue = _defaultValueForParameter(parameter);
         if (defaultValue != null) {
           final evaluated = _evaluateStringConstant(defaultValue);
-          if (evaluated != null) {
-            return evaluated;
-          }
+          if (evaluated != null) return evaluated;
         }
       }
     }
@@ -462,16 +433,13 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     ClassDeclaration? classDeclaration,
     String? constructorName,
   ) {
-    if (classDeclaration == null) {
-      return null;
-    }
-    // ignore: deprecated_member_use
-    final constructors = classDeclaration.body.members
+    if (classDeclaration == null) return null;
+    final body = classDeclaration.body;
+    if (body is! BlockClassBody) return null;
+    final constructors = body.members
         .whereType<ConstructorDeclaration>()
         .toList();
-    if (constructors.isEmpty) {
-      return null;
-    }
+    if (constructors.isEmpty) return null;
     if (constructorName == null || constructorName.isEmpty) {
       return constructors.firstWhere(
         (ctor) => ctor.name == null,
@@ -493,19 +461,17 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     ConstructorElement? constructorElement,
   ) {
     final constructorParameters = constructorElement?.formalParameters ?? [];
-    final messageConstructorParameter = constructorParameters.indexed.where((
-      element,
-    ) {
-      return ((element.$2.isPositional == true) ||
-              element.$2.isOptionalPositional == true) &&
-          element.$2.displayName == 'message';
-    }).firstOrNull;
+    final messageConstructorParameter = constructorParameters.indexed
+        .where(
+          (element) =>
+              (element.$2.isPositional || element.$2.isOptionalPositional) &&
+              element.$2.displayName == 'message',
+        )
+        .firstOrNull;
     for (final (index, argument) in arguments.indexed) {
-      if (argument is NamedArgument && argument.name.stringValue == 'message') {
+      if (argument is NamedArgument && argument.name.lexeme == 'message') {
         final value = _evaluateStringConstant(argument.argumentExpression);
-        if (value != null) {
-          return value;
-        }
+        if (value != null) return value;
       }
       if (argument is SimpleStringLiteral &&
           messageConstructorParameter != null &&
@@ -514,28 +480,19 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
       }
     }
     if (arguments.isEmpty && messageConstructorParameter != null) {
-      final defaultValue = messageConstructorParameter.$2
-          .computeConstantValue();
-      return defaultValue?.toStringValue();
+      return messageConstructorParameter.$2
+          .computeConstantValue()
+          ?.toStringValue();
     }
-    if (constructor == null) {
-      return null;
-    }
+    if (constructor == null) return null;
     final positionalParams = _positionalParameters(constructor);
     var index = 0;
     for (final argument in arguments) {
-      if (argument is NamedArgument) {
-        continue;
-      }
-      if (index >= positionalParams.length) {
-        break;
-      }
-      final parameter = positionalParams[index];
-      if (_parameterName(parameter) == 'message') {
+      if (argument is NamedArgument) continue;
+      if (index >= positionalParams.length) break;
+      if (_parameterName(positionalParams[index]) == 'message') {
         final value = _evaluateStringConstant(argument);
-        if (value != null) {
-          return value;
-        }
+        if (value != null) return value;
       }
       index++;
     }
@@ -547,11 +504,9 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     ConstructorDeclaration constructor,
   ) {
     for (final argument in invocation.argumentList.arguments) {
-      if (argument is NamedArgument && argument.name.stringValue == 'message') {
+      if (argument is NamedArgument && argument.name.lexeme == 'message') {
         final literal = _evaluateStringConstant(argument.argumentExpression);
-        if (literal != null) {
-          return literal;
-        }
+        if (literal != null) return literal;
         final identifier = _identifierName(argument.argumentExpression);
         if (identifier != null) {
           final defaultValue = _defaultValueForParameterNamed(
@@ -560,9 +515,7 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
           );
           if (defaultValue != null) {
             final evaluated = _evaluateStringConstant(defaultValue);
-            if (evaluated != null) {
-              return evaluated;
-            }
+            if (evaluated != null) return evaluated;
           }
         }
       }
@@ -573,26 +526,17 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
   List<FormalParameter> _positionalParameters(
     ConstructorDeclaration constructor,
   ) {
-    final result = <FormalParameter>[];
-    for (final parameter in constructor.parameters.parameters) {
-      if (!parameter.isNamed) {
-        result.add(parameter);
-      }
-    }
-    return result;
+    return [
+      for (final parameter in constructor.parameters.parameters)
+        if (!parameter.isNamed) parameter,
+    ];
   }
 
-  String? _parameterName(FormalParameter parameter) {
-    final fragment = parameter.declaredFragment;
-    if (fragment != null) {
-      return fragment.element.displayName;
-    }
-    return null;
-  }
+  String? _parameterName(FormalParameter parameter) =>
+      parameter.declaredFragment?.element.displayName;
 
-  Expression? _defaultValueForParameter(FormalParameter parameter) {
-    return parameter.defaultClause?.value;
-  }
+  Expression? _defaultValueForParameter(FormalParameter parameter) =>
+      parameter.defaultClause?.value;
 
   Expression? _defaultValueForParameterNamed(
     ConstructorDeclaration constructor,
@@ -607,12 +551,8 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
   }
 
   String? _identifierName(Expression expression) {
-    if (expression is SimpleIdentifier) {
-      return expression.name;
-    }
-    if (expression is PrefixedIdentifier) {
-      return expression.identifier.name;
-    }
+    if (expression is SimpleIdentifier) return expression.name;
+    if (expression is PrefixedIdentifier) return expression.identifier.name;
     return null;
   }
 
@@ -620,9 +560,7 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     final expr = expression is NamedArgument
         ? expression.argumentExpression
         : expression as Expression;
-    if (expr is IntegerLiteral) {
-      return expr.value;
-    }
+    if (expr is IntegerLiteral) return expr.value;
     return null;
   }
 
@@ -630,16 +568,12 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     final expr = expression is NamedArgument
         ? expression.argumentExpression
         : expression as Expression;
-    if (expr is SimpleStringLiteral) {
-      return expr.value;
-    }
+    if (expr is SimpleStringLiteral) return expr.value;
     if (expr is AdjacentStrings) {
       final buffer = StringBuffer();
       for (final string in expr.strings) {
         final value = _evaluateStringConstant(string);
-        if (value == null) {
-          return null;
-        }
+        if (value == null) return null;
         buffer.write(value);
       }
       return buffer.toString();

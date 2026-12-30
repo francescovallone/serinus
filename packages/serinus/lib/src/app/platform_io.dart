@@ -64,11 +64,13 @@ WebSocketMountHandle mountWebSocketGateways({
   GlobalPrefix? globalPrefix,
   TrailingSlashPolicy trailingSlashPolicy = TrailingSlashPolicy.strict,
   Codec<Object?, List<int>>? jsonCodec,
+  Logger? logger,
 }) {
   final sharedByPath = <String, (ModuleScope, WebSocketGateway)>{};
   final dedicatedByPort = <int, Map<String, (ModuleScope, WebSocketGateway)>>{};
   final dedicatedHostByPort = <int, Object>{};
   final routes = <(ModuleScope, RegisteredRoute)>[];
+  final wsLogger = logger?.child('WebSocketRegistry');
 
   for (final (scope, instance) in container.singletons) {
     if (instance is! WebSocketGateway) continue;
@@ -92,6 +94,7 @@ WebSocketMountHandle mountWebSocketGateways({
         gwPort,
         () => instance.host ?? io.InternetAddress.loopbackIPv4,
       );
+      wsLogger?.info('Mapped {$normalized, $gwPort} WebSocket Gateway');
       routes.add((
         scope,
         RegisteredRoute(
@@ -118,6 +121,7 @@ WebSocketMountHandle mountWebSocketGateways({
       );
     }
     sharedByPath[normalized] = (scope, instance);
+    wsLogger?.info('Mapped {$normalized, ${engine.port}} WebSocket Gateway');
     routes.add((
       scope,
       RegisteredRoute(

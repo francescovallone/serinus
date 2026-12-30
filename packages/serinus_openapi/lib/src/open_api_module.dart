@@ -1,8 +1,8 @@
-import 'dart:io';
-
 import 'package:openapi_types/openapi_types.dart';
 import 'package:serinus/serinus.dart';
+
 import 'open_api_registry.dart';
+import 'path_template.dart';
 import 'render/open_api_render_factory.dart';
 import 'render/swagger_ui.dart';
 
@@ -15,7 +15,7 @@ enum OpenApiRender {
   scalar,
 }
 
-/// Enum representing the OpenAPI versions.
+/// Enum representing the OpenAPI output formats.
 enum OpenApiParseType {
   /// JSON format
   json,
@@ -24,87 +24,116 @@ enum OpenApiParseType {
   yaml,
 }
 
-/// Controller to serve the OpenAPI UI
-class OpenApiController extends Controller {
-  /// Path to the OpenAPI specification file.
-  final String specPath;
+/// Serinus v3 controller serving the cached OpenAPI UI and raw spec with zero
+/// disk I/O per request.
+final class OpenApiController extends Controller {
+  final OpenApiRegistry registry;
 
-  /// Constructor
-  OpenApiController({required this.specPath, required String path})
-    : super(path.startsWith('/') ? path : '/$path') {
-    on(Route.get('/'), (RequestContext context) async {
-      if (context.queryAs<bool>('raw') == true) {
-        if (specPath.endsWith('.json')) {
-          context.response.contentType = ContentType.json;
-        } else {
-          context.response.contentType = ContentType.text;
+  OpenApiController({
+    required this.registry,
+    required String path,
+  }) : super(OpenApiPathTemplates.normalizePath(path)) {
+    get<Response>(
+      '/',
+      (ctx) {
+        if (ctx.query<bool?>('raw') == true) {
+          return registry.rawSpecResponse;
         }
-        return File(specPath).readAsStringSync();
-      }
-      context.response.contentType = ContentType.html;
-      return context.use<OpenApiRegistry>().content;
-    });
+        return registry.htmlResponse;
+      },
+      versions: const [versionNeutral],
+    );
   }
 }
 
-/// The [OpenApiModule] class is used to generate the Swagger documentation.
+/// Serinus v3 [Module] that generates and serves OpenAPI documentation from
+/// your application's routes, `serinus_contract` [Endpoint]s, and optional
+/// static analyzer enrichment.
 class OpenApiModule extends Module {
-  final OpenAPIDocument _document;
-
-  /// The OpenAPI version.
+  /// The OpenAPI specification version.
   final OpenApiVersion version;
 
-  /// The path where the OpenAPI UI will be served.
+  /// The path where the OpenAPI UI will be served (defaults to `'openapi'`).
   final String path;
 
   /// The render options for the OpenAPI UI.
   final RenderOptions options;
 
-  /// The file path where the OpenAPI specification will be saved.
-  final String specFileSavePath;
+  /// Optional file or directory path where the OpenAPI specification will be
+  /// saved. When `null`, the specification is kept purely in memory.
+  final String? specFileSavePath;
 
-  /// Whether to analyze the OpenAPI document.
+  /// Whether to run optional static `package:analyzer` AST enrichment.
   final bool analyze;
 
-  /// The parse type for the OpenAPI document.
+  /// The output format (`yaml` or `json`).
   final OpenApiParseType parseType;
 
-  /// Allow an optimized analysis.
-  /// The analyzer will ignore files with lastModified older than the creation date of the spec file
-  ///
-  /// It is used if the file does not exists.
-  ///
-  /// [Default: false]
+  /// When `true` with [analyze], skips re-analyzing files older than the
+  /// existing spec file.
   final bool optimizedAnalysis;
 
-  /// List of paths to include in the analysis.
-  ///
-  /// By Default it includes 'lib' and 'bin' folders.
-  ///
-  /// Remember that paths must be absolute to [Directory.current]
+  /// When `true` with `analyze: false` and an existing [specFileSavePath],
+  /// serves the existing file from disk without regenerating.
+  final bool reuseExistingSpecFile;
+
+  /// Additional paths to include when [analyze] is enabled.
   final List<String> includePaths;
 
-  /// Whether to include generated files (ending with .g.dart) in the analysis.
+  /// Whether to include `.g.dart` generated files when [analyze] is enabled.
   final bool includeGeneratedFiles;
 
+  /// Optional standalone or additional `serinus_contract` [Endpoint]s.
+  final List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts;
+
   OpenApiModule._(
-    this._document, {
+    OpenAPIDocument<Map<String, dynamic>> document, {
     this.path = 'openapi',
-    this.specFileSavePath = '',
+    this.specFileSavePath,
     this.version = OpenApiVersion.v3_1,
     this.options = const SwaggerUIOptions(),
     this.analyze = false,
     this.parseType = OpenApiParseType.yaml,
     this.optimizedAnalysis = false,
+    this.reuseExistingSpecFile = false,
     this.includePaths = const [],
     this.includeGeneratedFiles = false,
-  });
+    this.contracts = const [],
+  }) : super(
+         providers: [
+           provide<OpenApiRegistry>(
+             () => OpenApiRegistry(
+               app: inject<SerinusApplication>(),
+               version: version,
+               document: document,
+               path: path,
+               specFileSavePath: specFileSavePath,
+               options: options,
+               analyze: analyze,
+               parseType: parseType,
+               optimizedAnalysis: optimizedAnalysis,
+               reuseExistingSpecFile: reuseExistingSpecFile,
+               includePaths: includePaths,
+               includeGeneratedFiles: includeGeneratedFiles,
+               contracts: contracts,
+             ),
+           ),
+         ],
+         controllers: [
+           () => OpenApiController(
+             registry: inject<OpenApiRegistry>(),
+             path: path,
+           ),
+         ],
+         exports: const [OpenApiRegistry],
+         moduleKey: OpenApiPathTemplates.normalizePath(path),
+       );
 
-  static Map<String, PathItemObjectV3> _defaultV3Paths() {
-    return {'/': PathItemObjectV3(operations: {})};
-  }
+  static Map<String, PathItemObjectV3> _defaultV3Paths() => {
+    '/': PathItemObjectV3(operations: {}),
+  };
 
-  /// Factory method to create an [OpenApiModule] for OpenAPI v2.
+  /// Creates an [OpenApiModule] targeting OpenAPI 2.0 (Swagger).
   factory OpenApiModule.v2(
     InfoObject info, {
     Map<String, SchemaObjectV2>? definitions,
@@ -117,10 +146,13 @@ class OpenApiModule extends Module {
     bool analyze = false,
     OpenApiParseType parseType = OpenApiParseType.yaml,
     bool optimizedAnalysis = false,
+    bool reuseExistingSpecFile = false,
     List<String> includePaths = const [],
     bool includeGeneratedFiles = false,
+    List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts =
+        const [],
   }) {
-    final DocumentV2 document = DocumentV2(
+    final document = DocumentV2(
       info: info,
       definitions: definitions ?? {},
       paths: {},
@@ -131,20 +163,23 @@ class OpenApiModule extends Module {
     return OpenApiModule._(
       document,
       path: path ?? 'openapi',
-      specFileSavePath: specFileSavePath ?? '',
+      specFileSavePath: specFileSavePath,
       version: OpenApiVersion.v2,
       options: options,
       analyze: analyze,
       parseType: parseType,
       optimizedAnalysis: optimizedAnalysis,
+      reuseExistingSpecFile: reuseExistingSpecFile,
       includePaths: includePaths,
       includeGeneratedFiles: includeGeneratedFiles,
+      contracts: contracts,
     );
   }
 
-  /// Factory method to create an [OpenApiModule] for OpenAPI v3.
+  /// Creates an [OpenApiModule] targeting OpenAPI 3.0.x.
   factory OpenApiModule.v3(
     InfoObject info, {
+    List<ServerObjectV3>? servers,
     ComponentsObjectV3? components,
     ExternalDocumentationObjectV3? externalDocs,
     List<TagObjectV3>? tags,
@@ -155,11 +190,15 @@ class OpenApiModule extends Module {
     bool analyze = false,
     OpenApiParseType parseType = OpenApiParseType.yaml,
     bool optimizedAnalysis = false,
+    bool reuseExistingSpecFile = false,
     List<String> includePaths = const [],
     bool includeGeneratedFiles = false,
+    List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts =
+        const [],
   }) {
-    final DocumentV3 document = DocumentV3(
+    final document = DocumentV3(
       info: info,
+      servers: servers,
       paths: _defaultV3Paths(),
       components: components,
       externalDocs: externalDocs,
@@ -169,73 +208,63 @@ class OpenApiModule extends Module {
     return OpenApiModule._(
       document,
       path: path ?? 'openapi',
-      specFileSavePath: specFileSavePath ?? '',
+      specFileSavePath: specFileSavePath,
       version: OpenApiVersion.v3_0,
       options: options,
       analyze: analyze,
-      optimizedAnalysis: optimizedAnalysis,
       parseType: parseType,
+      optimizedAnalysis: optimizedAnalysis,
+      reuseExistingSpecFile: reuseExistingSpecFile,
       includePaths: includePaths,
       includeGeneratedFiles: includeGeneratedFiles,
+      contracts: contracts,
     );
   }
 
-  /// Factory method to create an [OpenApiModule] for OpenAPI v3.1.
+  /// Creates an [OpenApiModule] targeting OpenAPI 3.1.x.
   factory OpenApiModule.v31(
     InfoObjectV31 info, {
+    List<ServerObjectV3>? servers,
     List<TagObjectV3>? tags,
     ComponentsObjectV31? components,
     ExternalDocumentationObjectV3? externalDocs,
+    List<Map<String, List<String>>>? security,
     String? path,
     String? specFileSavePath,
     RenderOptions options = const SwaggerUIOptions(),
     bool analyze = false,
     OpenApiParseType parseType = OpenApiParseType.yaml,
     bool optimizedAnalysis = false,
+    bool reuseExistingSpecFile = false,
     List<String> includePaths = const [],
     bool includeGeneratedFiles = false,
+    List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts =
+        const [],
   }) {
-    final DocumentV31 document = DocumentV31(
+    final document = DocumentV31(
       info: info,
-      structure: PathsWebhooksComponentsV31(components: components),
+      servers: servers,
+      structure: PathsWebhooksComponentsV31(
+        paths: {'/': PathItemObjectV31(operations: {})},
+        components: components,
+      ),
       tags: tags,
       externalDocs: externalDocs,
+      security: security,
     );
     return OpenApiModule._(
       document,
       path: path ?? 'openapi',
-      specFileSavePath: specFileSavePath ?? '',
+      specFileSavePath: specFileSavePath,
       version: OpenApiVersion.v3_1,
       options: options,
       analyze: analyze,
       parseType: parseType,
       optimizedAnalysis: optimizedAnalysis,
+      reuseExistingSpecFile: reuseExistingSpecFile,
       includePaths: includePaths,
       includeGeneratedFiles: includeGeneratedFiles,
-    );
-  }
-
-  @override
-  Future<DynamicModule> registerAsync(ApplicationConfig config) async {
-    final specFile =
-        '$specFileSavePath${specFileSavePath.isNotEmpty && !specFileSavePath.endsWith('/') ? '/' : ''}openapi.${parseType == OpenApiParseType.yaml ? 'yaml' : 'json'}';
-    return DynamicModule(
-      controllers: [OpenApiController(path: path, specPath: specFile)],
-      providers: [
-        OpenApiRegistry(
-          config,
-          version,
-          _document,
-          path,
-          specFile,
-          options,
-          analyze,
-          parseType: parseType,
-          optimizedAnalysis: optimizedAnalysis,
-          includePaths: includePaths,
-          includeGeneratedFiles: includeGeneratedFiles,
-        ),
-      ],
+      contracts: contracts,
     );
   }
 }

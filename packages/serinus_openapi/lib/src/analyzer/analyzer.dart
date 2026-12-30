@@ -10,71 +10,128 @@ import 'package:analyzer/dart/element/type.dart';
 import 'package:openapi_types/openapi_types.dart';
 
 import '../annotations/open_api_annotation.dart';
+import '../path_template.dart';
+import '../schema_converter.dart';
 import 'models.dart';
 import 'visitors/exceptions_visitor.dart';
 import 'visitors/models_provider_visitor.dart';
 import 'visitors/request_body_visitor.dart';
 
-/// Analyzer class to analyze Dart code and extract OpenAPI route information.
+/// Static AST analyzer to optionally enrich OpenAPI route specifications with
+/// Dart DTO fields, method annotations, and thrown [HttpException]s.
 class Analyzer {
-  /// The OpenAPI version being used.
+  /// The OpenAPI version being generated.
   final OpenApiVersion version;
 
-  /// Whether to include generated files (ending with .g.dart) in the analysis.
+  /// Whether to include generated files (ending with `.g.dart`) in analysis.
   final bool includeGeneratedFiles;
 
   /// Constructor for [Analyzer].
   Analyzer(this.version, {this.includeGeneratedFiles = false});
 
-  /// A map of model types to their schema descriptors.
+  static final RegExp _genericAngleRe = RegExp(r'<([^>]+)>');
+  static const Set<String> _v3VerbMethods = {
+    'get',
+    'post',
+    'put',
+    'patch',
+    'delete',
+    'all',
+  };
+  static const List<String> _fastFilterTokens = [
+    'Controller',
+    'ModelProvider',
+    'jsonCodec',
+    'HttpException',
+    'SerinusException',
+    'RouteRegistrar',
+  ];
+
+  /// Map of model types to their schema descriptors.
   final Map<InterfaceElement, SchemaDescriptor> modelTypeSchemas = {};
 
-  /// A set of model provider types.
+  /// Set of registered model provider / codec types.
   final Set<InterfaceElement> modelProviderTypes = {};
 
-  /// A set of registered model providers.
+  /// O(1) lookup of registered model types by simple name.
+  final Map<String, InterfaceElement> _modelTypesByName = {};
+
+  /// O(1) lookup of generated schema descriptors by simple name.
+  final Map<String, SchemaDescriptor> _schemasByName = {};
+
+  /// Set of already processed ModelProvider declarations.
   final Set<InterfaceElement> _registeredModelProviders = {};
 
-  /// A map of class declarations for interface elements.
+  /// Map of class declarations for interface elements.
   final Map<InterfaceElement, ClassDeclaration> classDeclarations = {};
 
-  /// Analyzes the Dart code and extracts route information.
+  /// O(1) lookup of class declarations by `libraryUri#displayName`.
+  final Map<String, ClassDeclaration> _classDeclsByKey = {};
+
+  String get _schemaRefPrefix => version == OpenApiVersion.v2
+      ? '#/definitions/'
+      : '#/components/schemas/';
+
+  /// Analyzes Dart source files and extracts route descriptions per controller.
   Future<Map<String, List<RouteDescription>>> analyze([
     int? modificationStamp,
     List<String>? includePaths,
   ]) async {
     modelTypeSchemas.clear();
     modelProviderTypes.clear();
+    _modelTypesByName.clear();
+    _schemasByName.clear();
     _registeredModelProviders.clear();
     classDeclarations.clear();
-    FileSystemEntity file = Directory.current;
-    final collection = AnalysisContextCollection(
-      includedPaths: [
-        '${file.absolute.path}${Platform.pathSeparator}lib',
-        '${file.absolute.path}${Platform.pathSeparator}bin',
-        ...?includePaths,
-      ],
-    );
+    _classDeclsByKey.clear();
+
+    final cwd = Directory.current.absolute.path;
+    final candidatePaths = <String>[
+      '$cwd${Platform.pathSeparator}lib',
+      '$cwd${Platform.pathSeparator}bin',
+      ...?includePaths,
+    ];
+    final existingPaths = <String>[
+      for (final p in candidatePaths)
+        if (Directory(p).existsSync() || File(p).existsSync()) p,
+    ];
+    if (existingPaths.isEmpty) {
+      return {};
+    }
+
+    final collection = AnalysisContextCollection(includedPaths: existingPaths);
     final handlersByControllers = <String, List<RouteDescription>>{};
     final libraries = <ResolvedLibraryResult>[];
+    final seenLibraries = <String>{};
+
     for (final context in collection.contexts) {
-      final analyzedFiles = context.contextRoot.analyzedFiles();
-      for (final filePath in analyzedFiles) {
+      for (final filePath in context.contextRoot.analyzedFiles()) {
         if (!filePath.endsWith('.dart') ||
-            (!includeGeneratedFiles && filePath.endsWith('.g.dart')) ||
-            filePath
-                .replaceAll(file.absolute.path, '')
-                .replaceAll('\\', '/')
-                .startsWith('/example')) {
+            (!includeGeneratedFiles && filePath.endsWith('.g.dart'))) {
+          continue;
+        }
+        final relPath = filePath
+            .replaceFirst(cwd, '')
+            .replaceAll(r'\', '/');
+        if (relPath.startsWith('/example/')) {
           continue;
         }
         final fileResult = context.currentSession.getFile(filePath);
-        if (fileResult is FileResult &&
-            modificationStamp != null &&
-            fileResult.file.exists &&
-            fileResult.file.modificationStamp < modificationStamp) {
-          continue;
+        if (fileResult is FileResult) {
+          if (modificationStamp != null &&
+              fileResult.file.exists &&
+              fileResult.file.modificationStamp < modificationStamp) {
+            continue;
+          }
+          // Fast source pre-filter: skip files that cannot declare
+          // controllers, codecs, model providers, or custom exceptions before
+          // incurring full semantic resolution via getResolvedLibrary.
+          if (fileResult.file.exists &&
+              !_mightBeRelevantSource(fileResult.file.readAsStringSync())) {
+            continue;
+          }
         }
+        if (!seenLibraries.add(filePath)) continue;
         final result = await context.currentSession.getResolvedLibrary(
           filePath,
         );
@@ -83,6 +140,7 @@ class Analyzer {
         }
       }
     }
+
     for (final library in libraries) {
       final providerCollector = ModelProviderInvocationCollector(
         _resolveInterfaceType,
@@ -91,12 +149,16 @@ class Analyzer {
         unit.unit.accept(providerCollector);
         for (final declaration in unit.unit.declarations) {
           if (declaration is ClassDeclaration) {
-            final element = declaration.declaredFragment;
+            final element = declaration.declaredFragment?.element;
             if (element != null) {
-              classDeclarations[element.element] = declaration;
+              classDeclarations[element] = declaration;
+              _classDeclsByKey[_elementKey(element)] = declaration;
             }
           }
         }
+      }
+      for (final codecModel in providerCollector.codecModelTypes) {
+        _registerModelType(codecModel);
       }
       for (final clazz in library.element.classes) {
         final modelProvider = clazz.firstFragment.element.allSupertypes
@@ -110,30 +172,39 @@ class Analyzer {
         }
       }
     }
+
     for (final classDeclaration in classDeclarations.values) {
-      final methods = <MethodDeclaration>[];
-      final handlers = <String, RouteDescription>{};
       final isController =
-          classDeclaration.extendsClause?.superclass.name.value() ==
+          classDeclaration.extendsClause?.superclass.name.lexeme ==
           'Controller';
       if (!isController) {
         continue;
       }
+
+      final methods = <MethodDeclaration>[];
+      final handlers = <String, RouteDescription>{};
       final controllerName = classDeclaration.namePart.typeName.lexeme;
-      // ignore: deprecated_member_use
-      for (final member in classDeclaration.body.members) {
+      final body = classDeclaration.body;
+      if (body is! BlockClassBody) {
+        continue;
+      }
+
+      for (final member in body.members) {
         if (member is MethodDeclaration) {
           methods.add(member);
         } else if (member is ConstructorDeclaration) {
-          final body = member.body;
-          if (body is BlockFunctionBody) {
+          final controllerBasePath = _extractControllerBasePath(member);
+          final ctorBody = member.body;
+          if (ctorBody is BlockFunctionBody) {
             final analyzedHandlers = _analyzeStatements(
-              body.block.statements.whereType<ExpressionStatement>(),
+              ctorBody.block.statements.whereType<ExpressionStatement>(),
+              controllerBasePath: controllerBasePath,
             );
             handlers.addAll(analyzedHandlers);
           }
         }
       }
+
       for (final method in methods) {
         final methodName = method.name.lexeme;
         final savedHandler = handlers[methodName];
@@ -168,11 +239,34 @@ class Analyzer {
               : baseOperationId;
         }
       }
-      if (isController) {
-        handlersByControllers[controllerName] = handlers.values.toList();
+
+      handlersByControllers[controllerName] = handlers.values.toList();
+    }
+
+    return handlersByControllers;
+  }
+
+  static bool _mightBeRelevantSource(String source) {
+    for (final token in _fastFilterTokens) {
+      if (source.contains(token)) return true;
+    }
+    return false;
+  }
+
+  static String _elementKey(InterfaceElement element) =>
+      '${element.library.uri}#${element.displayName}';
+
+  String _extractControllerBasePath(ConstructorDeclaration ctor) {
+    for (final init in ctor.initializers) {
+      if (init is SuperConstructorInvocation) {
+        final args = init.argumentList.arguments;
+        if (args.isNotEmpty) {
+          final str = _stringFromExpression(args.first);
+          if (str != null) return str;
+        }
       }
     }
-    return handlersByControllers;
+    return '/';
   }
 
   void _registerModelProviderDeclaration(
@@ -185,8 +279,10 @@ class Analyzer {
     if (!_extendsModelProvider(element)) {
       return;
     }
+    final body = declaration.body;
+    if (body is! BlockClassBody) return;
     final modelTypes = <InterfaceType>{};
-    for (final member in declaration.body.members) {
+    for (final member in body.members) {
       if (member is MethodDeclaration && member.isGetter) {
         final name = member.name.lexeme;
         if (name == 'toJsonModels' || name == 'fromJsonModels') {
@@ -208,14 +304,10 @@ class Analyzer {
         if (element is MapLiteralEntry) {
           if (element.key is StringLiteral) {
             final valueType = _resolveInterfaceType(element.value);
-            if (valueType != null) {
-              yield valueType;
-            }
+            if (valueType != null) yield valueType;
           } else {
-            final interface = _resolveInterfaceType(element.key);
-            if (interface != null) {
-              yield interface;
-            }
+            final iface = _resolveInterfaceType(element.key);
+            if (iface != null) yield iface;
           }
         }
       }
@@ -244,39 +336,27 @@ class Analyzer {
     if (!modelProviderTypes.add(element)) {
       return;
     }
-
+    final name = element.name ?? element.displayName;
+    if (name.isNotEmpty) {
+      _modelTypesByName[name] = element;
+    }
     final descriptor = _buildSchemaDescriptorFromClass(
       type,
       <InterfaceElement>{},
     );
     modelTypeSchemas[element] = descriptor;
+    if (name.isNotEmpty) {
+      _schemasByName[name] = descriptor;
+    }
   }
 
   bool _isRegisterableModelElement(InterfaceElement element) {
     return element.library.uri.scheme != 'dart';
   }
 
-  /// Finds the class declaration for a given interface element.
+  /// Finds the class declaration for a given interface element in O(1).
   ClassDeclaration? findClassDeclaration(InterfaceElement element) {
-    final direct = classDeclarations[element];
-    if (direct != null) {
-      return direct;
-    }
-
-    for (final entry in classDeclarations.entries) {
-      if (_matchesInterfaceElement(entry.key, element)) {
-        return entry.value;
-      }
-    }
-    return null;
-  }
-
-  bool _matchesInterfaceElement(
-    InterfaceElement left,
-    InterfaceElement right,
-  ) {
-    return left.displayName == right.displayName &&
-        left.library.uri == right.library.uri;
+    return classDeclarations[element] ?? _classDeclsByKey[_elementKey(element)];
   }
 
   SchemaDescriptor _buildSchemaDescriptorFromClass(
@@ -305,37 +385,25 @@ class Analyzer {
   }
 
   InterfaceType? _resolveInterfaceType(Expression? expression) {
-    if (expression == null) {
-      return null;
-    }
+    if (expression == null) return null;
 
     if (expression is TypeLiteral) {
       final annotationType = expression.type.type;
-      if (annotationType is InterfaceType) {
-        return annotationType;
-      }
+      if (annotationType is InterfaceType) return annotationType;
     }
     if (expression is InstanceCreationExpression) {
       final createdType = expression.constructorName.type.type;
-      if (createdType is InterfaceType) {
-        return createdType;
-      }
+      if (createdType is InterfaceType) return createdType;
       final element = expression.constructorName.type.element;
-      if (element is InterfaceElement) {
-        return element.thisType;
-      }
+      if (element is InterfaceElement) return element.thisType;
     }
     if (expression is ConstructorReference) {
       final type = expression.constructorName.type.element;
-      if (type is InterfaceElement) {
-        return type.thisType;
-      }
+      if (type is InterfaceElement) return type.thisType;
     }
     if (expression is Identifier) {
       final element = expression.element;
-      if (element is InterfaceElement) {
-        return element.thisType;
-      }
+      if (element is InterfaceElement) return element.thisType;
     }
     if (expression is PrefixedIdentifier) {
       return _resolveInterfaceType(expression.identifier);
@@ -352,11 +420,11 @@ class Analyzer {
       return staticType;
     }
     if (staticType is FunctionType) {
-      if (staticType.returnType.getDisplayString() == 'Map<String, dynamic>') {
+      final retDisplay = staticType.returnType.getDisplayString();
+      if (retDisplay == 'Map<String, dynamic>' ||
+          retDisplay == 'Map<String, Object?>') {
         final firstParamType = staticType.formalParameters.firstOrNull?.type;
-        if (firstParamType is InterfaceType) {
-          return firstParamType;
-        }
+        if (firstParamType is InterfaceType) return firstParamType;
       }
       if (staticType.returnType is InterfaceType) {
         return staticType.returnType as InterfaceType;
@@ -372,33 +440,143 @@ class Analyzer {
   }
 
   Map<String, RouteDescription> _analyzeStatements(
-    Iterable<ExpressionStatement> statements,
-  ) {
+    Iterable<ExpressionStatement> statements, {
+    required String controllerBasePath,
+  }) {
     final handlers = <String, RouteDescription>{};
     for (final statement in statements) {
       final expression = statement.expression;
-      if (expression is MethodInvocation &&
-          expression.methodName.name == 'on') {
-        handlers.addAll(
-          _analyzeArguments(expression.argumentList.arguments),
+      if (expression is! MethodInvocation) continue;
+
+      final methodName = expression.methodName.name;
+      if (methodName == 'on') {
+        final args = expression.argumentList.arguments;
+        final (httpMethod, routePath) = args.isNotEmpty
+            ? _extractRouteInfoFromExpr(args.first)
+            : (null, null);
+        final fullPath = routePath != null
+            ? _joinPaths(controllerBasePath, routePath)
+            : null;
+        final parsed = _analyzeHandlerArguments(
+          args.skip(1),
+          httpMethod: httpMethod,
+          routePath: routePath,
+          fullPath: fullPath,
         );
+        handlers.addAll(parsed);
+      } else if (_v3VerbMethods.contains(methodName)) {
+        final args = expression.argumentList.arguments;
+        final routePath = args.isNotEmpty
+            ? _stringFromExpression(args.first)
+            : null;
+        final httpMethod = methodName.toUpperCase();
+        final fullPath = routePath != null
+            ? _joinPaths(controllerBasePath, routePath)
+            : null;
+        final parsed = _analyzeHandlerArguments(
+          args.skip(1),
+          httpMethod: httpMethod,
+          routePath: routePath,
+          fullPath: fullPath,
+        );
+        handlers.addAll(parsed);
       }
     }
     return handlers;
   }
 
-  Map<String, RouteDescription> _analyzeArguments(
-    Iterable<Argument> expressions,
-  ) {
+  (String?, String?) _extractRouteInfoFromExpr(Argument arg) {
+    final expr = _normalizeExpression(arg.argumentExpression);
+    if (expr is InstanceCreationExpression) {
+      final ctorName = expr.constructorName.name?.name;
+      final method = _methodNameFromCtor(ctorName) ??
+          _methodFromArguments(expr.argumentList.arguments);
+      final path = _pathFromArguments(expr.argumentList.arguments);
+      return (method, path);
+    }
+    if (expr is MethodInvocation) {
+      final name = expr.methodName.name;
+      final method = _methodNameFromCtor(name) ??
+          _methodFromArguments(expr.argumentList.arguments);
+      final path = _pathFromArguments(expr.argumentList.arguments);
+      return (method, path);
+    }
+    return (null, null);
+  }
+
+  String? _methodNameFromCtor(String? ctorName) {
+    if (ctorName == null) return null;
+    final lower = ctorName.toLowerCase();
+    return switch (lower) {
+      'get' ||
+      'post' ||
+      'put' ||
+      'patch' ||
+      'delete' ||
+      'head' ||
+      'options' ||
+      'all' => lower.toUpperCase(),
+      _ => null,
+    };
+  }
+
+  String? _methodFromArguments(NodeList<Argument> args) {
+    for (final arg in args) {
+      if (arg is NamedArgument && arg.name.lexeme == 'method') {
+        final src = arg.argumentExpression.toSource();
+        final dot = src.lastIndexOf('.');
+        if (dot != -1 && dot + 1 < src.length) {
+          return src.substring(dot + 1).toUpperCase();
+        }
+      }
+    }
+    return 'GET';
+  }
+
+  String? _pathFromArguments(NodeList<Argument> args) {
+    for (final arg in args) {
+      if (arg is NamedArgument && arg.name.lexeme == 'path') {
+        return _stringFromExpression(arg.argumentExpression);
+      }
+    }
+    for (final arg in args) {
+      if (arg is! NamedArgument) {
+        final str = _stringFromExpression(arg);
+        if (str != null) return str;
+      }
+    }
+    return null;
+  }
+
+  String _joinPaths(String base, String sub) {
+    final a = OpenApiPathTemplates.normalizePath(base);
+    final b = OpenApiPathTemplates.normalizePath(sub);
+    if (a == '/') return b;
+    if (b == '/') return a;
+    return OpenApiPathTemplates.normalizePath('$a$b');
+  }
+
+  Map<String, RouteDescription> _analyzeHandlerArguments(
+    Iterable<Argument> expressions, {
+    String? httpMethod,
+    String? routePath,
+    String? fullPath,
+  }) {
     final handlers = <String, RouteDescription>{};
     for (final expr in expressions) {
+      if (expr is NamedArgument) continue;
       if (expr is SimpleIdentifier) {
-        handlers[expr.name] = RouteDescription();
-      } else if (expr is FunctionExpression) {
-        handlers[expr.toSource()] = _analyzeFunctionBody(
-          expr.body,
-          expr.parameters!,
+        handlers[expr.name] = RouteDescription(
+          httpMethod: httpMethod,
+          routePath: routePath,
+          fullPath: fullPath,
         );
+      } else if (expr is FunctionExpression) {
+        final desc = _analyzeFunctionBody(expr.body, expr.parameters!)
+          ..httpMethod = httpMethod
+          ..routePath = routePath
+          ..fullPath = fullPath;
+        handlers[expr.toSource()] = desc;
       }
     }
     return handlers;
@@ -413,29 +591,48 @@ class Analyzer {
     if (requestInfo != null) {
       description.requestBody = requestInfo;
     }
-    final contextParameter = parameters.parameters.first;
-    if (contextParameter is RegularFormalParameter) {
-      final contextType = contextParameter.type as NamedType;
-      final typeString = contextType.type?.getDisplayString();
-      final genericBody = RegExp(
-        r'\<([^)]+)\>',
-      ).firstMatch(typeString ?? '');
-      if (genericBody != null && genericBody.groupCount == 1) {
-        final bodyType = genericBody.group(1);
-        final bodyTypeInModelProvider = modelProviderTypes
-            .where((e) => e.name == bodyType)
-            .firstOrNull;
-        if (bodyTypeInModelProvider != null) {
-          final dartType = bodyTypeInModelProvider.thisType;
-          final descriptor = schemaFromDartType(dartType);
-          if (descriptor != null) {
-            final isNullable =
-                dartType.nullabilitySuffix == NullabilitySuffix.question;
-            description.requestBody = RequestBodyInfo(
-              schema: descriptor,
-              contentType: inferContentType(descriptor),
-              isRequired: !isNullable,
-            );
+    if (parameters.parameters.isNotEmpty) {
+      final contextParameter = parameters.parameters.first;
+      if (contextParameter is RegularFormalParameter) {
+        final contextType = contextParameter.type;
+        if (contextType is NamedType) {
+          final typeArgs = contextType.typeArguments?.arguments;
+          DartType? bodyDartType;
+          if (typeArgs != null && typeArgs.isNotEmpty) {
+            bodyDartType = typeArgs.first.type;
+          } else {
+            final typeString = contextType.type?.getDisplayString();
+            final genericBody = _genericAngleRe.firstMatch(typeString ?? '');
+            if (genericBody != null && genericBody.groupCount == 1) {
+              final bodyTypeName = genericBody.group(1);
+              final matched = bodyTypeName == null
+                  ? null
+                  : _modelTypesByName[bodyTypeName];
+              bodyDartType = matched?.thisType;
+            }
+          }
+          if (bodyDartType != null) {
+            final display = bodyDartType.getDisplayString();
+            if (display != 'Object?' &&
+                display != 'Object' &&
+                display != 'dynamic' &&
+                display != 'void') {
+              if (bodyDartType is InterfaceType &&
+                  _isRegisterableModelElement(bodyDartType.element)) {
+                _registerModelType(bodyDartType);
+              }
+              final descriptor = schemaFromDartType(bodyDartType);
+              if (descriptor != null) {
+                final isNullable =
+                    bodyDartType.nullabilitySuffix ==
+                    NullabilitySuffix.question;
+                description.requestBody = RequestBodyInfo(
+                  schema: descriptor,
+                  contentType: inferContentType(descriptor),
+                  isRequired: !isNullable,
+                );
+              }
+            }
           }
         }
       }
@@ -510,7 +707,7 @@ class Analyzer {
         final responses = _parseResponsesAnnotation(annotation);
         description.annotatedResponses.addAll(responses);
       }
-      if (name == 'Response') {
+      if (name == 'ApiResponse' || name == 'Response') {
         final response = _parseResponseAnnotation(annotation);
         if (response != null) {
           description.annotatedResponses[200] = response;
@@ -522,14 +719,11 @@ class Analyzer {
           description.annotatedQueryParameters.addAll(query);
         }
       }
-      if (name == 'Headers') {
+      if (name == 'ApiHeaders' || name == 'Headers') {
         final constant = annotation.elementAnnotation?.computeConstantValue();
         final parsedHeaders = _parseHeadersFromDartObject(constant);
         if (parsedHeaders.isNotEmpty) {
-          _mergeHeadersIntoAnnotatedResponse(
-            description,
-            parsedHeaders,
-          );
+          _mergeHeadersIntoAnnotatedResponse(description, parsedHeaders);
         }
       }
 
@@ -548,9 +742,7 @@ class Analyzer {
     }
 
     final constant = annotation.elementAnnotation?.computeConstantValue();
-    if (constant == null) {
-      return null;
-    }
+    if (constant == null) return null;
 
     final kindObject =
         constant.getField('analyzerKind') ??
@@ -562,70 +754,51 @@ class Analyzer {
         constant.getField('annotationSpec');
 
     final kind = _resolveGenericKind(kindObject);
-    if (kind == null || kind.isEmpty) {
-      return null;
-    }
+    if (kind == null || kind.isEmpty) return null;
 
     final normalizedKind = kind.toLowerCase();
     final description = RouteDescription();
 
-    if (normalizedKind == 'body') {
-      final body = _parseGenericBodySpec(specObject);
-      if (body != null) {
-        description.requestBody = body;
-      }
-      return description;
+    switch (normalizedKind) {
+      case 'body':
+        final body = _parseGenericBodySpec(specObject);
+        if (body != null) description.requestBody = body;
+        return description;
+      case 'response':
+        final response = _parseGenericResponseSpec(specObject);
+        if (response != null) description.annotatedResponses[200] = response;
+        return description;
+      case 'responses':
+        final responses = _parseGenericResponsesSpec(specObject);
+        if (responses.isNotEmpty) {
+          description.annotatedResponses.addAll(responses);
+        }
+        return description;
+      case 'query':
+        final query = _parseGenericQuerySpec(specObject);
+        if (query.isNotEmpty) {
+          description.annotatedQueryParameters.addAll(query);
+        }
+        return description;
+      case 'operationid':
+        final operationId = _parseGenericOperationIdSpec(specObject);
+        if (operationId != null && operationId.isNotEmpty) {
+          description.operationId = operationId;
+        }
+        return description;
+      default:
+        return null;
     }
-
-    if (normalizedKind == 'response') {
-      final response = _parseGenericResponseSpec(specObject);
-      if (response != null) {
-        description.annotatedResponses[200] = response;
-      }
-      return description;
-    }
-
-    if (normalizedKind == 'responses') {
-      final responses = _parseGenericResponsesSpec(specObject);
-      if (responses.isNotEmpty) {
-        description.annotatedResponses.addAll(responses);
-      }
-      return description;
-    }
-
-    if (normalizedKind == 'query') {
-      final query = _parseGenericQuerySpec(specObject);
-      if (query.isNotEmpty) {
-        description.annotatedQueryParameters.addAll(query);
-      }
-      return description;
-    }
-
-    if (normalizedKind == 'operationid') {
-      final operationId = _parseGenericOperationIdSpec(specObject);
-      if (operationId != null && operationId.isNotEmpty) {
-        description.operationId = operationId;
-      }
-      return description;
-    }
-
-    return null;
   }
 
   String? _resolveGenericKind(DartObject? kindObject) {
-    if (kindObject == null) {
-      return null;
-    }
+    if (kindObject == null) return null;
 
     final asString = kindObject.toStringValue();
-    if (asString != null && asString.isNotEmpty) {
-      return asString;
-    }
+    if (asString != null && asString.isNotEmpty) return asString;
 
     final enumName = kindObject.getField('name')?.toStringValue();
-    if (enumName != null && enumName.isNotEmpty) {
-      return enumName;
-    }
+    if (enumName != null && enumName.isNotEmpty) return enumName;
 
     final byIndex = kindObject.getField('index')?.toIntValue();
     if (byIndex != null &&
@@ -635,27 +808,19 @@ class Analyzer {
     }
 
     final fallback = kindObject.toString();
-    if (fallback.contains('.')) {
-      return fallback.split('.').last;
-    }
+    if (fallback.contains('.')) return fallback.split('.').last;
     return fallback;
   }
 
   InterfaceElement? _annotationClassElement(Annotation annotation) {
     final element = annotation.elementAnnotation?.element;
-    if (element is ConstructorElement) {
-      return element.enclosingElement;
-    }
-    if (element is InterfaceElement) {
-      return element;
-    }
+    if (element is ConstructorElement) return element.enclosingElement;
+    if (element is InterfaceElement) return element;
     return null;
   }
 
   bool _isOpenApiAnnotationSubclass(InterfaceElement element) {
-    if (element.name == 'OpenApiAnnotation') {
-      return true;
-    }
+    if (element.name == 'OpenApiAnnotation') return true;
     return element.allSupertypes.any(
       (type) => type.element.name == 'OpenApiAnnotation',
     );
@@ -663,19 +828,13 @@ class Analyzer {
 
   RequestBodyInfo? _parseGenericBodySpec(DartObject? specObject) {
     final spec = _asStringKeyMap(specObject);
-    if (spec == null) {
-      return null;
-    }
+    if (spec == null) return null;
 
     final dartType = spec['type']?.toTypeValue();
-    if (dartType == null) {
-      return null;
-    }
+    if (dartType == null) return null;
 
     final schema = schemaFromDartType(dartType);
-    if (schema == null) {
-      return null;
-    }
+    if (schema == null) return null;
 
     return RequestBodyInfo(
       schema: schema,
@@ -685,21 +844,19 @@ class Analyzer {
     );
   }
 
-  OpenApiObject? _parseGenericResponseSpec(DartObject? specObject) {
+  OpenApiObject<Map<dynamic, dynamic>>? _parseGenericResponseSpec(
+    DartObject? specObject,
+  ) {
     final spec = _asStringKeyMap(specObject);
-    if (spec == null) {
-      return null;
-    }
+    if (spec == null) return null;
 
     final description =
         spec['description']?.toStringValue() ?? 'Success response';
     final contentType = spec['contentType']?.toStringValue();
     final responseType = spec['type']?.toTypeValue();
-
     final schema = responseType == null
         ? null
         : schemaFromDartType(responseType);
-
     final parsedHeaders = _parseHeadersFromDartObject(spec['headers']);
 
     return _buildResponseObject(
@@ -713,40 +870,30 @@ class Analyzer {
   Map<String, String> _parseHeadersFromDartObject(
     DartObject? headersAnnotation,
   ) {
-    if (headersAnnotation == null || headersAnnotation.isNull) {
-      return {};
-    }
+    if (headersAnnotation == null || headersAnnotation.isNull) return {};
     final headersMap = headersAnnotation.getField('headers')?.toMapValue();
-    if (headersMap == null) {
-      return {};
-    }
+    if (headersMap == null) return {};
     final result = <String, String>{};
     for (final entry in headersMap.entries) {
       final key = entry.key?.toStringValue();
       final value = entry.value?.toStringValue();
-      if (key != null && value != null) {
-        result[key] = value;
-      }
+      if (key != null && value != null) result[key] = value;
     }
     return result;
   }
 
-  Map<int, OpenApiObject> _parseGenericResponsesSpec(DartObject? specObject) {
-    final result = <int, OpenApiObject>{};
+  Map<int, OpenApiObject<Map<dynamic, dynamic>>> _parseGenericResponsesSpec(
+    DartObject? specObject,
+  ) {
+    final result = <int, OpenApiObject<Map<dynamic, dynamic>>>{};
     final map = specObject?.toMapValue();
-    if (map == null) {
-      return result;
-    }
+    if (map == null) return result;
 
     for (final entry in map.entries) {
       final key = entry.key?.toIntValue();
-      if (key == null) {
-        continue;
-      }
+      if (key == null) continue;
       final response = _parseGenericResponseSpec(entry.value);
-      if (response != null) {
-        result[key] = response;
-      }
+      if (response != null) result[key] = response;
     }
     return result;
   }
@@ -756,26 +903,20 @@ class Analyzer {
   ) {
     final result = <String, QueryParameterInfo>{};
     final map = specObject?.toMapValue();
-    if (map == null) {
-      return result;
-    }
+    if (map == null) return result;
 
     for (final entry in map.entries) {
       final key = entry.key?.toStringValue();
-      if (key == null) {
-        continue;
-      }
+      if (key == null) continue;
 
-      DartType? dartType = entry.value?.toTypeValue();
+      var dartType = entry.value?.toTypeValue();
       var required = false;
       if (dartType == null) {
         final valueMap = _asStringKeyMap(entry.value);
         dartType = valueMap?['type']?.toTypeValue();
         required = valueMap?['required']?.toBoolValue() ?? false;
       }
-      if (dartType == null) {
-        continue;
-      }
+      if (dartType == null) continue;
 
       final schema = schemaFromDartType(dartType);
       if (schema != null) {
@@ -788,38 +929,26 @@ class Analyzer {
   Map<String, QueryParameterInfo> _parseQueryAnnotation(Annotation annotation) {
     final result = <String, QueryParameterInfo>{};
     final args = annotation.arguments?.arguments;
-    if (args == null || args.isEmpty) {
-      return result;
-    }
+    if (args == null || args.isEmpty) return result;
 
     final first = args.first;
-    if (first is! ListLiteral) {
-      return result;
-    }
+    if (first is! ListLiteral) return result;
 
     for (final element in first.elements) {
-      if (element is! InstanceCreationExpression) {
+      if (element is! InstanceCreationExpression) continue;
+      if (element.constructorName.type.name.lexeme != 'QueryParameter') {
         continue;
       }
-      final typeName = element.constructorName.type.name.lexeme;
-      if (typeName != 'QueryParameter') {
-        continue;
-      }
-
       final queryArgs = element.argumentList.arguments;
-      if (queryArgs.length < 2) {
-        continue;
-      }
+      if (queryArgs.length < 2) continue;
 
       final name = _stringFromExpression(queryArgs[0]);
       final typeString = _stringFromExpression(queryArgs[1]);
-      if (name == null || typeString == null) {
-        continue;
-      }
+      if (name == null || typeString == null) continue;
 
       var required = false;
       for (final queryArg in queryArgs.whereType<NamedArgument>()) {
-        if (queryArg.name.stringValue == 'required') {
+        if (queryArg.name.lexeme == 'required') {
           required =
               _boolFromExpression(queryArg.argumentExpression) ?? required;
         }
@@ -830,7 +959,6 @@ class Analyzer {
         result[name] = QueryParameterInfo(schema: schema, required: required);
       }
     }
-
     return result;
   }
 
@@ -850,8 +978,6 @@ class Analyzer {
       case 'bool':
         return SchemaDescriptor(type: OpenApiType.boolean());
       case 'array':
-        // If no element type can be inferred, default array items to string.
-        // Callers can provide explicit items metadata to override this fallback.
         return SchemaDescriptor(
           type: OpenApiType.array(),
           items: SchemaDescriptor(type: OpenApiType.string()),
@@ -865,44 +991,35 @@ class Analyzer {
 
   String? _parseGenericOperationIdSpec(DartObject? specObject) {
     final direct = specObject?.toStringValue();
-    if (direct != null && direct.isNotEmpty) {
-      return direct;
-    }
+    if (direct != null && direct.isNotEmpty) return direct;
 
     final map = _asStringKeyMap(specObject);
     final value = map?['value']?.toStringValue();
-    if (value != null && value.isNotEmpty) {
-      return value;
-    }
+    if (value != null && value.isNotEmpty) return value;
     return null;
   }
 
   Map<String, DartObject?>? _asStringKeyMap(DartObject? object) {
     final raw = object?.toMapValue();
-    if (raw == null) {
-      return null;
-    }
+    if (raw == null) return null;
     final result = <String, DartObject?>{};
     for (final entry in raw.entries) {
       final key = entry.key?.toStringValue();
-      if (key == null) {
-        continue;
-      }
+      if (key == null) continue;
       result[key] = entry.value;
     }
     return result;
   }
 
   SchemaDescriptor? _parseBodySchemaFromDartObject(DartObject? schemaObj) {
-    if (schemaObj == null || schemaObj.isNull) {
-      return null;
-    }
+    if (schemaObj == null || schemaObj.isNull) return null;
 
     final typeStr = schemaObj.getField('type')?.toStringValue();
     final refStr = schemaObj.getField('ref')?.toStringValue();
-
     if (refStr != null) {
-      return SchemaDescriptor.ref(refStr);
+      return SchemaDescriptor.ref(
+        OpenApiSchemaConverter.normalizeRef(refStr, version),
+      );
     }
 
     final oneOfTypes = schemaObj.getField('oneOfTypes')?.toListValue();
@@ -912,9 +1029,7 @@ class Analyzer {
         final dartType = typeObj.toTypeValue();
         if (dartType != null) {
           final schema = schemaFromDartType(dartType);
-          if (schema != null) {
-            schemas.add(schema);
-          }
+          if (schema != null) schemas.add(schema);
         }
       }
       if (schemas.isNotEmpty) {
@@ -933,13 +1048,10 @@ class Analyzer {
           schemas.add(parsedSchema);
           continue;
         }
-
         final dartType = schemaEntry.toTypeValue();
         if (dartType != null) {
           final schema = schemaFromDartType(dartType);
-          if (schema != null) {
-            schemas.add(schema);
-          }
+          if (schema != null) schemas.add(schema);
         }
       }
       if (schemas.isNotEmpty) {
@@ -948,35 +1060,21 @@ class Analyzer {
     }
 
     if (typeStr != null) {
-      OpenApiType apiType;
-      switch (typeStr) {
-        case 'string':
-          apiType = OpenApiType.string();
-          break;
-        case 'integer':
-          apiType = OpenApiType.int32();
-          break;
-        case 'number':
-          apiType = OpenApiType.double();
-          break;
-        case 'boolean':
-          apiType = OpenApiType.boolean();
-          break;
-        case 'array':
-          apiType = OpenApiType.array();
-          break;
-        case 'object':
-          apiType = OpenApiType.object();
-          break;
-        default:
-          apiType = OpenApiType.object();
-      }
+      final apiType = switch (typeStr) {
+        'string' => OpenApiType.string(),
+        'integer' => OpenApiType.int32(),
+        'number' => OpenApiType.double(),
+        'boolean' => OpenApiType.boolean(),
+        'array' => OpenApiType.array(),
+        _ => OpenApiType.object(),
+      };
 
       final itemsObj = schemaObj.getField('items');
-      SchemaDescriptor? itemsSchema;
-      if (itemsObj != null && !itemsObj.isNull) {
-        itemsSchema = _parseBodySchemaFromDartObject(itemsObj);
-      }
+      final itemsSchema = (itemsObj != null && !itemsObj.isNull)
+          ? _parseBodySchemaFromDartObject(itemsObj)
+          : null;
+      final minItems = schemaObj.getField('minItems')?.toIntValue();
+      final maxItems = schemaObj.getField('maxItems')?.toIntValue();
 
       final propertiesObj = schemaObj.getField('properties')?.toMapValue();
       Map<String, SchemaDescriptor>? properties;
@@ -986,9 +1084,7 @@ class Analyzer {
           final key = entry.key?.toStringValue();
           if (key != null) {
             final valSchema = _parseBodySchemaFromDartObject(entry.value);
-            if (valSchema != null) {
-              properties[key] = valSchema;
-            }
+            if (valSchema != null) properties[key] = valSchema;
           }
         }
       }
@@ -1011,6 +1107,8 @@ class Analyzer {
       return SchemaDescriptor(
         type: apiType,
         items: itemsSchema,
+        minItems: minItems,
+        maxItems: maxItems,
         properties: properties,
         additionalProperties: additionalProperties,
       );
@@ -1021,25 +1119,24 @@ class Analyzer {
   RequestBodyInfo? _parseBodyAnnotation(Annotation annotation) {
     final constant = annotation.elementAnnotation?.computeConstantValue();
     if (constant != null) {
-      final schemaObj = constant.getField('schema');
-      final manualSchema = _parseBodySchemaFromDartObject(schemaObj);
+      final manualSchema = _parseBodySchemaFromDartObject(
+        constant.getField('schema'),
+      );
       final useRefForCustomTypes =
           constant.getField('useRefForCustomTypes')?.toBoolValue() ?? true;
-
       final typeObj = constant.getField('type')?.toTypeValue();
       final contentType =
           constant.getField('contentType')?.toStringValue() ??
           'application/json';
       final required = constant.getField('required')?.toBoolValue() ?? true;
 
-      SchemaDescriptor? schema = manualSchema;
+      var schema = manualSchema;
       if (schema == null && typeObj != null) {
         schema = _schemaFromDartTypeWithRefPreference(
           typeObj,
           useRefForCustomTypes: useRefForCustomTypes,
         );
       }
-
       if (schema != null) {
         return RequestBodyInfo(
           schema: schema,
@@ -1049,16 +1146,13 @@ class Analyzer {
       }
     }
 
-    // Fallback to generic parsing for AST expressions
     final args = annotation.arguments?.arguments;
-    if (args == null || args.isEmpty) {
-      return null;
-    }
+    if (args == null || args.isEmpty) return null;
 
     InterfaceType? type;
     SchemaDescriptor? fallbackSchema;
     String? contentType;
-    bool required = true;
+    var required = true;
 
     for (final arg in args) {
       if (arg is! NamedArgument) {
@@ -1070,29 +1164,16 @@ class Analyzer {
         }
         continue;
       }
-      final label = arg.name.stringValue;
+      final label = arg.name.lexeme;
       if (label == 'contentType') {
-        final value = _stringFromExpression(arg.argumentExpression);
-        if (value != null) {
-          contentType = value;
-        }
+        contentType = _stringFromExpression(arg.argumentExpression) ?? contentType;
+      } else if (label == 'required') {
+        required = _boolFromExpression(arg.argumentExpression) ?? required;
       }
-      if (label == 'required') {
-        final value = _boolFromExpression(arg.argumentExpression);
-        if (value != null) {
-          required = value;
-        }
-      }
-    }
-
-    if (type == null && fallbackSchema == null) {
-      return null;
     }
 
     final schema = type != null ? schemaFromDartType(type) : fallbackSchema;
-    if (schema == null) {
-      return null;
-    }
+    if (schema == null) return null;
 
     return RequestBodyInfo(
       schema: schema,
@@ -1101,34 +1182,28 @@ class Analyzer {
     );
   }
 
-  Map<int, OpenApiObject> _parseResponsesAnnotation(Annotation annotation) {
-    final result = <int, OpenApiObject>{};
+  Map<int, OpenApiObject<Map<dynamic, dynamic>>> _parseResponsesAnnotation(
+    Annotation annotation,
+  ) {
+    final result = <int, OpenApiObject<Map<dynamic, dynamic>>>{};
     final args = annotation.arguments?.arguments;
-    if (args == null || args.isEmpty) {
-      return result;
-    }
+    if (args == null || args.isEmpty) return result;
     final first = args.first;
-    if (first is! SetOrMapLiteral || !first.isMap) {
-      return result;
-    }
+    if (first is! SetOrMapLiteral || !first.isMap) return result;
 
     for (final element in first.elements) {
-      if (element is! MapLiteralEntry) {
-        continue;
-      }
+      if (element is! MapLiteralEntry) continue;
       final status = _intFromExpression(element.key);
-      if (status == null) {
-        continue;
-      }
+      if (status == null) continue;
       final response = _parseResponseExpression(element.value);
-      if (response != null) {
-        result[status] = response;
-      }
+      if (response != null) result[status] = response;
     }
     return result;
   }
 
-  OpenApiObject? _parseResponseAnnotation(Annotation annotation) {
+  OpenApiObject<Map<dynamic, dynamic>>? _parseResponseAnnotation(
+    Annotation annotation,
+  ) {
     final constant = annotation.elementAnnotation?.computeConstantValue();
     if (constant != null) {
       final description =
@@ -1139,19 +1214,16 @@ class Analyzer {
       final contentType =
           constant.getField('contentType')?.toStringValue() ??
           'application/json';
-
       final headersMap = _parseHeadersFromDartObject(
         constant.getField('headers'),
       );
-
-      final schemaObj = constant.getField('schema');
-      final manualSchema = _parseBodySchemaFromDartObject(schemaObj);
-
+      final manualSchema = _parseBodySchemaFromDartObject(
+        constant.getField('schema'),
+      );
       final typeObj = constant.getField('type')?.toTypeValue();
-
       final oneOfTypesList = constant.getField('oneOfTypes')?.toListValue();
-      SchemaDescriptor? schema = manualSchema;
 
+      var schema = manualSchema;
       if (schema == null &&
           oneOfTypesList != null &&
           oneOfTypesList.isNotEmpty) {
@@ -1163,9 +1235,7 @@ class Analyzer {
               dartType,
               useRefForCustomTypes: useRefForCustomTypes,
             );
-            if (s != null) {
-              oneOfSchemas.add(s);
-            }
+            if (s != null) oneOfSchemas.add(s);
           }
         }
         if (oneOfSchemas.isNotEmpty) {
@@ -1175,7 +1245,6 @@ class Analyzer {
           );
         }
       }
-
       if (schema == null && typeObj != null) {
         schema = _schemaFromDartTypeWithRefPreference(
           typeObj,
@@ -1186,7 +1255,6 @@ class Analyzer {
       return _buildResponseObject(description, schema, contentType, headersMap);
     }
 
-    // Fallback to AST Parsing
     final constructorName = annotation.constructorName?.name;
     if (constructorName != null &&
         constructorName != 'schema' &&
@@ -1199,14 +1267,12 @@ class Analyzer {
     );
   }
 
-  OpenApiObject? _parseResponseExpression(Expression expression) {
-    if (expression is! InstanceCreationExpression) {
-      return null;
-    }
+  OpenApiObject<Map<dynamic, dynamic>>? _parseResponseExpression(
+    Expression expression,
+  ) {
+    if (expression is! InstanceCreationExpression) return null;
     final typeName = expression.constructorName.type.name.lexeme;
-    if (typeName != 'Response') {
-      return null;
-    }
+    if (typeName != 'ApiResponse' && typeName != 'Response') return null;
     final constructorName = expression.constructorName.name?.name;
     return _buildResponseFromArguments(
       expression.argumentList.arguments,
@@ -1219,9 +1285,7 @@ class Analyzer {
     required bool useRefForCustomTypes,
   }) {
     final schema = schemaFromDartType(type);
-    if (schema == null || useRefForCustomTypes) {
-      return schema;
-    }
+    if (schema == null || useRefForCustomTypes) return schema;
     return _inlineSchemaDescriptor(schema);
   }
 
@@ -1239,8 +1303,7 @@ class Analyzer {
           example: schema.example,
         );
       }
-
-      final resolved = _resolveReferencedSchemaDescriptor(ref);
+      final resolved = _schemasByName[ref.split('/').last];
       if (resolved == null) {
         return SchemaDescriptor(
           type: OpenApiType.object(),
@@ -1248,19 +1311,19 @@ class Analyzer {
           example: schema.example,
         );
       }
-
       visited.add(ref);
-      final inlinedResolved = _inlineSchemaDescriptor(resolved, visited);
+      final inlined = _inlineSchemaDescriptor(resolved, visited);
       visited.remove(ref);
-
       return SchemaDescriptor(
-        type: inlinedResolved.type,
-        properties: inlinedResolved.properties,
-        items: inlinedResolved.items,
-        additionalProperties: inlinedResolved.additionalProperties,
-        nullable: inlinedResolved.nullable || schema.nullable,
-        example: schema.example ?? inlinedResolved.example,
-        oneOf: inlinedResolved.oneOf,
+        type: inlined.type,
+        properties: inlined.properties,
+        items: inlined.items,
+        minItems: inlined.minItems,
+        maxItems: inlined.maxItems,
+        additionalProperties: inlined.additionalProperties,
+        nullable: inlined.nullable || schema.nullable,
+        example: schema.example ?? inlined.example,
+        oneOf: inlined.oneOf,
       );
     }
 
@@ -1272,6 +1335,8 @@ class Analyzer {
       items: schema.items == null
           ? null
           : _inlineSchemaDescriptor(schema.items!, visited),
+      minItems: schema.minItems,
+      maxItems: schema.maxItems,
       additionalProperties: schema.additionalProperties == null
           ? null
           : _inlineSchemaDescriptor(schema.additionalProperties!, visited),
@@ -1283,18 +1348,7 @@ class Analyzer {
     );
   }
 
-  SchemaDescriptor? _resolveReferencedSchemaDescriptor(String ref) {
-    final schemaName = ref.split('/').last;
-    for (final entry in modelTypeSchemas.entries) {
-      final modelName = entry.key.name ?? entry.key.displayName;
-      if (modelName == schemaName) {
-        return entry.value;
-      }
-    }
-    return null;
-  }
-
-  OpenApiObject _buildResponseObject(
+  OpenApiObject<Map<dynamic, dynamic>> _buildResponseObject(
     String description,
     SchemaDescriptor? schema,
     String? contentType,
@@ -1317,9 +1371,10 @@ class Analyzer {
         );
       case OpenApiVersion.v3_0:
       case OpenApiVersion.v3_1:
-        final resolvedContentType =
-            contentType ??
-            (schema != null ? inferContentType(schema) : 'application/json');
+        final resolvedContentType = OpenApiSchemaConverter.normalizeMediaType(
+          contentType ??
+              (schema != null ? inferContentType(schema) : 'application/json'),
+        );
         return ResponseObjectV3(
           description: description,
           headers: parsedHeaders.isEmpty
@@ -1366,7 +1421,6 @@ class Analyzer {
             type: OpenApiType.string(),
           ),
       };
-
       description.annotatedResponses[200] = ResponseObjectV2(
         description: existingResponse.description,
         schema: existingResponse.schema,
@@ -1376,7 +1430,7 @@ class Analyzer {
     }
 
     if (existingResponse is ResponseObjectV3) {
-      final mergedHeaders = <String, OpenApiObject>{
+      final mergedHeaders = <String, OpenApiObject<Map<dynamic, dynamic>>>{
         ...?existingResponse.headers,
         for (final entry in parsedHeaders.entries)
           entry.key: HeaderObjectV3(
@@ -1384,7 +1438,6 @@ class Analyzer {
             schema: SchemaObjectV3(type: OpenApiType.string()),
           ),
       };
-
       description.annotatedResponses[200] = ResponseObjectV3(
         description: existingResponse.description,
         headers: mergedHeaders,
@@ -1393,59 +1446,41 @@ class Analyzer {
     }
   }
 
-  OpenApiObject? _buildResponseFromArguments(
+  OpenApiObject<Map<dynamic, dynamic>>? _buildResponseFromArguments(
     Iterable<Argument> arguments, {
     String? constructorName,
   }) {
     if (constructorName == 'oneOf') {
       return _buildOneOfResponseFromArguments(arguments);
     }
-    String description = 'Success response';
+    var description = 'Success response';
     InterfaceType? responseType;
     SchemaDescriptor? fallbackSchema;
     String? contentType;
     var parsedHeaders = <String, String>{};
 
     for (final arg in arguments) {
-      if (arg is! NamedArgument) {
-        continue;
-      }
-      final label = arg.name.stringValue;
+      if (arg is! NamedArgument) continue;
+      final label = arg.name.lexeme;
       if (label == 'description') {
-        final value = _stringFromExpression(arg.argumentExpression);
-        if (value != null) {
-          description = value;
-        }
+        description =
+            _stringFromExpression(arg.argumentExpression) ?? description;
       } else if (label == 'type') {
         responseType =
             _resolveInterfaceType(arg.argumentExpression) ?? responseType;
         fallbackSchema =
             _schemaFromTypeExpression(arg.argumentExpression) ?? fallbackSchema;
       } else if (label == 'contentType') {
-        final value = _stringFromExpression(arg.argumentExpression);
-        if (value != null) {
-          description = value;
-        }
-      } else if (label == 'type') {
-        responseType =
-            _resolveInterfaceType(arg.argumentExpression) ?? responseType;
-        fallbackSchema =
-            _schemaFromTypeExpression(arg.argumentExpression) ?? fallbackSchema;
-      } else if (label == 'contentType') {
-        final value = _stringFromExpression(arg.argumentExpression);
-        if (value != null) {
-          contentType = value;
-        }
+        contentType =
+            _stringFromExpression(arg.argumentExpression) ?? contentType;
       } else if (label == 'headers') {
         parsedHeaders = _parseHeadersToStringMap(arg.argumentExpression);
       }
     }
 
-    SchemaDescriptor? schema;
-    if (responseType != null) {
-      schema = schemaFromDartType(responseType);
-    }
-    schema ??= fallbackSchema;
+    final schema = responseType != null
+        ? schemaFromDartType(responseType)
+        : fallbackSchema;
 
     return _buildResponseObject(
       description,
@@ -1455,132 +1490,87 @@ class Analyzer {
     );
   }
 
-  OpenApiObject? _buildOneOfResponseFromArguments(
+  OpenApiObject<Map<dynamic, dynamic>>? _buildOneOfResponseFromArguments(
     Iterable<Argument> arguments,
   ) {
-    String description = 'Success response';
+    var description = 'Success response';
     String? contentType;
     var parsedHeaders = <String, String>{};
     final oneOfSchemas = <SchemaDescriptor>[];
 
     for (final arg in arguments) {
-      if (arg is! NamedArgument) {
-        continue;
-      }
-      final label = arg.name.stringValue;
+      if (arg is! NamedArgument) continue;
+      final label = arg.name.lexeme;
       if (label == 'description') {
-        final value = _stringFromExpression(arg.argumentExpression);
-        if (value != null) {
-          description = value;
-        }
+        description =
+            _stringFromExpression(arg.argumentExpression) ?? description;
       } else if (label == 'types') {
-        if (arg.argumentExpression is ListLiteral) {
-          for (final element
-              in (arg.argumentExpression as ListLiteral).elements) {
-            if (element is! Expression) {
-              continue;
-            }
+        final expr = arg.argumentExpression;
+        if (expr is ListLiteral) {
+          for (final element in expr.elements) {
+            if (element is! Expression) continue;
             final interfaceType = _resolveInterfaceType(element);
-            if (interfaceType != null) {
-              _registerModelType(interfaceType);
-            }
+            if (interfaceType != null) _registerModelType(interfaceType);
             final schema = interfaceType != null
                 ? schemaFromDartType(interfaceType)
                 : _schemaFromTypeExpression(element);
-            if (schema != null) {
-              oneOfSchemas.add(schema);
-            }
+            if (schema != null) oneOfSchemas.add(schema);
           }
         }
       } else if (label == 'contentType') {
-        final value = _stringFromExpression(arg.argumentExpression);
-        if (value != null) {
-          contentType = value;
-        }
+        contentType =
+            _stringFromExpression(arg.argumentExpression) ?? contentType;
       } else if (label == 'headers') {
         parsedHeaders = _parseHeadersToStringMap(arg.argumentExpression);
       }
     }
 
-    if (oneOfSchemas.isEmpty) {
-      return null;
-    }
+    if (oneOfSchemas.isEmpty) return null;
 
-    final oneOfSchema = SchemaDescriptor(
-      type: OpenApiType.object(),
-      oneOf: oneOfSchemas,
-    );
     return _buildResponseObject(
       description,
-      oneOfSchema,
+      SchemaDescriptor(type: OpenApiType.object(), oneOf: oneOfSchemas),
       contentType,
       parsedHeaders,
     );
   }
 
   Map<String, String> _parseHeadersToStringMap(Expression expression) {
-    if (expression is! InstanceCreationExpression) {
-      return {};
-    }
+    if (expression is! InstanceCreationExpression) return {};
     final typeName = expression.constructorName.type.name.lexeme;
-    if (typeName != 'Headers') {
-      return {};
-    }
+    if (typeName != 'ApiHeaders' && typeName != 'Headers') return {};
     final args = expression.argumentList.arguments;
-    if (args.isEmpty) {
-      return {};
-    }
+    if (args.isEmpty) return {};
     final first = args.first;
-    if (first is! SetOrMapLiteral || !first.isMap) {
-      return {};
-    }
+    if (first is! SetOrMapLiteral || !first.isMap) return {};
     final result = <String, String>{};
     for (final element in first.elements) {
-      if (element is! MapLiteralEntry) {
-        continue;
-      }
+      if (element is! MapLiteralEntry) continue;
       final key = _stringFromExpression(element.key);
       final value = _stringFromExpression(element.value);
-      if (key != null && value != null) {
-        result[key] = value;
-      }
+      if (key != null && value != null) result[key] = value;
     }
     return result;
   }
 
   String? _stringFromExpression(Argument argument) {
-    final expression = argument.argumentExpression;
-    final normalized = _normalizeExpression(expression);
-    if (normalized is SimpleStringLiteral) {
-      return normalized.value;
-    }
-    return null;
+    final normalized = _normalizeExpression(argument.argumentExpression);
+    return normalized is SimpleStringLiteral ? normalized.value : null;
   }
 
   bool? _boolFromExpression(Argument argument) {
-    final expression = argument.argumentExpression;
-    final normalized = _normalizeExpression(expression);
-    if (normalized is BooleanLiteral) {
-      return normalized.value;
-    }
-    return null;
+    final normalized = _normalizeExpression(argument.argumentExpression);
+    return normalized is BooleanLiteral ? normalized.value : null;
   }
 
   int? _intFromExpression(Argument argument) {
-    final expression = argument.argumentExpression;
-    final normalized = _normalizeExpression(expression);
-    if (normalized is IntegerLiteral) {
-      return normalized.value;
-    }
-    return null;
+    final normalized = _normalizeExpression(argument.argumentExpression);
+    return normalized is IntegerLiteral ? normalized.value : null;
   }
 
   SchemaDescriptor? _schemaFromTypeExpression(Argument argument) {
-    final expression = argument.argumentExpression;
-    final source = _normalizeTypeSource(expression.toSource());
-    if (source.isEmpty) {
-      return null;
-    }
+    final source = _normalizeTypeSource(argument.argumentExpression.toSource());
+    if (source.isEmpty) return null;
     return _schemaFromTypeSource(source);
   }
 
@@ -1593,18 +1583,12 @@ class Analyzer {
   }
 
   SchemaDescriptor? _schemaFromTypeSource(String source) {
-    if (source == 'String') {
-      return SchemaDescriptor(type: OpenApiType.string());
-    }
-    if (source == 'int') {
-      return SchemaDescriptor(type: OpenApiType.int32());
-    }
+    if (source == 'String') return SchemaDescriptor(type: OpenApiType.string());
+    if (source == 'int') return SchemaDescriptor(type: OpenApiType.int32());
     if (source == 'double' || source == 'num') {
       return SchemaDescriptor(type: OpenApiType.double());
     }
-    if (source == 'bool') {
-      return SchemaDescriptor(type: OpenApiType.boolean());
-    }
+    if (source == 'bool') return SchemaDescriptor(type: OpenApiType.boolean());
 
     if (source.startsWith('List<') && source.endsWith('>')) {
       final inner = source.substring(5, source.length - 1);
@@ -1630,11 +1614,8 @@ class Analyzer {
       return _schemaForSerinusException(defaultExample);
     }
 
-    final model = modelProviderTypes
-        .where((e) => e.name == simpleName)
-        .firstOrNull;
-    if (model != null) {
-      return SchemaDescriptor.ref('#/components/schemas/$simpleName');
+    if (_modelTypesByName.containsKey(simpleName)) {
+      return SchemaDescriptor.ref('$_schemaRefPrefix$simpleName');
     }
 
     return null;
@@ -1655,9 +1636,7 @@ class Analyzer {
   RouteDescription _analyzeReturnType(Expression expr) {
     final description = RouteDescription();
     final responseBody = _resolveResponseBody(expr);
-    if (responseBody == null) {
-      return description;
-    }
+    if (responseBody == null) return description;
 
     description.responseContentType = responseBody.contentType;
 
@@ -1667,7 +1646,6 @@ class Analyzer {
           description: 'Success response',
           schema: responseBody.schema.toV2(),
         );
-        break;
       case OpenApiVersion.v3_0:
       case OpenApiVersion.v3_1:
         final schema = responseBody.schema.toV3(
@@ -1679,26 +1657,23 @@ class Analyzer {
             responseBody.contentType: MediaTypeObjectV3(schema: schema),
           },
         );
-        break;
     }
     return description;
   }
 
-  ResponseBody? _resolveResponseBody(Expression expression) {
+  AnalyzedResponseBody? _resolveResponseBody(Expression expression) {
     final normalized = _normalizeExpression(expression);
-    if (normalized is ThrowExpression) {
-      return null;
-    }
+    if (normalized is ThrowExpression) return null;
     final schema = _inferSchemaFromExpression(normalized);
-    if (schema == null) {
-      return null;
-    }
-    final contentType = inferContentType(schema);
-    return ResponseBody(schema: schema, contentType: contentType);
+    if (schema == null) return null;
+    return AnalyzedResponseBody(
+      schema: schema,
+      contentType: inferContentType(schema),
+    );
   }
 
   Expression _normalizeExpression(Expression expression) {
-    Expression current = expression;
+    var current = expression;
     while (true) {
       if (current is ParenthesizedExpression) {
         current = current.expression;
@@ -1718,17 +1693,13 @@ class Analyzer {
     if (expr is AwaitExpression) {
       return _inferSchemaFromExpression(expr.expression);
     }
-    if (expr is NullLiteral) {
-      return null;
-    }
+    if (expr is NullLiteral) return null;
     if (expr is SetOrMapLiteral) {
       return expr.isMap
           ? _schemaForMapLiteral(expr)
           : _schemaForSetLiteral(expr);
     }
-    if (expr is ListLiteral) {
-      return _schemaForListLiteral(expr);
-    }
+    if (expr is ListLiteral) return _schemaForListLiteral(expr);
     if (expr is SimpleStringLiteral ||
         expr is AdjacentStrings ||
         expr is StringInterpolation) {
@@ -1744,15 +1715,14 @@ class Analyzer {
       return SchemaDescriptor(type: OpenApiType.boolean());
     }
     if (expr is ConditionalExpression) {
-      final thenDescriptor = _inferSchemaFromExpression(expr.thenExpression);
-      final elseDescriptor = _inferSchemaFromExpression(expr.elseExpression);
-      return _mergeSchemaDescriptors(thenDescriptor, elseDescriptor);
+      return _mergeSchemaDescriptors(
+        _inferSchemaFromExpression(expr.thenExpression),
+        _inferSchemaFromExpression(expr.elseExpression),
+      );
     }
     if (expr is InstanceCreationExpression) {
       final type = expr.staticType;
-      if (type is InterfaceType && _isRedirectType(type)) {
-        return null;
-      }
+      if (type is InterfaceType && _isRedirectType(type)) return null;
     }
 
     return schemaFromDartType(expr.staticType) ??
@@ -1762,14 +1732,11 @@ class Analyzer {
   SchemaDescriptor _schemaForMapLiteral(SetOrMapLiteral literal) {
     final properties = <String, SchemaDescriptor>{};
     for (final element in literal.elements) {
-      if (element is! MapLiteralEntry) {
-        continue;
-      }
+      if (element is! MapLiteralEntry) continue;
       final key = _mapKeyToString(element.key);
-      final valueDescriptor =
+      properties[key] =
           _inferSchemaFromExpression(element.value) ??
           SchemaDescriptor(type: OpenApiType.object());
-      properties[key] = valueDescriptor;
     }
     return SchemaDescriptor(
       type: OpenApiType.object(),
@@ -1780,40 +1747,31 @@ class Analyzer {
   SchemaDescriptor _schemaForSetLiteral(SetOrMapLiteral literal) {
     final descriptors = <SchemaDescriptor>[];
     for (final element in literal.elements) {
-      if (element is! Expression) {
-        continue;
-      }
+      if (element is! Expression) continue;
       final descriptor = _inferSchemaFromExpression(element);
-      if (descriptor != null) {
-        descriptors.add(descriptor);
-      }
+      if (descriptor != null) descriptors.add(descriptor);
     }
-    final itemDescriptor = descriptors.isEmpty
-        ? SchemaDescriptor(type: OpenApiType.string())
-        : descriptors.first;
-    return SchemaDescriptor(type: OpenApiType.array(), items: itemDescriptor);
+    return SchemaDescriptor(
+      type: OpenApiType.array(),
+      items: descriptors.isEmpty
+          ? SchemaDescriptor(type: OpenApiType.string())
+          : descriptors.first,
+    );
   }
 
   SchemaDescriptor _schemaForListLiteral(ListLiteral literal) {
     final descriptors = <SchemaDescriptor>[];
     for (final element in literal.elements) {
-      if (element is! Expression) {
-        continue;
-      }
+      if (element is! Expression) continue;
       final descriptor = _inferSchemaFromExpression(element);
-      if (descriptor != null) {
-        descriptors.add(descriptor);
-      }
+      if (descriptor != null) descriptors.add(descriptor);
     }
     SchemaDescriptor itemDescriptor;
     if (descriptors.isEmpty) {
       itemDescriptor = SchemaDescriptor(type: OpenApiType.object());
     } else {
       itemDescriptor = descriptors.first;
-      final homogeneous = descriptors.every(
-        (candidate) => candidate.type == itemDescriptor.type,
-      );
-      if (!homogeneous) {
+      if (!descriptors.every((c) => c.type == itemDescriptor.type)) {
         itemDescriptor = SchemaDescriptor(type: OpenApiType.object());
       }
     }
@@ -1821,22 +1779,14 @@ class Analyzer {
   }
 
   String _mapKeyToString(Expression key) {
-    if (key is SimpleStringLiteral) {
-      return key.value;
-    }
-    if (key is IntegerLiteral) {
-      return key.value?.toString() ?? 'null';
-    }
-    if (key is BooleanLiteral) {
-      return key.value.toString();
-    }
-    if (key is SimpleIdentifier) {
-      return key.name;
-    }
+    if (key is SimpleStringLiteral) return key.value;
+    if (key is IntegerLiteral) return key.value?.toString() ?? 'null';
+    if (key is BooleanLiteral) return key.value.toString();
+    if (key is SimpleIdentifier) return key.name;
     return key.toSource();
   }
 
-  /// Attempts to derive a [SchemaDescriptor] from a given [DartType].
+  /// Derives a [SchemaDescriptor] from a given [DartType].
   SchemaDescriptor? schemaFromDartType(DartType? type) {
     return _schemaFromDartTypeInternal(type, <InterfaceElement>{});
   }
@@ -1845,9 +1795,7 @@ class Analyzer {
     DartType? type,
     Set<InterfaceElement> visited,
   ) {
-    if (type == null) {
-      return null;
-    }
+    if (type == null) return null;
     final display = type.getDisplayString();
     final nullable = type.nullabilitySuffix == NullabilitySuffix.question;
     final coreDisplay = nullable
@@ -1855,21 +1803,18 @@ class Analyzer {
         : display;
 
     SchemaDescriptor? wrapNullable(SchemaDescriptor? descriptor) {
-      if (descriptor == null) {
-        return null;
-      }
+      if (descriptor == null) return null;
       return nullable ? descriptor.asNullable() : descriptor;
     }
 
-    if (coreDisplay == 'void' || coreDisplay == 'Never') {
-      return null;
-    }
+    if (coreDisplay == 'void' || coreDisplay == 'Never') return null;
 
     if (type is TypeParameterType) {
       return wrapNullable(_schemaFromDartTypeInternal(type.bound, visited));
     }
 
-    if (coreDisplay.startsWith('Future<')) {
+    if (coreDisplay.startsWith('Future<') ||
+        coreDisplay.startsWith('FutureOr<')) {
       final inner = _schemaFromDartTypeInternal(
         type is InterfaceType && type.typeArguments.isNotEmpty
             ? type.typeArguments.first
@@ -1881,36 +1826,33 @@ class Analyzer {
 
     if (type is InterfaceType) {
       final element = type.element;
-      if (modelProviderTypes.where((e) => e.name == coreDisplay).isNotEmpty) {
-        modelTypeSchemas.putIfAbsent(
+      if (_modelTypesByName.containsKey(coreDisplay)) {
+        final descriptor = modelTypeSchemas.putIfAbsent(
           element,
           () => _buildSchemaDescriptorFromClass(type, visited),
         );
-        return wrapNullable(
-          SchemaDescriptor.ref('#/components/schemas/${element.name}'),
-        );
+        final name = element.name ?? element.displayName;
+        if (name.isNotEmpty) _schemasByName[name] = descriptor;
+        return wrapNullable(SchemaDescriptor.ref('$_schemaRefPrefix$name'));
       }
 
-      if (_isRedirectType(type)) {
-        return null;
-      }
+      if (_isRedirectType(type)) return null;
 
       if (_isFutureInterface(type)) {
-        final typeArgument = type.typeArguments.isNotEmpty
+        final arg = type.typeArguments.isNotEmpty
             ? type.typeArguments.first
             : null;
-        return wrapNullable(_schemaFromDartTypeInternal(typeArgument, visited));
+        return wrapNullable(_schemaFromDartTypeInternal(arg, visited));
       }
       if (_isStreamInterface(type)) {
-        final typeArgument = type.typeArguments.isNotEmpty
+        final arg = type.typeArguments.isNotEmpty
             ? type.typeArguments.first
             : null;
-        final itemsDescriptor = _schemaFromDartTypeInternal(
-          typeArgument,
-          visited,
-        );
         return wrapNullable(
-          SchemaDescriptor(type: OpenApiType.array(), items: itemsDescriptor),
+          SchemaDescriptor(
+            type: OpenApiType.array(),
+            items: _schemaFromDartTypeInternal(arg, visited),
+          ),
         );
       }
       if (_isUint8List(type) || _isListOfBytes(type)) {
@@ -1922,10 +1864,7 @@ class Analyzer {
       if (type.isDartCoreInt) {
         return wrapNullable(SchemaDescriptor(type: OpenApiType.int32()));
       }
-      if (type.isDartCoreDouble) {
-        return wrapNullable(SchemaDescriptor(type: OpenApiType.double()));
-      }
-      if (type.isDartCoreNum) {
+      if (type.isDartCoreDouble || type.isDartCoreNum) {
         return wrapNullable(SchemaDescriptor(type: OpenApiType.double()));
       }
       if (type.isDartCoreBool) {
@@ -1935,26 +1874,27 @@ class Analyzer {
         return wrapNullable(SchemaDescriptor(type: OpenApiType.dateTime()));
       }
       if (type.isDartCoreList || _implementsIterable(type)) {
-        final typeArgument = type.typeArguments.isNotEmpty
+        final arg = type.typeArguments.isNotEmpty
             ? type.typeArguments.first
             : null;
-        final itemsDescriptor = _schemaFromDartTypeInternal(
-          typeArgument,
-          visited,
-        );
         return wrapNullable(
-          SchemaDescriptor(type: OpenApiType.array(), items: itemsDescriptor),
+          SchemaDescriptor(
+            type: OpenApiType.array(),
+            items: _schemaFromDartTypeInternal(arg, visited),
+          ),
         );
       }
       if (type.isDartCoreMap) {
         final valueType = type.typeArguments.length > 1
             ? type.typeArguments[1]
             : null;
-        final valueDescriptor = _schemaFromDartTypeInternal(valueType, visited);
         return wrapNullable(
           SchemaDescriptor(
             type: OpenApiType.object(),
-            additionalProperties: valueDescriptor,
+            additionalProperties: _schemaFromDartTypeInternal(
+              valueType,
+              visited,
+            ),
           ),
         );
       }
@@ -1994,32 +1934,23 @@ class Analyzer {
     SchemaDescriptor? a,
     SchemaDescriptor? b,
   ) {
-    if (a == null) {
-      return b;
-    }
-    if (b == null) {
-      return a;
-    }
+    if (a == null) return b;
+    if (b == null) return a;
     if (a.type == b.type) {
       if (a.ref != null || b.ref != null) {
         if (a.ref != null && a.ref == b.ref) {
-          final refDescriptor = SchemaDescriptor.ref(a.ref!);
-          return (a.nullable || b.nullable)
-              ? refDescriptor.asNullable()
-              : refDescriptor;
+          final refDesc = SchemaDescriptor.ref(a.ref!);
+          return (a.nullable || b.nullable) ? refDesc.asNullable() : refDesc;
         }
         return SchemaDescriptor(type: OpenApiType.object());
       }
       if (a.type == OpenApiType.object()) {
-        final merged = <String, SchemaDescriptor>{};
-        for (final entry
-            in a.properties?.entries ??
-                <MapEntry<String, SchemaDescriptor>>[]) {
-          merged[entry.key] = entry.value;
-        }
+        final merged = <String, SchemaDescriptor>{
+          ...?a.properties,
+        };
         for (final entry
             in b.properties?.entries ??
-                <MapEntry<String, SchemaDescriptor>>[]) {
+                const <MapEntry<String, SchemaDescriptor>>[]) {
           merged.putIfAbsent(entry.key, () => entry.value);
         }
         return SchemaDescriptor(
@@ -2029,10 +1960,9 @@ class Analyzer {
         );
       }
       if (a.type == OpenApiType.array()) {
-        final mergedItems = _mergeSchemaDescriptors(a.items, b.items);
         return SchemaDescriptor(
           type: a.type,
-          items: mergedItems,
+          items: _mergeSchemaDescriptors(a.items, b.items),
           nullable: a.nullable || b.nullable,
         );
       }
@@ -2043,12 +1973,8 @@ class Analyzer {
 
   /// Infers a content type based on the provided [SchemaDescriptor].
   String inferContentType(SchemaDescriptor schema) {
-    if (schema.ref != null) {
-      return 'application/json';
-    }
-    if (schema.type == OpenApiType.binary()) {
-      return 'application/octet-stream';
-    }
+    if (schema.ref != null) return 'application/json';
+    if (schema.type == OpenApiType.binary()) return 'application/octet-stream';
     if (schema.type == OpenApiType.object() ||
         schema.type == OpenApiType.array()) {
       return 'application/json';
@@ -2056,112 +1982,87 @@ class Analyzer {
     return 'text/plain';
   }
 
-  bool _isUint8List(InterfaceType type) {
-    final element = type.element;
-    return element.displayName == 'Uint8List' &&
-        element.library.displayName == 'dart.typed_data';
-  }
+  bool _isUint8List(InterfaceType type) =>
+      type.element.displayName == 'Uint8List' &&
+      type.element.library.displayName == 'dart.typed_data';
 
-  bool _isFutureInterface(InterfaceType type) {
-    final element = type.element;
-    return element.displayName == 'Future' &&
-        element.library.displayName == 'dart.async';
-  }
+  bool _isFutureInterface(InterfaceType type) =>
+      type.element.displayName == 'Future' &&
+      type.element.library.displayName == 'dart.async';
 
-  bool _isStreamInterface(InterfaceType type) {
-    final element = type.element;
-    return element.displayName == 'Stream' &&
-        element.library.displayName == 'dart.async';
-  }
+  bool _isStreamInterface(InterfaceType type) =>
+      type.element.displayName == 'Stream' &&
+      type.element.library.displayName == 'dart.async';
 
   bool _isListOfBytes(InterfaceType type) {
-    if (!type.isDartCoreList) {
-      return false;
-    }
-    if (type.typeArguments.isEmpty) {
-      return false;
-    }
-    final argument = type.typeArguments.first;
-    return argument is InterfaceType && argument.isDartCoreInt;
+    if (!type.isDartCoreList || type.typeArguments.isEmpty) return false;
+    final arg = type.typeArguments.first;
+    return arg is InterfaceType && arg.isDartCoreInt;
   }
 
-  bool _implementsIterable(InterfaceType type) {
-    if (type.isDartCoreIterable) {
-      return true;
-    }
-    return type.allSupertypes.any((superType) => superType.isDartCoreIterable);
-  }
+  bool _implementsIterable(InterfaceType type) =>
+      type.isDartCoreIterable ||
+      type.allSupertypes.any((s) => s.isDartCoreIterable);
 
   bool _implementsJsonObject(InterfaceType type) {
-    return type.element.interfaces.any(
-          (iface) => iface.element.displayName == 'JsonObject',
-        ) ||
-        type.element.mixins.any(
-          (mixin) => mixin.element.displayName == 'JsonObject',
-        ) ||
-        type.allSupertypes.any(
-          (superType) => superType.element.displayName == 'JsonObject',
-        ) ||
+    bool isJsonBase(InterfaceType t) {
+      final n = t.element.displayName;
+      return n == 'JsonEncodable' || n == 'JsonObject';
+    }
+
+    return type.element.interfaces.any(isJsonBase) ||
+        type.element.mixins.any(isJsonBase) ||
+        type.allSupertypes.any(isJsonBase) ||
         type.methods.any(
-          (method) =>
-              method.displayName == 'toJson' ||
-              method.displayName == 'fromJson',
+          (m) => m.displayName == 'toJson' || m.displayName == 'fromJson',
         );
   }
 
   bool _isSerinusExceptionType(InterfaceType type) {
-    bool isSerinusExceptionElement(InterfaceElement element) {
-      if (element.displayName != 'SerinusException') {
-        return false;
-      }
-      return element.library.uri.path.contains('serinus');
+    bool isEx(InterfaceElement element) {
+      final name = element.displayName;
+      return (name == 'HttpException' || name == 'SerinusException') &&
+          element.library.uri.path.contains('serinus');
     }
 
-    return isSerinusExceptionElement(type.element) ||
-        type.allSupertypes.any((e) => isSerinusExceptionElement(e.element));
+    return isEx(type.element) || type.allSupertypes.any((e) => isEx(e.element));
   }
 
   SchemaDescriptor _schemaForSerinusException([
-    Map<String, dynamic>? example,
+    Map<String, Object?>? example,
   ]) {
     return SchemaDescriptor(
       type: OpenApiType.object(),
       properties: {
-        'message': SchemaDescriptor(type: OpenApiType.string()),
-        'statusCode': SchemaDescriptor(type: OpenApiType.int32()),
-        'uri': SchemaDescriptor(type: OpenApiType.string()),
+        'type': SchemaDescriptor(type: OpenApiType.string()),
+        'title': SchemaDescriptor(type: OpenApiType.string()),
+        'status': SchemaDescriptor(type: OpenApiType.int32()),
+        'detail': SchemaDescriptor(type: OpenApiType.string()),
+        'instance': SchemaDescriptor(type: OpenApiType.string()),
       },
       example: example,
     );
   }
 
-  bool _isRedirectType(InterfaceType type) {
-    return type.element.displayName == 'Redirect';
-  }
+  bool _isRedirectType(InterfaceType type) =>
+      type.element.displayName == 'Redirect';
 
-  bool _isDateTime(InterfaceType type) {
-    final element = type.element;
-    return element.displayName == 'DateTime' &&
-        element.library.displayName == 'dart.core';
-  }
+  bool _isDateTime(InterfaceType type) =>
+      type.element.displayName == 'DateTime' &&
+      type.element.library.displayName == 'dart.core';
 
   Map<String, SchemaDescriptor>? _generatePropertiesFromJsonObject(
     InterfaceType type,
     Set<InterfaceElement> visited,
   ) {
     final element = type.element;
-    if (!visited.add(element)) {
-      return null;
-    }
+    if (!visited.add(element)) return null;
     final properties = <String, SchemaDescriptor>{};
     for (final field in element.fields) {
-      if (field.isStatic || field.displayName.startsWith('_')) {
-        continue;
-      }
-      final descriptor =
+      if (field.isStatic || field.displayName.startsWith('_')) continue;
+      properties[field.displayName] =
           _schemaFromDartTypeInternal(field.type, visited) ??
           SchemaDescriptor(type: OpenApiType.object());
-      properties[field.displayName] = descriptor;
     }
     visited.remove(element);
     return properties.isEmpty ? null : properties;

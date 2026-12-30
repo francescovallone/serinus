@@ -4,13 +4,13 @@ import 'package:test/test.dart';
 
 void main() {
   group('SchemaDescriptor', () {
-    test('ref descriptor converts to v2 and v3 references', () {
+    test('ref descriptor rewrites to #/definitions in v2 and keeps #/components/schemas in v3', () {
       final descriptor = SchemaDescriptor.ref('#/components/schemas/User');
 
       final v2 = descriptor.toV2();
       final v3 = descriptor.toV3(use31: false);
 
-      expect(v2.ref, '#/components/schemas/User');
+      expect(v2.ref, '#/definitions/User');
       expect(v3, isA<ReferenceObject>());
       expect((v3 as ReferenceObject).ref, '#/components/schemas/User');
     });
@@ -33,13 +33,17 @@ void main() {
       expect(v3.oneOf, hasLength(2));
     });
 
-    test('nullable descriptor marks nullable in v3', () {
+    test('nullable descriptor emits nullable:true in v3.0 and type union in v3.1', () {
       final descriptor = SchemaDescriptor(
         type: OpenApiType.string(),
       ).asNullable();
 
-      final schema = descriptor.toV3(use31: true) as SchemaObjectV3;
-      expect(schema.nullable, isTrue);
+      final v30 = descriptor.toV3(use31: false) as SchemaObjectV3;
+      expect(v30.nullable, isTrue);
+
+      final v31 = descriptor.toV3(use31: true) as SchemaObjectV31;
+      expect(v31.types, ['string', 'null']);
+      expect(v31.nullable, isNull);
     });
   });
 }

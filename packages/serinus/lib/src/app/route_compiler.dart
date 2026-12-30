@@ -1,6 +1,8 @@
 import '../../di.dart';
+import '../../http.dart';
 import '../../router.dart';
 
+import '../logging/logger.dart';
 import 'codecs.dart';
 import 'controller.dart';
 import 'input.dart';
@@ -8,6 +10,7 @@ import 'middleware_consumer.dart';
 import 'module.dart';
 import 'pipeline.dart';
 import 'route.dart';
+import 'route_group.dart';
 
 /// Compiled per-route execution entry frozen during application initialization.
 final class CompiledRoute {
@@ -69,9 +72,12 @@ RouteCompilationResult compileApplicationRoutes({
   required List<MiddlewareFn> innerGlobal,
   List<Interceptor> globalInterceptors = const [],
   required List<ExceptionFilter<Object>> globalExceptionFilters,
+  Logger? logger,
 }) {
   final registered = <RegisteredRoute>[];
   final controllers = <(ModuleScope, Controller)>[];
+  final routesResolverLogger = logger?.child('RoutesResolver');
+  final routesExplorerLogger = logger?.child('RoutesExplorer');
 
   // Pass 1: register codecs, instantiate controllers, collect MiddlewareConsumer bindings.
   final consumerBindings = <MiddlewareBinding>[];
@@ -96,6 +102,11 @@ RouteCompilationResult compileApplicationRoutes({
     final modMiddlewares = mod.collectModuleMiddlewares();
     for (final controller in resolvedControllers) {
       final ctrlMiddlewares = controller.collectControllerMiddlewares();
+      if (controller.routes.isNotEmpty || controller is! MinimalController) {
+        routesResolverLogger?.info(
+          '${controller.runtimeType} {${controller.path}}',
+        );
+      }
 
       for (final entry in controller.routes) {
         final route = entry.route;
@@ -164,7 +175,7 @@ RouteCompilationResult compileApplicationRoutes({
             exceptionFilters: filters,
           );
 
-          router.add(
+          final mountedPaths = router.add(
             method,
             rawFullPath,
             CompiledRoute(
@@ -175,6 +186,17 @@ RouteCompilationResult compileApplicationRoutes({
             ),
             versions: versions,
           );
+
+          if (routesExplorerLogger != null) {
+            final isSse = entry.responseType == _streamServerEventType;
+            for (final mountedPath in mountedPaths) {
+              routesExplorerLogger.info(
+                isSse
+                    ? 'Mapped {$mountedPath, ${method.value}} Server-Sent Event route'
+                    : 'Mapped {$mountedPath, ${method.value}} route',
+              );
+            }
+          }
 
           registered.add(
             RegisteredRoute(
@@ -189,6 +211,7 @@ RouteCompilationResult compileApplicationRoutes({
               bodySchema: entry.bodySchema,
               metadata: mergedMetadata,
               openApi: openApi,
+              contract: route.contract,
             ),
           );
         }
@@ -224,6 +247,9 @@ String _joinPaths(String base, String sub) {
   if (b == '/') return a;
   return '$a$b';
 }
+
+final Type _streamServerEventType = _typeOf<Stream<ServerEvent>>();
+Type _typeOf<X>() => X;
 
 RouteOpenApi? _mergeControllerTags(
   List<String> ctrlTags,

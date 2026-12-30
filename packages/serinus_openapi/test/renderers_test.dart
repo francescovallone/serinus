@@ -7,7 +7,11 @@ class FakeRenderOptions extends RenderOptions {
 
 void main() {
   final docV3 = DocumentV3(
-    info: InfoObject(title: 'My API', version: '1.0.0', description: 'desc'),
+    info: const InfoObject(
+      title: 'My API <v1>',
+      version: '1.0.0',
+      description: 'desc "quoted" </script>',
+    ),
     paths: {'/': PathItemObjectV3(operations: {})},
   );
 
@@ -31,28 +35,30 @@ void main() {
   });
 
   group('SwaggerUIRender', () {
-    test('embeds title and spec URL', () {
+    test('embeds escaped title and spec URL', () {
       final html = SwaggerUIRender(const SwaggerUIOptions()).render(
         docV3,
         '/docs/openapi?raw=true',
       );
 
-      expect(html, contains('<title>My API</title>'));
+      expect(html, contains('<title>My API &lt;v1&gt;</title>'));
       expect(html, contains('/docs/openapi?raw=true'));
       expect(html, contains('SwaggerUIBundle'));
     });
   });
 
   group('ScalarUIRender', () {
-    test('embeds title and scalar bootstrap script', () {
+    test('embeds escaped title and escapes closing script tags in JSON', () {
       final html = ScalarUIRender(const ScalarUIOptions()).render(
         docV3,
         '/ignored-for-scalar',
       );
 
-      expect(html, contains('<title>My API</title>'));
+      expect(html, contains('<title>My API &lt;v1&gt;</title>'));
       expect(html, contains('Scalar.createApiReference'));
       expect(html, contains('"openapi":"3.0.0"'));
+      expect(html, isNot(contains('</script>",')));
+      expect(html, contains(r'<\/script>'));
     });
   });
 }

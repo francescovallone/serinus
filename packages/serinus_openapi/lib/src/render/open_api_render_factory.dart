@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:openapi_types/openapi_types.dart';
+
 import 'scalar_ui.dart';
 import 'swagger_ui.dart';
 
@@ -27,6 +30,30 @@ abstract class Render<T extends RenderOptions> {
   /// Constructor
   const Render(this.options);
 
-  /// Renders the OpenAPI document and returns the generated content as a string.
-  String render(OpenAPIDocument document, String savedFilePath);
+  /// Renders the OpenAPI document and returns the generated HTML as a string.
+  String render(
+    OpenAPIDocument<Map<String, dynamic>> document,
+    String savedFilePath,
+  );
+}
+
+/// Escapes HTML special characters for safe interpolation in `<title>` and
+/// `<meta>` attributes.
+String escapeHtml(String value) {
+  return const HtmlEscape(HtmlEscapeMode.attribute).convert(value);
+}
+
+/// Encodes an OpenAPI document map as inline JSON safe for embedding inside an
+/// HTML `<script>` block (preventing `</script>` breakouts and handling
+/// `SecurityRequirementsV3` / `OpenApiObject` instances cleanly).
+String encodeDocumentForScript(OpenAPIDocument<Map<String, dynamic>> document) {
+  final encoded = jsonEncode(
+    document.toMap(),
+    toEncodable: (Object? object) {
+      if (object is OpenApiObject) return object.toMap();
+      if (object is SecurityRequirementsV3) return object.toMap();
+      return object;
+    },
+  );
+  return encoded.replaceAll('</', r'<\/');
 }

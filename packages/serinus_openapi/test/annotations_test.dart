@@ -8,25 +8,14 @@ class OtherDto {}
 
 class Paginated<T> {}
 
-/// Example custom annotation that overrides the generated operationId.
-///
-/// This demonstrates how to build custom analyzer-driven annotations by
-/// extending [OpenApiAnnotation] and providing [analyzerKind] and
-/// [analyzerSpec].
 @Target({TargetKind.method})
 class OperationId extends OpenApiAnnotation {
-  /// The operationId value to use in the generated OpenAPI operation.
   final String value;
-
-  /// Generic analyzer payload used by custom annotation parsing.
   final String spec;
 
-  /// Creates an operationId annotation.
   const OperationId(this.value)
     : spec = value,
-      super(
-        analyzerKind: OpenApiAnnotationKind.operationId,
-      );
+      super(analyzerKind: OpenApiAnnotationKind.operationId);
 
   @override
   Map<String, dynamic> toOpenApiSpec() => {'operationId': value};
@@ -35,7 +24,7 @@ class OperationId extends OpenApiAnnotation {
 void main() {
   group('Body / BodySchema annotations', () {
     test('Body from primitive type generates primitive schema', () {
-      final body = Body(String);
+      const body = Body(String);
 
       expect(body.toOpenApiSpec(), {
         'required': true,
@@ -48,22 +37,22 @@ void main() {
     });
 
     test('Body from custom type uses ref by default', () {
-      final body = Body(MyDto);
+      const body = Body(MyDto);
 
       final schema =
-          ((body.toOpenApiSpec()['content'] as Map)['application/json']
-                  as Map)['schema']
-              as Map;
+          ((body.toOpenApiSpec()['content'] as Map<dynamic, dynamic>)['application/json']
+                  as Map<dynamic, dynamic>)['schema']
+              as Map<dynamic, dynamic>;
       expect(schema[r'$ref'], '#/components/schemas/MyDto');
     });
 
     test('Body from custom type can inline as object', () {
-      final body = Body(MyDto, useRefForCustomTypes: false);
+      const body = Body(MyDto, useRefForCustomTypes: false);
 
       final schema =
-          ((body.toOpenApiSpec()['content'] as Map)['application/json']
-                  as Map)['schema']
-              as Map;
+          ((body.toOpenApiSpec()['content'] as Map<dynamic, dynamic>)['application/json']
+                  as Map<dynamic, dynamic>)['schema']
+              as Map<dynamic, dynamic>;
       expect(schema['type'], 'object');
       expect(schema.containsKey(r'$ref'), isFalse);
     });
@@ -77,11 +66,11 @@ void main() {
       );
 
       final schema =
-          ((body.toOpenApiSpec()['content'] as Map)['application/json']
-                  as Map)['schema']
-              as Map;
+          ((body.toOpenApiSpec()['content'] as Map<dynamic, dynamic>)['application/json']
+                  as Map<dynamic, dynamic>)['schema']
+              as Map<dynamic, dynamic>;
       expect(schema['type'], 'array');
-      expect((schema['items'] as Map)['type'], 'integer');
+      expect((schema['items'] as Map<dynamic, dynamic>)['type'], 'integer');
     });
 
     test('BodySchema.oneOf maps to oneOf entries', () {
@@ -90,8 +79,14 @@ void main() {
       final spec = schema.toOpenApiSpec();
       final oneOf = spec['oneOf'] as List<dynamic>;
       expect(oneOf, hasLength(2));
-      expect((oneOf[0] as Map)[r'$ref'], '#/components/schemas/MyDto');
-      expect((oneOf[1] as Map)[r'$ref'], '#/components/schemas/OtherDto');
+      expect(
+        (oneOf[0] as Map<dynamic, dynamic>)[r'$ref'],
+        '#/components/schemas/MyDto',
+      );
+      expect(
+        (oneOf[1] as Map<dynamic, dynamic>)[r'$ref'],
+        '#/components/schemas/OtherDto',
+      );
     });
 
     test('BodySchema.oneOfSchemas preserves array bounds', () {
@@ -106,8 +101,8 @@ void main() {
 
       final spec = schema.toOpenApiSpec();
       final oneOf = spec['oneOf'] as List<dynamic>;
-      expect((oneOf[1] as Map)['type'], 'array');
-      expect((oneOf[1] as Map)['maxItems'], 100);
+      expect((oneOf[1] as Map<dynamic, dynamic>)['type'], 'array');
+      expect((oneOf[1] as Map<dynamic, dynamic>)['maxItems'], 100);
     });
 
     test('BodySchema.fromType maps generic lists to array items', () {
@@ -115,7 +110,10 @@ void main() {
 
       final spec = schema.toOpenApiSpec();
       expect(spec['type'], 'array');
-      expect((spec['items'] as Map)[r'$ref'], '#/components/schemas/MyDto');
+      expect(
+        (spec['items'] as Map<dynamic, dynamic>)[r'$ref'],
+        '#/components/schemas/MyDto',
+      );
     });
 
     test('BodySchema.fromType maps generic maps to additionalProperties', () {
@@ -124,7 +122,7 @@ void main() {
       final spec = schema.toOpenApiSpec();
       expect(spec['type'], 'object');
       expect(
-        (spec['additionalProperties'] as Map)[r'$ref'],
+        (spec['additionalProperties'] as Map<dynamic, dynamic>)[r'$ref'],
         '#/components/schemas/MyDto',
       );
     });
@@ -144,44 +142,46 @@ void main() {
     });
   });
 
-  group('Response / Responses annotations', () {
-    test('Response with type and headers builds content and headers', () {
-      const response = Response(
+  group('ApiResponse / Responses annotations', () {
+    test('ApiResponse with type and headers builds content and headers', () {
+      const response = ApiResponse(
         description: 'Success',
         type: String,
-        headers: Headers({'x-trace-id': 'trace id'}),
+        headers: ApiHeaders({'x-trace-id': 'trace id'}),
       );
 
       final spec = response.toOpenApiSpec();
       expect(spec['description'], 'Success');
-      expect((spec['headers'] as Map)['x-trace-id'], {
+      expect((spec['headers'] as Map<dynamic, dynamic>)['x-trace-id'], {
         'description': 'trace id',
         'schema': {'type': 'string'},
       });
       final schema =
-          (((spec['content'] as Map)['application/json'] as Map)['schema']
-              as Map);
+          (((spec['content'] as Map<dynamic, dynamic>)['application/json']
+                  as Map<dynamic, dynamic>)['schema']
+              as Map<dynamic, dynamic>);
       expect(schema['type'], 'string');
     });
 
-    test('Response.oneOf emits oneOf schema', () {
-      const response = Response.oneOf(
+    test('ApiResponse.oneOf emits oneOf schema', () {
+      const response = ApiResponse.oneOf(
         description: 'Union response',
         types: [MyDto, String],
       );
 
       final schema =
-          (((response.toOpenApiSpec()['content'] as Map)['application/json']
-                  as Map)['schema']
-              as Map);
+          (((response.toOpenApiSpec()['content']
+                      as Map<dynamic, dynamic>)['application/json']
+                  as Map<dynamic, dynamic>)['schema']
+              as Map<dynamic, dynamic>);
       expect(schema['oneOf'], isA<List<dynamic>>());
-      expect((schema['oneOf'] as List).length, 2);
+      expect((schema['oneOf'] as List<dynamic>).length, 2);
     });
 
     test('Responses maps int status codes to string keys', () {
       const responses = Responses({
-        200: Response(description: 'OK', type: String),
-        400: Response(description: 'Bad', type: String),
+        200: ApiResponse(description: 'OK', type: String),
+        400: ApiResponse(description: 'Bad', type: String),
       });
 
       final spec = responses.toOpenApiSpec();
@@ -189,7 +189,7 @@ void main() {
     });
   });
 
-  group('Query / Headers annotations', () {
+  group('Query / ApiHeaders annotations', () {
     test('Query converts parameters to OpenAPI query map', () {
       const query = Query([
         QueryParameter('name', 'string', required: true),
@@ -197,13 +197,17 @@ void main() {
       ]);
 
       final spec = query.toOpenApiSpec();
-      expect((spec['name'] as Map)['required'], isTrue);
-      expect((spec['name'] as Map)['in'], 'query');
-      expect(((spec['page'] as Map)['schema'] as Map)['type'], 'integer');
+      expect((spec['name'] as Map<dynamic, dynamic>)['required'], isTrue);
+      expect((spec['name'] as Map<dynamic, dynamic>)['in'], 'query');
+      expect(
+        ((spec['page'] as Map<dynamic, dynamic>)['schema']
+            as Map<dynamic, dynamic>)['type'],
+        'integer',
+      );
     });
 
-    test('Headers converts header map to OpenAPI header objects', () {
-      const headers = Headers({'x-request-id': 'request id'});
+    test('ApiHeaders converts header map to OpenAPI header objects', () {
+      const headers = ApiHeaders({'x-request-id': 'request id'});
 
       expect(headers.toOpenApiSpec(), {
         'x-request-id': {

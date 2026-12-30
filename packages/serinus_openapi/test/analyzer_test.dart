@@ -121,6 +121,24 @@ class Controller {
   Controller(this.path);
 
   void on(Route route, dynamic handler) {}
+  void get(String path, dynamic handler) {}
+  void post(String path, dynamic handler) {}
+}
+
+class ApiResponse {
+  final String description;
+  final Type? type;
+  final String contentType;
+  const ApiResponse({
+    required this.description,
+    this.type,
+    this.contentType = 'application/json',
+  });
+}
+
+class Responses {
+  final Map<int, ApiResponse> responses;
+  const Responses(this.responses);
 }
 
 abstract class ModelProvider {
@@ -248,6 +266,21 @@ class RecursiveMapBodyController extends Controller {
   Future<String> handleRecursiveMap(RequestContext context) async {
     return 'ok';
   }
+}
+
+class V3ShorthandController extends Controller {
+  V3ShorthandController() : super('/v3') {
+    get('/text', handleText);
+  }
+
+  @Responses({
+    200: ApiResponse(
+      description: 'Plain text reply',
+      type: String,
+      contentType: 'text/plain',
+    ),
+  })
+  String handleText(RequestContext context) => 'hi';
 }
 ''');
 
@@ -383,6 +416,19 @@ void main() {
       expect(children.additionalProperties, isNotNull);
       expect(children.additionalProperties!.type.type, 'object');
       expect(children.additionalProperties!.properties, isNull);
+    });
+
+    test('parses v3 shorthand routes, method+path metadata, and ApiResponse contentType without overwriting description', () async {
+      final analyzer = Analyzer(OpenApiVersion.v3_0);
+
+      final result = await analyzer.analyze();
+
+      final desc = result['V3ShorthandController']!.single;
+      expect(desc.httpMethod, 'GET');
+      expect(desc.fullPath, '/v3/text');
+      final response = desc.annotatedResponses[200] as ResponseObjectV3;
+      expect(response.description, 'Plain text reply');
+      expect(response.content?.containsKey('text/plain'), isTrue);
     });
   });
 

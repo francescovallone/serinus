@@ -166,7 +166,9 @@ final class VersionedRouter<T> {
 
   /// Registers [handler] for [method], [path], and optional [versions] (supports
   /// multiple versions per route, e.g. `['1', '2']`, or `[versionNeutral]`).
-  void add(
+  ///
+  /// Returns the concrete mounted URI path(s) registered in the router.
+  List<String> add(
     HttpMethod method,
     String path,
     T handler, {
@@ -182,17 +184,19 @@ final class VersionedRouter<T> {
     if (strategy == null || effectiveVersions.isEmpty) {
       final fullPath = _composePath(path);
       _defaultRouter.add(method, fullPath, handler);
-      return;
+      return [fullPath];
     }
 
     if (strategy is UriVersioning) {
+      final mounted = <String>[];
       for (final v in effectiveVersions) {
         final versionedPath = v == versionNeutral
             ? _composePath(path)
             : _composePath(path, uriVersionSegment: strategy.formatSegment(v));
         _defaultRouter.add(method, versionedPath, handler);
+        mounted.add(versionedPath);
       }
-      return;
+      return mounted;
     }
 
     // Header / MediaType / Custom versioning -> route per version table
@@ -212,6 +216,7 @@ final class VersionedRouter<T> {
         router.add(method, fullPath, handler);
       }
     }
+    return [fullPath];
   }
 
   /// Resolves [request] against the appropriate versioned/default router.

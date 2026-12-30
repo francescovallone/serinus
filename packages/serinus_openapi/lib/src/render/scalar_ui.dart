@@ -1,6 +1,5 @@
-import 'dart:convert';
-
 import 'package:openapi_types/openapi_types.dart';
+
 import 'open_api_render_factory.dart';
 
 /// Options for configuring the Scalar UI render.
@@ -101,12 +100,15 @@ class ScalarUIRender extends Render<ScalarUIOptions> {
     OpenAPIDocument<Map<String, dynamic>> document,
     String savedFilePath,
   ) {
-    final title = document.info.title;
-    final description = document.info.description ?? 'API Documentation';
+    final title = escapeHtml(document.info.title);
+    final description = escapeHtml(
+      document.info.description ?? 'API Documentation',
+    );
+    final embeddedDoc = encodeDocumentForScript(document);
     return '''
       <!doctype html>
       <html>
-        <head> 
+        <head>
           <title>$title</title>
           <meta
               name="description"
@@ -138,8 +140,8 @@ class ScalarUIRender extends Render<ScalarUIOptions> {
           <!-- Initialize the Scalar API Reference -->
           <script>
             Scalar.createApiReference('#app', {
-              // The URL of the OpenAPI/Swagger document
-              content: ${jsonEncode(document.toMap())},
+              // The embedded OpenAPI/Swagger document
+              content: $embeddedDoc,
               // Avoid CORS issues
               proxyUrl: 'https://proxy.scalar.com',
             })
@@ -148,6 +150,4 @@ class ScalarUIRender extends Render<ScalarUIOptions> {
       </html>
     ''';
   }
-
-  /// The [render] method is used to render the Scalar UI.
 }

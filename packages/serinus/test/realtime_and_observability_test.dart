@@ -508,6 +508,85 @@ void main() {
       expect(res.statusCode, 403);
       expect(await utf8.decodeStream(res), 'stream-denied');
     });
+
+    test('emits v2-aligned console logs for modules, controllers, routes, SSE, WebSockets, and shutdown', () async {
+      final logged = <String>[];
+      final engine = InMemoryHttpEngine();
+      final app = serinus.createApplication(
+        entrypoint: _StartupLogAppModule(),
+        engine: engine,
+        globalPrefix: const GlobalPrefix('/api'),
+        versioning: const UriVersioning(defaultVersion: '1'),
+        logger: ConsoleLogger(minLevel: LogLevel.debug, sink: logged.add),
+      );
+      app.useGuard(const _NoopGuard());
+
+      await app.serve();
+      await app.close();
+
+      expect(
+        logged.any(
+          (l) => l.contains(
+            '[Serinus.InstanceLoader] Initializing _StartupChildModule dependencies.',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        logged.any(
+          (l) => l.contains(
+            '[Serinus.InstanceLoader] Initializing _StartupLogAppModule dependencies.',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        logged.any(
+          (l) => l.contains('[Serinus.RoutesResolver] _StartupController {/users}'),
+        ),
+        isTrue,
+      );
+      expect(
+        logged.any(
+          (l) => l.contains(
+            '[Serinus.RoutesExplorer] Mapped {/api/v1/users/:id, GET} route',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        logged.any(
+          (l) => l.contains(
+            '[Serinus.RoutesExplorer] Mapped {/api/v1/users/events, GET} Server-Sent Event route',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        logged.any(
+          (l) => l.contains(
+            '[Serinus.WebSocketRegistry] Mapped {/api/ws, 0} WebSocket Gateway',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        logged.any(
+          (l) => l.contains('[Serinus] Server listening on http://localhost:0'),
+        ),
+        isTrue,
+      );
+      expect(
+        logged.any((l) => l.contains('[Serinus] Shutting down server')),
+        isTrue,
+      );
+      expect(
+        logged.any(
+          (l) => l.contains('Global Guard _NoopGuard added to application'),
+        ),
+        isTrue,
+      );
+    });
   });
 }
 
@@ -563,4 +642,36 @@ final class _ClientIpDedicatedGateway extends WebSocketGateway {
 
   @override
   void onMessage(WebSocketConnection socket, Object? data) {}
+}
+
+final class _NoopGuard extends Guard {
+  const _NoopGuard();
+
+  @override
+  bool canActivate(RequestContext<Object?> ctx) => true;
+}
+
+final class _StartupController extends Controller {
+  _StartupController() : super('/users') {
+    get<String>('/:id', (ctx) => ctx.param('id'));
+    get<Stream<ServerEvent>>(
+      '/events',
+      (_) => const Stream<ServerEvent>.empty(),
+    );
+  }
+}
+
+final class _StartupChildModule extends Module {
+  _StartupChildModule()
+    : super(
+        providers: [provideValue<_MinimalWsGateway>(_MinimalWsGateway('/ws'))],
+      );
+}
+
+final class _StartupLogAppModule extends Module {
+  _StartupLogAppModule()
+    : super(
+        imports: [_StartupChildModule()],
+        controllers: [_StartupController.new],
+      );
 }

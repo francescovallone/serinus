@@ -1,12 +1,18 @@
 name: serinus_openapi_example
-description: "A simple Serinus application"
-
+description: A simple Serinus v3 application with OpenAPI and contracts.
+publish_to: none
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
+  sdk: '>=3.13.0 <4.0.0'
 
 dependencies:
-  serinus: ^2.0.0
+  serinus: ^3.0.0-dev.4
+  serinus_contract: ^0.1.0
   serinus_openapi:
     path: ../
-  
+
+dependency_overrides:
+  serinus:
+    path: ../../serinus
+  serinus_contract:
+    path: ../../serinus_contract

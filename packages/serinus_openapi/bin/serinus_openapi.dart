@@ -1,148 +1,88 @@
 import 'package:serinus/serinus.dart';
 import 'package:serinus_openapi/serinus_openapi.dart';
 
-class MyObject with JsonObject {
-  String name;
+final class UserDto with JsonEncodable {
+  final String id;
+  final String name;
 
-  MyObject(this.name);
+  const UserDto({required this.id, required this.name});
 
-  factory MyObject.fromJson(Map<String, dynamic> json) {
-    return MyObject(json['name'] as String);
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    return {'name': name};
-  }
-}
-
-class TestMdProvider extends ModelProvider {
-  @override
-  Map<String, Function> get fromJsonModels => {'MyObject': MyObject.fromJson};
+  factory UserDto.fromJson(JsonMap json) =>
+      UserDto(id: json['id'] as String, name: json['name'] as String);
 
   @override
-  Map<String, Function> get toJsonModels => {
-    'MyObject': (MyObject obj) => obj.toJson(),
-  };
+  JsonMap toJson() => {'id': id, 'name': name};
+
+  static final codec = PayloadCodec<UserDto>.json(
+    fromJson: UserDto.fromJson,
+    toJson: (u) => u.toJson(),
+    toJsonSchema: () => {
+      'type': 'object',
+      'required': ['id', 'name'],
+      'properties': {
+        'id': {'type': 'string'},
+        'name': {'type': 'string'},
+      },
+    },
+  );
 }
 
-class HelloWorldRoute extends ApiRoute {
-  HelloWorldRoute({super.queryParameters}) : super(path: '/');
+abstract final class UsersContract {
+  static const _group = ContractGroup('/users', tags: ['users']);
 
-  @override
-  OpenApiVersion get openApiVersion => OpenApiVersion.v2;
-}
-
-class PostRoute extends ApiRoute {
-  PostRoute({required super.path}) : super(method: HttpMethod.post);
-
-  @override
-  OpenApiVersion get openApiVersion => OpenApiVersion.v3_0;
-}
-
-class AppController extends Controller {
-  AppController() : super('/') {
-    on(ApiRoute.v3(path: '/'), _handleHelloWorld);
-    on(Route.post('/post/<data>'), (RequestContext<MyObject> context) async {
-      final body = context.body;
-      if (body.name.isEmpty) {
-        throw BadRequestException('Name cannot be empty');
-      }
-      return body;
-    });
-  }
-
-  @Headers({'X-Custom-Header': 'This is a custom header'})
-  @Query([
-    QueryParameter('name', 'string', required: false),
-    QueryParameter('page', 'integer', required: false),
-  ])
-  @Responses({
-    200: Response.schema(
-      description: 'Successful response',
-      schema: BodySchema.oneOfSchemas([
-        BodySchema.ref('#/components/schemas/MyObject'),
-        BodySchema(
-          type: 'array',
-          items: BodySchema.ref('#/components/schemas/MyObject'),
-          maxItems: 100,
-        ),
-      ]),
-    ),
-    400: Response(description: 'Bad Request', type: BadRequestException),
-  })
-  Future<List<MyObject>> _handleHelloWorld(RequestContext context) async {
-    return [MyObject('Alice'), MyObject('Bob')];
-  }
-}
-
-/// Another controller to demonstrate multiple controllers
-class App2Controller extends Controller {
-  App2Controller() : super('/a') {
-    on(PostRoute(path: '/post'), _createAPost);
-    on(HelloWorldRoute(), _handleHelloWorld);
-  }
-
-  @Body(String)
-  @Responses({
-    201: Response.schema(
-      description: 'Success response',
-      schema: BodySchema(
-        type: 'object',
-        properties: {
-          'message': BodySchema(type: 'string'),
+  static final getById = _group.get<({String id}), void, UserDto, ContractProblem>(
+    '/:id',
+    params: MapCodec(
+      encode: (p) => {'id': p.id},
+      decode: (m) => (id: m['id']!),
+      toJsonSchema: () => {
+        'type': 'object',
+        'properties': {
+          'id': {'type': 'string', 'description': 'User identifier'},
         },
-      ),
+      },
     ),
-    400: Response(description: 'Bad Request', type: BadRequestException),
-  })
-  Future<Map<String, String>> _createAPost(RequestContext context) async {
-    late final String data;
-    try {
-      data = context.bodyAs<String>();
-    } on BadRequestException {
-      rethrow;
-    } catch (_) {
-      throw BadRequestException('Expected a string request body');
-    }
-    if (data.isEmpty) {
-      throw BadRequestException('Request body cannot be empty');
-    }
-    return {'message': 'Post $data'};
-  }
+    response: UserDto.codec,
+    summary: 'Get user by id',
+    operationId: 'getUserById',
+  );
+}
 
-  Future<String> _handleHelloWorld(RequestContext context) async {
-    return 'Hello world';
+final class UsersController extends Controller {
+  UsersController() : super('/users') {
+    implement(UsersContract.getById, (ctx) {
+      return UserDto(id: ctx.params.id, name: 'Alice');
+    });
+
+    get<String>(
+      '/hello',
+      (ctx) => 'Hello, Serinus v3!',
+      openApi: const RouteOpenApi(
+        summary: 'Say hello',
+        tags: ['greeting'],
+      ),
+    );
   }
 }
 
-class AppModule extends Module {
+final class AppModule extends Module {
   AppModule()
     : super(
-        controllers: [AppController(), App2Controller()],
+        controllers: [UsersController.new],
         imports: [
-          App2Module(),
-          OpenApiModule.v3(
-            InfoObject(
-              title: 'My API',
+          OpenApiModule.v31(
+            const InfoObjectV31(
+              title: 'My Serinus v3 API',
               version: '1.0.0',
-              description: 'This is my API',
+              description: 'Generated from Serinus v3 routes and contracts',
             ),
-            options: ScalarUIOptions(),
-            analyze: true,
+            options: const ScalarUIOptions(),
           ),
         ],
       );
 }
 
-class App2Module extends Module {
-  App2Module();
-}
-
-void main(List<String> args) async {
-  final app = await serinus.createApplication(
-    entrypoint: AppModule(),
-    modelProvider: TestMdProvider(),
-  );
+Future<void> main(List<String> args) async {
+  final app = serinus.createApplication(entrypoint: AppModule());
   await app.serve();
 }

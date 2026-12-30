@@ -577,12 +577,21 @@ final class DiContainer {
   /// disposal on shutdown).
   final List<(_BoundEntry, Object?)> _initializedSingletons = [];
   final Set<_BoundEntry> _recordedEntries = Set<_BoundEntry>.identity();
+  final Map<InjectionKey<Object?>, ValueBinding<Object?>> _hostBindings = {};
 
   bool _initialized = false;
   bool _disposed = false;
   bool _hasRequestScopedProviders = false;
 
   DiContainer({this.overrides});
+
+  /// Registers a host-owned singleton value (such as [SerinusApplication])
+  /// visible across all module scopes without polluting module exports or
+  /// disposal order.
+  void registerHostValue<T>(T value, {Token<T>? token}) {
+    final binding = provideValue<T>(value, token: token) as ValueBinding<T>;
+    _hostBindings[binding.key] = binding;
+  }
 
   bool get isInitialized => _initialized;
   bool get isDisposed => _disposed;
@@ -608,7 +617,12 @@ final class DiContainer {
   /// Registers [rootModule] (and its transitive module graph), resolves dynamic
   /// modules, builds encapsulated visibility tables, initializes all singleton
   /// providers (sync & async), and invokes [OnApplicationInit] hooks.
-  Future<ModuleScope> initialize(DiModule rootModule) async {
+  Future<ModuleScope> initialize(
+    DiModule rootModule, {
+    void Function(ModuleScope scope)? onModuleInitialized,
+    void Function(ModuleScope scope, InjectionKey<Object?> key)?
+    onProviderInitialized,
+  }) async {
     if (_initialized) {
       throw DiError('DiContainer has already been initialized.');
     }
@@ -656,8 +670,10 @@ final class DiContainer {
             entry.binding is! AliasBinding &&
             !entry.hasSingletonValue) {
           await scope._resolveAsync<Object?>(entry.binding.key);
+          onProviderInitialized?.call(scope, entry.binding.key);
         }
       }
+      onModuleInitialized?.call(scope);
     }
 
     // Phase 6: Run OnApplicationInit hooks
@@ -836,8 +852,16 @@ final class DiContainer {
       _computeExports(scope, computing, strictExports: strictExports);
     }
 
-    // 2. Collect global exported bindings.
+    // 2. Collect host & global exported bindings.
     final globalBindings = <InjectionKey<Object?>, _BoundEntry>{};
+    if (_hostBindings.isNotEmpty && _orderedScopes.isNotEmpty) {
+      final hostOwner = _orderedScopes.first;
+      for (final entry in _hostBindings.entries) {
+        final bound = _BoundEntry(owner: hostOwner, binding: entry.value)
+          ..setSingletonValue(entry.value.value);
+        globalBindings[entry.key] = bound;
+      }
+    }
     for (final scope in _orderedScopes) {
       if (!scope._isGlobal) continue;
       if (scope._exportedBindings.isNotEmpty) {

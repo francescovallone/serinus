@@ -2,26 +2,26 @@ import 'dart:io';
 
 import 'package:serinus/serinus.dart';
 import 'package:serinus_openapi/serinus_openapi.dart';
-import 'package:serinus_openapi/src/open_api_registry.dart';
 import 'package:test/test.dart';
 
-class PathParameterController extends Controller {
+final class PathParameterController extends Controller {
   PathParameterController() : super('/') {
-    on(Route.post('/post/<data>'), _handlePost);
+    post<Object?, String>('/post/<data>', _handlePost);
+    get<String>('/items/:id(\\d+)', _handleItem);
   }
 
-  Future<String> _handlePost(RequestContext context) async {
-    return 'ok';
-  }
+  Future<String> _handlePost(RequestContext<Object?> context) async => 'ok';
+
+  String _handleItem(HttpContext context) => context.param('id');
 }
 
-class PathParameterModule extends Module {
+final class PathParameterModule extends Module {
   PathParameterModule(String specFileSavePath)
     : super(
-        controllers: [PathParameterController()],
+        controllers: [PathParameterController.new],
         imports: [
           OpenApiModule.v3(
-            InfoObject(title: 'API', version: '1.0.0'),
+            const InfoObject(title: 'API', version: '1.0.0'),
             specFileSavePath: specFileSavePath,
           ),
         ],
@@ -29,31 +29,30 @@ class PathParameterModule extends Module {
 }
 
 void main() {
-  group('OpenApiRegistry', () {
+  group('OpenApiRegistry (Serinus v3)', () {
     late Directory tempDir;
-    late String previousCurrent;
 
     setUp(() async {
       tempDir = await Directory.systemTemp.createTemp(
         'serinus_openapi_registry_test_',
       );
-      previousCurrent = Directory.current.path;
     });
 
     tearDown(() async {
-      Directory.current = previousCurrent;
       if (tempDir.existsSync()) {
         await tempDir.delete(recursive: true);
       }
     });
 
-    test('writes OpenAPI path syntax and typed path parameters', () async {
+    test('writes OpenAPI path syntax, regex constraints, and serves cached UI & raw spec', () async {
+      final engine = InMemoryHttpEngine();
       final app = SerinusApplication(
         entrypoint: PathParameterModule(tempDir.path),
-        config: ApplicationConfig(serverAdapter: NoopAdapter()),
+        engine: engine,
       );
+      addTearDown(app.close);
 
-      await app.initialize();
+      await app.serve();
 
       final specFile = File(
         '${tempDir.path}${Platform.pathSeparator}openapi.yaml',
@@ -65,9 +64,10 @@ void main() {
               as DocumentV3;
       expect(document.paths.containsKey('/post/{data}'), isTrue);
       expect(document.paths.containsKey('/post/<data>'), isFalse);
+      expect(document.paths.containsKey('/items/{id}'), isTrue);
 
-      final operation = document.paths['/post/{data}']!.operations['post'];
-      final parameter = operation?.parameters?.single as ParameterObjectV3?;
+      final postOp = document.paths['/post/{data}']!.operations['post'];
+      final parameter = postOp?.parameters?.single as ParameterObjectV3?;
       final parameterMap = parameter?.toMap();
       expect(parameterMap?['name'], 'data');
       expect(parameterMap?['in'], 'path');
@@ -76,71 +76,98 @@ void main() {
         (parameterMap?['schema'] as Map<String, dynamic>)['type'],
         'string',
       );
+
+      final itemOp = document.paths['/items/{id}']!.operations['get'];
+      final itemParam = (itemOp?.parameters?.single as ParameterObjectV3?)
+          ?.toMap();
+      expect(
+        (itemParam?['schema'] as Map<String, dynamic>)['pattern'],
+        r'\d+',
+      );
+
+      // Verify HTTP serving via InMemoryHttpEngine with zero disk reads
+      specFile.deleteSync();
+      final uiRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/openapi')),
+      );
+      expect(uiRes.status, StatusCode.ok);
+      expect(uiRes.bodyText, contains('SwaggerUIBundle'));
+      expect(uiRes.bodyText, contains('/openapi?raw=true'));
+
+      final rawRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/openapi?raw=true')),
+      );
+      expect(rawRes.status, StatusCode.ok);
+      expect(rawRes.bodyText, contains('/items/{id}'));
     });
 
-    test(
-      'preserves predeclared v3.1 paths when no routes are generated',
-      () async {
-        Directory.current = tempDir.path;
-        File(
-          '${tempDir.path}${Platform.pathSeparator}pubspec.yaml',
-        ).writeAsStringSync(
-          'name: registry_test\nenvironment:\n  sdk: ">=3.9.0 <4.0.0"\n',
-        );
-        Directory(
-          '${tempDir.path}${Platform.pathSeparator}lib',
-        ).createSync(recursive: true);
-        File(
-          '${tempDir.path}${Platform.pathSeparator}lib${Platform.pathSeparator}main.dart',
-        ).writeAsStringSync('void main() {}\n');
-
-        final config = ApplicationConfig(serverAdapter: NoopAdapter());
-        config.modulesContainer = ModulesContainer(config);
-
-        final registry = OpenApiRegistry(
-          config,
-          OpenApiVersion.v3_1,
-          DocumentV31(
-            info: const InfoObjectV31(title: 'API', version: '1.0.0'),
-            structure: PathsWebhooksComponentsV31(
-              paths: {
-                '/preset': PathItemObjectV31(
-                  operations: {
-                    'get': OperationObjectV31(
-                      responses: ResponsesV31({
-                        '200': ResponseObjectV3(
-                          description: 'OK',
-                          headers: {},
-                        ),
-                      }),
-                    ),
-                  },
-                ),
-              },
-            ),
+    test('preserves predeclared v3.1 paths when no routes are generated', () async {
+      final registry = OpenApiRegistry(
+        version: OpenApiVersion.v3_1,
+        document: DocumentV31(
+          info: const InfoObjectV31(title: 'API', version: '1.0.0'),
+          structure: PathsWebhooksComponentsV31(
+            paths: {
+              '/preset': PathItemObjectV31(
+                operations: {
+                  'get': OperationObjectV31(
+                    responses: ResponsesV31({
+                      '200': ResponseObjectV3(description: 'OK', headers: {}),
+                    }),
+                  ),
+                },
+              ),
+            },
           ),
-          'openapi',
-          '${tempDir.path}${Platform.pathSeparator}openapi.json',
-          const SwaggerUIOptions(),
-          true,
-          parseType: OpenApiParseType.json,
-        );
+        ),
+        path: 'openapi',
+        specFileSavePath:
+            '${tempDir.path}${Platform.pathSeparator}openapi.json',
+        parseType: OpenApiParseType.json,
+      );
 
-        await registry.onApplicationBootstrap();
+      await registry.onApplicationBootstrap();
 
-        final specFile = File(
-          '${tempDir.path}${Platform.pathSeparator}openapi.json',
-        );
-        final document =
-            OpenApiParser().parseFromJson(specFile.readAsStringSync())
-                as DocumentV31;
+      final specFile = File(
+        '${tempDir.path}${Platform.pathSeparator}openapi.json',
+      );
+      final document =
+          OpenApiParser().parseFromJson(specFile.readAsStringSync())
+              as DocumentV31;
 
-        expect(document.paths?.containsKey('/preset'), isTrue);
-        expect(
-          document.paths?['/preset']?.operations.containsKey('get'),
-          isTrue,
-        );
-      },
-    );
+      expect(document.paths?.containsKey('/preset'), isTrue);
+      expect(
+        document.paths?['/preset']?.operations.containsKey('get'),
+        isTrue,
+      );
+    });
+
+    test('keeps spec purely in memory when specFileSavePath is omitted', () async {
+      final engine = InMemoryHttpEngine();
+      final app = SerinusApplication(
+        entrypoint: Module(
+          controllers: [PathParameterController.new],
+          imports: [
+            OpenApiModule.v31(
+              const InfoObjectV31(title: 'InMemory API', version: '1.0.0'),
+              parseType: OpenApiParseType.json,
+            ),
+          ],
+        ),
+        engine: engine,
+      );
+      addTearDown(app.close);
+
+      await app.serve();
+
+      final rawRes = await engine.dispatch(
+        Request(method: HttpMethod.get, uri: Uri.parse('/openapi?raw=true')),
+      );
+      expect(rawRes.status, StatusCode.ok);
+      expect(rawRes.headers.first(HeaderNames.contentType), contains('json'));
+      final parsed =
+          OpenApiParser().parseFromJson(rawRes.bodyText) as DocumentV31;
+      expect(parsed.paths?.containsKey('/items/{id}'), isTrue);
+    });
   });
 }

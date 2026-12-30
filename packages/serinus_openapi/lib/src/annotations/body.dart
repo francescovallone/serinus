@@ -35,11 +35,10 @@ class Body extends OpenApiAnnotation {
 
   /// Creates a new Body annotation with a manual schema.
   const Body.schema({
-    required BodySchema schema,
+    required BodySchema this.schema,
     this.contentType = 'application/json',
     this.required = true,
   }) : type = Object,
-       schema = schema,
        useRefForCustomTypes = true;
 
   @override
@@ -129,7 +128,7 @@ class BodySchema {
   /// Creates a oneOf schema from a list of Dart types.
   const BodySchema.oneOf(
     List<Type> types, {
-    bool useRefForCustomTypes = true,
+    this.useRefForCustomTypes = true,
   }) : type = null,
        ref = null,
        properties = null,
@@ -138,8 +137,7 @@ class BodySchema {
        maxItems = null,
        additionalProperties = null,
        oneOfTypes = types,
-       oneOfSchemas = null,
-       useRefForCustomTypes = useRefForCustomTypes;
+       oneOfSchemas = null;
 
   /// Creates a oneOf schema from a list of explicit schema branches.
   const BodySchema.oneOfSchemas(List<BodySchema> schemas)

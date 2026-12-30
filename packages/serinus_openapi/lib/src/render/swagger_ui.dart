@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:openapi_types/openapi_types.dart';
+
 import 'open_api_render_factory.dart';
 
 /// Options for configuring the Swagger UI render.
@@ -50,7 +51,7 @@ class SwaggerUIOptions extends RenderOptions {
            theme ?? 'https://unpkg.com/swagger-ui-dist@$version/swagger-ui.css';
 }
 
-/// The SwaggerUi class contains the needed information to generate the Swagger UI.
+/// The [SwaggerUIRender] class generates the Swagger UI HTML page.
 class SwaggerUIRender extends Render<SwaggerUIOptions> {
   /// Default render options for Swagger UI
   Map<String, dynamic> get renderOptions => {
@@ -60,7 +61,7 @@ class SwaggerUIRender extends Render<SwaggerUIOptions> {
     'persistAuthorization': false,
   };
 
-  /// The [SwaggerUi] constructor is used to create a new instance of the [SwaggerUi] class.
+  /// Constructor
   SwaggerUIRender(super.options);
 
   @override
@@ -68,13 +69,15 @@ class SwaggerUIRender extends Render<SwaggerUIOptions> {
     OpenAPIDocument<Map<String, dynamic>> document,
     String savedFilePath,
   ) {
-    final title = document.info.title;
-    final description = document.info.description ?? 'API Documentation';
-    final renderOptions = {
-      ...this.renderOptions,
+    final title = escapeHtml(document.info.title);
+    final description = escapeHtml(
+      document.info.description ?? 'API Documentation',
+    );
+    final configJson = jsonEncode({
+      ...renderOptions,
       'dom_id': options.domId,
       'url': savedFilePath,
-    };
+    }).replaceAll('</', r'<\/');
     return '''
       <!DOCTYPE html>
       <html lang="en">
@@ -97,7 +100,7 @@ class SwaggerUIRender extends Render<SwaggerUIOptions> {
                 @media (prefers-color-scheme: dark) {
                     body {
                         background-color: #222;
-                        color: #faf9a;
+                        color: #fafafa;
                     }
                     .swagger-ui {
                         filter: invert(92%) hue-rotate(180deg);
@@ -109,20 +112,20 @@ class SwaggerUIRender extends Render<SwaggerUIOptions> {
               </style>
             ''' : ''}
           ${options.theme != null
-        ? '<link rel="stylesheet" href="${options.theme}" />'
+        ? '<link rel="stylesheet" href="${escapeHtml(options.theme!)}" />'
         : options.themes != null
         ? '''
-                  <link rel="stylesheet" media="(prefers-color-scheme: light)" href="${options.themes!.light}" />
-                  <link rel="stylesheet" media="(prefers-color-scheme: dark)" href="${options.themes!.dark}" />
+                  <link rel="stylesheet" media="(prefers-color-scheme: light)" href="${escapeHtml(options.themes!.light)}" />
+                  <link rel="stylesheet" media="(prefers-color-scheme: dark)" href="${escapeHtml(options.themes!.dark)}" />
                 '''
         : ''}
         </head>
         <body>
           <div id="swagger-ui"></div>
-          <script src="${options.cdn}" crossorigin></script>
+          <script src="${escapeHtml(options.cdn ?? '')}" crossorigin></script>
           <script>
               window.onload = () => {
-                  window.ui = SwaggerUIBundle(${jsonEncode(renderOptions)});
+                  window.ui = SwaggerUIBundle($configJson);
               };
           </script>
         </body>

@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../di.dart';
 import '../../http.dart';
 import '../../router.dart';
+import '../logging/logger.dart';
 import 'codecs.dart';
 import 'route.dart';
 
@@ -47,6 +48,7 @@ WebSocketMountHandle mountWebSocketGateways({
   GlobalPrefix? globalPrefix,
   TrailingSlashPolicy trailingSlashPolicy = TrailingSlashPolicy.strict,
   Codec<Object?, List<int>>? jsonCodec,
+  Logger? logger,
 }) => const WebSocketMountHandle();
 
 /// Registers OS shutdown signal hooks when supported by the host runtime.

@@ -73,8 +73,18 @@ final class PayloadCodec<T> {
   static PayloadCodec<List<E>> jsonList<E>({
     required E Function(JsonMap json) fromJson,
     required JsonMap Function(E value) toJson,
+    Map<String, Object?> Function()? toJsonSchema,
+    Map<String, Object?> Function()? itemJsonSchema,
   }) => PayloadCodec<List<E>>(
     contentType: 'application/json; charset=utf-8',
+    toJsonSchema:
+        toJsonSchema ??
+        (itemJsonSchema == null
+            ? null
+            : () => <String, Object?>{
+                'type': 'array',
+                'items': itemJsonSchema(),
+              }),
     encode: (values) => EncodedPayload(
       bytes: Uint8List.fromList(
         utf8.encode(jsonEncode([for (final v in values) toJson(v)])),
@@ -105,8 +115,10 @@ final class PayloadCodec<T> {
   /// Plain UTF-8 text payload codec.
   static PayloadCodec<String> text({
     String contentType = 'text/plain; charset=utf-8',
+    Map<String, Object?> Function()? toJsonSchema,
   }) => PayloadCodec<String>(
     contentType: contentType,
+    toJsonSchema: toJsonSchema ?? _stringJsonSchema,
     encode: (value) => EncodedPayload(
       bytes: Uint8List.fromList(utf8.encode(value)),
       contentType: contentType,
@@ -117,12 +129,21 @@ final class PayloadCodec<T> {
   /// Raw binary payload codec.
   static PayloadCodec<Uint8List> bytes({
     String contentType = 'application/octet-stream',
+    Map<String, Object?> Function()? toJsonSchema,
   }) => PayloadCodec<Uint8List>(
     contentType: contentType,
+    toJsonSchema: toJsonSchema ?? _binaryJsonSchema,
     encode: (value) => EncodedPayload(bytes: value, contentType: contentType),
     decode: (bytes, _) => bytes,
   );
 }
+
+Map<String, Object?> _stringJsonSchema() => const {'type': 'string'};
+
+Map<String, Object?> _binaryJsonSchema() => const {
+  'type': 'string',
+  'format': 'binary',
+};
 
 /// Typed codec for path parameters (`Map<String, String>`) or query parameters
 /// (`Map<String, Object?>`, where values are `String`, `List<String>`, or `null`).
@@ -131,20 +152,35 @@ final class MapCodec<T> {
   final Map<String, Object?> Function(T value) encode;
   final T Function(Map<String, String> first, Map<String, List<String>> all)
   decode;
+  final Map<String, Object?> Function()? toJsonSchema;
 
-  const MapCodec._({required this.encode, required this.decode});
+  const MapCodec._({
+    required this.encode,
+    required this.decode,
+    this.toJsonSchema,
+  });
 
   /// Codec for single-value string maps (path params or simple query params).
   factory MapCodec({
     required Map<String, Object?> Function(T value) encode,
     required T Function(Map<String, String> map) decode,
-  }) => MapCodec._(encode: encode, decode: (first, _) => decode(first));
+    Map<String, Object?> Function()? toJsonSchema,
+  }) => MapCodec._(
+    encode: encode,
+    decode: (first, _) => decode(first),
+    toJsonSchema: toJsonSchema,
+  );
 
   /// Codec supporting repeated query parameter keys (e.g. `?tag=a&tag=b`).
   factory MapCodec.multi({
     required Map<String, Object?> Function(T value) encode,
     required T Function(Map<String, List<String>> map) decode,
-  }) => MapCodec._(encode: encode, decode: (_, all) => decode(all));
+    Map<String, Object?> Function()? toJsonSchema,
+  }) => MapCodec._(
+    encode: encode,
+    decode: (_, all) => decode(all),
+    toJsonSchema: toJsonSchema,
+  );
 }
 
 /// Structured field-level validation issue in an RFC 9457 `errors` array.
@@ -264,8 +300,17 @@ final class ErrorCodec<TErr> {
   final TErr Function(int status, Object? body, Map<String, String> headers)
   decode;
   final EncodedPayload Function(TErr error)? encode;
+  final String contentType;
+  final Map<String, Object?> Function()? toJsonSchema;
+  final Map<int, Map<String, Object?>> Function()? statusSchemas;
 
-  const ErrorCodec({required this.decode, this.encode});
+  const ErrorCodec({
+    required this.decode,
+    this.encode,
+    this.contentType = 'application/json',
+    this.toJsonSchema,
+    this.statusSchemas,
+  });
 
   /// Convenience constructor for JSON-serialized typed errors.
   factory ErrorCodec.json({
@@ -276,23 +321,56 @@ final class ErrorCodec<TErr> {
     )
     decode,
     Object? Function(TErr error)? encode,
+    String contentType = 'application/json',
+    Map<String, Object?> Function()? toJsonSchema,
+    Map<int, Map<String, Object?>> Function()? statusSchemas,
   }) => ErrorCodec<TErr>(
     decode: decode,
+    contentType: contentType,
+    toJsonSchema: toJsonSchema,
+    statusSchemas: statusSchemas,
     encode: encode == null
         ? null
         : (error) => EncodedPayload(
             bytes: Uint8List.fromList(utf8.encode(jsonEncode(encode(error)))),
-            contentType: 'application/json; charset=utf-8',
+            contentType: '$contentType; charset=utf-8',
           ),
   );
 
   /// Built-in RFC 9457 Problem Details codec.
   static final ErrorCodec<ContractProblem> problem =
       ErrorCodec<ContractProblem>.json(
+        contentType: 'application/problem+json',
+        toJsonSchema: contractProblemJsonSchema,
         decode: (status, body, _) => ContractProblem.fromHttp(status, body),
         encode: (problem) => problem.toJson(),
       );
 }
+
+/// JSON Schema describing an RFC 9457 [ContractProblem] error payload.
+Map<String, Object?> contractProblemJsonSchema() => const <String, Object?>{
+  'type': 'object',
+  'required': ['type', 'title', 'status'],
+  'properties': <String, Object?>{
+    'type': <String, Object?>{'type': 'string', 'format': 'uri-reference'},
+    'title': <String, Object?>{'type': 'string'},
+    'status': <String, Object?>{'type': 'integer', 'format': 'int32'},
+    'detail': <String, Object?>{'type': 'string'},
+    'instance': <String, Object?>{'type': 'string', 'format': 'uri-reference'},
+    'errors': <String, Object?>{
+      'type': 'array',
+      'items': <String, Object?>{
+        'type': 'object',
+        'required': ['path', 'message'],
+        'properties': <String, Object?>{
+          'path': <String, Object?>{'type': 'string'},
+          'message': <String, Object?>{'type': 'string'},
+          'code': <String, Object?>{'type': 'string'},
+        },
+      },
+    },
+  },
+};
 
 /// Decodes UTF-8 JSON bytes into a Dart value, throwing [FormatException] on
 /// empty or malformed input.

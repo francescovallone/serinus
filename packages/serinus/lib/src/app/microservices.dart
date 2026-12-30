@@ -279,9 +279,11 @@ final class MicroserviceDispatcher {
     required Iterable<(ModuleScope, Controller)> controllers,
     required CodecRegistry codecs,
     Tracer? tracer,
+    Logger? logger,
   }) {
     final messages = <String, _BoundRpcHandler>{};
     final events = <String, List<_BoundEventHandler>>{};
+    final explorerLogger = logger?.child('RoutesExplorer');
 
     for (final (scope, controller) in controllers) {
       if (controller is! RpcController) continue;
@@ -292,12 +294,14 @@ final class MicroserviceDispatcher {
           );
         }
         messages[entry.key] = _BoundRpcHandler(scope, entry.value);
+        explorerLogger?.info('Mapped {${entry.key}, MESSAGE} RPC handler');
       }
       for (final entry in controller.eventHandlers.entries) {
         final list = events.putIfAbsent(entry.key, () => []);
         for (final handler in entry.value) {
           list.add(_BoundEventHandler(scope, handler));
         }
+        explorerLogger?.info('Mapped {${entry.key}, EVENT} RPC handler');
       }
     }
 
@@ -521,7 +525,18 @@ final class MicroserviceApplication {
 
   Future<void> initialize() async {
     if (_initialized) return;
-    _rootScope = await _container.initialize(entrypoint);
+    final instanceLoader = logger.child('InstanceLoader');
+    _rootScope = await _container.initialize(
+      entrypoint,
+      onModuleInitialized: (scope) {
+        instanceLoader.info('Initializing ${scope.debugName} dependencies.');
+      },
+      onProviderInitialized: (scope, key) {
+        instanceLoader.debug(
+          'Initialized ${key.debugName} in ${scope.debugName}',
+        );
+      },
+    );
 
     final moduleControllers = resolveModuleControllers(
       container: _container,
@@ -536,6 +551,7 @@ final class MicroserviceApplication {
       controllers: controllers,
       codecs: _codecs,
       tracer: _tracer,
+      logger: logger,
     );
 
     await _container.bootstrap();
@@ -546,6 +562,9 @@ final class MicroserviceApplication {
     if (!_initialized) await initialize();
     if (_running) return;
     _running = true;
+    if (_transports.isNotEmpty) {
+      logger.info('Starting microservices');
+    }
     for (final transport in _transports) {
       await transport.start(_dispatcher!);
       logger.info('Microservice transport "${transport.name}" started');
@@ -566,6 +585,8 @@ final class MicroserviceApplication {
     if (_closed) return;
     _closed = true;
     _running = false;
+
+    logger.info('Shutting down microservices');
 
     for (final dispose in _shutdownDisposers) {
       await dispose();
