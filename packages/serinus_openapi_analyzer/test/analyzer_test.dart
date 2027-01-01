@@ -418,7 +418,9 @@ void main() {
       expect(children.additionalProperties!.properties, isNull);
     });
 
-    test('parses v3 shorthand routes, method+path metadata, and ApiResponse contentType without overwriting description', () async {
+    test(
+      'parses shorthand verb routes, method+path metadata, and ApiResponse contentType without overwriting description',
+      () async {
       final analyzer = Analyzer(OpenApiVersion.v3_0);
 
       final result = await analyzer.analyze();

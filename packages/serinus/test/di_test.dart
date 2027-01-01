@@ -58,8 +58,8 @@ final class _DynamicConfigModule extends DiModule {
 }
 
 void main() {
-  group('serinus_di — Polymorphism, Tokens, Encapsulation & Lifetimes', () {
-    test('polymorphic interface binding & provideAlias work (fixing v2 ClassProvider)', () async {
+  group('Dependency Injection', () {
+    test('resolves polymorphic interface bindings via provideAlias', () async {
       const dbUrl = Token<String>('db.url');
       final module = DiModule(
         providers: [

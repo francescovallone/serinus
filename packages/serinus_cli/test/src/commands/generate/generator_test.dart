@@ -8,7 +8,7 @@ import 'package:serinus_cli/src/commands/generate/recase.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Generator (Serinus v3)', () {
+  group('Generator', () {
     late Directory tempDir;
     late Generator generator;
 
@@ -28,7 +28,7 @@ void main() {
       }
     });
 
-    test('generates v3 controller using verb shorthands and HttpContext', () async {
+    test('generates controller using verb shorthands and HttpContext', () async {
       final result = await generator.generateController(
         const GeneratedElement(
           type: ElementType.controller,
@@ -47,7 +47,7 @@ void main() {
       expect(content, contains("get('/', (HttpContext ctx)"));
     });
 
-    test('generates v3 module and plain Dart provider scaffolds', () async {
+    test('generates module and plain Dart provider scaffolds', () async {
       final generatedModule = await generator.generateModule(
         const GeneratedElement(
           type: ElementType.module,

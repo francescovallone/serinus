@@ -584,7 +584,7 @@ void main() {
     });
   });
 
-  group('Security & Error-Boundary Regression Tests', () {
+  group('Error Boundaries and Security Invariants', () {
     test('CorsMiddleware attaches CORS headers on 401, 404, and 500 errors without hooks', () async {
       final engine = InMemoryHttpEngine();
       final app =

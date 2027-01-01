@@ -3,7 +3,7 @@ import 'package:serinus_openapi/serinus_openapi.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('ApiRoute factories (Serinus v3)', () {
+  group('ApiRoute factories', () {
     test('creates v2 route with expected metadata', () {
       final route = ApiRoute.v2(
         path: '/users',

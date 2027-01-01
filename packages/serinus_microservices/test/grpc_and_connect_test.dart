@@ -322,7 +322,7 @@ void main() {
     parentId: '00f067aa0ba902b7',
   );
 
-  group('Live gRPC Transport & Client (Serinus v3)', () {
+  group('Live gRPC Transport and Client', () {
     test('1-liner createMicroservice auto-discovers controller tear-offs, DI, traceparent & error mapping', () async {
       final tracer = _RecordingTracer();
       final transport = GrpcTransport(const GrpcOptions(port: 0));

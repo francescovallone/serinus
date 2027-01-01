@@ -223,7 +223,7 @@ final class _AutoDecodeController extends Controller {
 }
 
 void main() {
-  group('SerinusApplication v3 — Controller DI, Onion Pipeline, Typed Inputs & Compat', () {
+  group('SerinusApplication', () {
     test('Controller DI, onion order, guard BEFORE body read, auto-encoding & outer headers on errors/404', () async {
       final trace = <String>[];
       var bodyWasRead = false;
@@ -999,7 +999,7 @@ void main() {
       expect(wsSpy.encodeCalls, 2);
     });
 
-    test('bootstrap compiles DTO body decoders and pre-encodes onStatic once at initialize()', () async {
+    test('compiles DTO body decoders and pre-encodes onStatic responses once during initialize()', () async {
       var staticEncodeCalls = 0;
       var dtoDecodeCalls = 0;
 

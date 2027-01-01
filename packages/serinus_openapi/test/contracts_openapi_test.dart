@@ -261,7 +261,7 @@ final class _ExtraRoutesController extends Controller {
 }
 
 void main() {
-  group('Contracts + Serinus v3 OpenAPI generation', () {
+  group('Contract-Driven OpenAPI Generation', () {
     test('generates OpenAPI 3.1 from contract-implemented controllers and merges multi-controller paths', () async {
       final engine = InMemoryHttpEngine();
       final app = SerinusApplication(

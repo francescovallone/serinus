@@ -22,8 +22,8 @@ final class _ApiSurfaceController extends Controller {
 }
 
 void main() {
-  group('Serinus v3.0 Public API Surface & Engine Guarantees', () {
-    test('SerinusFactory exposes backlog, v6Only, idleTimeout, and serverHeader', () {
+  group('HTTP Engine Configuration', () {
+    test('forwards backlog, v6Only, idleTimeout, and serverHeader from SerinusFactory', () {
       final app = serinus.createApplication(
         entrypoint: Module(controllers: [_ApiSurfaceController.new]),
         host: '127.0.0.1',

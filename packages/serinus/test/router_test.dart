@@ -3,7 +3,7 @@ import 'package:serinus/router.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('AtlasRouter v3 — Correctness & v2 Regression Fixes', () {
+  group('AtlasRouter', () {
     test('dynamic nodes NEVER pollute staticChildren (literal /:id extracts param)', () {
       final router = AtlasRouter<String>()
         ..add(HttpMethod.get, '/users/:id', 'get-user')

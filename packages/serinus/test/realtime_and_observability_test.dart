@@ -509,7 +509,9 @@ void main() {
       expect(await utf8.decodeStream(res), 'stream-denied');
     });
 
-    test('emits v2-aligned console logs for modules, controllers, routes, SSE, WebSockets, and shutdown', () async {
+    test(
+      'logs structured lifecycle events for modules, controllers, routes, SSE, WebSockets, and shutdown',
+      () async {
       final logged = <String>[];
       final engine = InMemoryHttpEngine();
       final app = serinus.createApplication(

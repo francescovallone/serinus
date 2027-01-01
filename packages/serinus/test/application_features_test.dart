@@ -377,7 +377,7 @@ final class _DiTemplateEngine extends ViewEngine {
 }
 
 void main() {
-  group('HTTP Exceptions & v2 Aliases', () {
+  group('HTTP Exceptions', () {
     test('new 408/502/504/505 exceptions emit correct ProblemDetails', () {
       final cases = <(HttpException, int)>[
         (const RequestTimeoutException('timed out'), 408),
@@ -874,7 +874,7 @@ void main() {
     );
   });
 
-  group('WebSocketGateway v2 Parity', () {
+  group('WebSocketGateway Lifecycle and Auth', () {
     test('guards, exceptionFilters, scoped DI handoff, serializer/deserializer, and dedicated port', () async {
       _ScopedTracker.disposedCount = 0;
       final gateway = _GuardedGateway(port: 0);
@@ -937,7 +937,7 @@ void main() {
     });
   });
 
-  group('Factory, Startup Logger, app.url & RouteGroup Parity', () {
+  group('Factory Defaults, Startup Logging, and RouteGroup', () {
     test('defaults to ConsoleLogger, logs startup url, forwards codecs, and supports full RouteGroup API', () async {
       final logged = <String>[];
       final app = serinus.createMinimalApplication(
@@ -1150,7 +1150,7 @@ void main() {
     });
   });
 
-  group('Remaining v2 Parity (Route.all, BodySizeLimit, Pipes, WsException, serverHeader)', () {
+  group('Multi-Method Routes, Body Limits, Pipes, and Server Headers', () {
     test('Route.all, Controller.all, RouteGroup.all, and minimal app.all match multiple HTTP methods', () async {
       final mwLog = <String>[];
       final engine = InMemoryHttpEngine();
@@ -1435,7 +1435,7 @@ void main() {
     });
   });
 
-  group('Audit Regression Fixes', () {
+  group('Security and Lifecycle Edge Cases', () {
     test('non-ASCII session cookie starts fresh session (no 500) and empty secrets throws ArgumentError', () async {
       expect(() => SessionMiddleware(secrets: const []), throwsArgumentError);
 

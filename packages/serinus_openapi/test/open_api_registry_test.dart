@@ -29,7 +29,7 @@ final class PathParameterModule extends Module {
 }
 
 void main() {
-  group('OpenApiRegistry (Serinus v3)', () {
+  group('OpenApiRegistry', () {
     late Directory tempDir;
 
     setUp(() async {
