@@ -47,8 +47,8 @@ final class ConfigField<T> {
     required this.key,
     required this.required,
     this.defaultValue,
-    required (T?, String?) Function(Object raw) parse,
-  }) : _parse = parse;
+    required this._parse,
+  });
 
   /// String configuration field with optional length, regex, and enum checks.
   static ConfigField<String> string(
@@ -122,7 +122,9 @@ final class ConfigField<T> {
         final String s => double.tryParse(s.trim()),
         _ => null,
       };
-      if (value == null) return (null, 'expected a number');
+      if (value == null || !value.isFinite) {
+        return (null, 'expected a finite number');
+      }
       if (min != null && value < min) return (null, 'must be >= $min');
       if (max != null && value > max) return (null, 'must be <= $max');
       return (value, null);
@@ -140,6 +142,11 @@ final class ConfigField<T> {
     defaultValue: defaultValue,
     parse: (raw) {
       if (raw is bool) return (raw, null);
+      if (raw is int) {
+        if (raw == 1) return (true, null);
+        if (raw == 0) return (false, null);
+        return (null, 'expected a boolean');
+      }
       if (raw is String) {
         switch (raw.trim().toLowerCase()) {
           case 'true' || '1' || 'yes':

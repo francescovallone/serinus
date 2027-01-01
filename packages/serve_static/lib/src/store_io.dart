@@ -54,12 +54,13 @@ final class FileSystemAssetStore implements StaticAssetStore {
 
   static bool _isWithinRoot(String candidate, String root, String sep) {
     final normRoot = root.endsWith(sep) ? root.substring(0, root.length - 1) : root;
-    if (candidate == normRoot) return true;
     final prefix = '$normRoot$sep';
     if (io.Platform.isWindows) {
-      return candidate.toLowerCase().startsWith(prefix.toLowerCase());
+      final lowerCand = candidate.toLowerCase();
+      return lowerCand == normRoot.toLowerCase() ||
+          lowerCand.startsWith(prefix.toLowerCase());
     }
-    return candidate.startsWith(prefix);
+    return candidate == normRoot || candidate.startsWith(prefix);
   }
 
   @override

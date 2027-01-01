@@ -31,7 +31,7 @@ class ConditionalModule extends Module {
     return ConditionalModule._(
       module: module,
       condition: condition,
-      imports: [if (configModule != null) configModule],
+      imports: [?configModule],
       moduleKey: moduleKey,
     );
   }

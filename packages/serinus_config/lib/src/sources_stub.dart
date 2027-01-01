@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'config_source.dart';
+import 'parser.dart';
 
 /// Stub [EnvFile] on non-`dart:io` platforms (Web / Wasm / Edge).
 ///
@@ -9,8 +10,13 @@ import 'config_source.dart';
 final class EnvFile implements ConfigSource {
   final String path;
   final bool optional;
+  final DotEnvParser parser;
 
-  const EnvFile(this.path, {this.optional = false});
+  const EnvFile(
+    this.path, {
+    this.optional = false,
+    this.parser = const DotEnvParser(),
+  });
 
   @override
   FutureOr<Map<String, Object?>> load() {

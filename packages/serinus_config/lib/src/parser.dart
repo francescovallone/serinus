@@ -1,5 +1,12 @@
-/// Converts raw string configuration values into typed Dart primitives.
+/// Converts raw string configuration values into typed Dart primitives without
+/// corrupting leading-zero strings (e.g. `'00123'`), >64-bit IDs, or non-finite
+/// literals (`'NaN'`, `'Infinity'`).
 final class ConfigValueConverter {
+  static final RegExp _intRe = RegExp(r'^-?(?:0|[1-9]\d*)$');
+  static final RegExp _doubleRe = RegExp(
+    r'^-?(?:0|[1-9]\d*)(?:\.\d+(?:[eE][+-]?\d+)?|[eE][+-]?\d+)$',
+  );
+
   const ConfigValueConverter();
 
   /// Converts [raw] to `bool`, `int`, `double`, or leaves it as `String`.
@@ -9,10 +16,16 @@ final class ConfigValueConverter {
     final lower = trimmed.toLowerCase();
     if (lower == 'true') return true;
     if (lower == 'false') return false;
-    final intVal = int.tryParse(trimmed);
-    if (intVal != null) return intVal;
-    final doubleVal = double.tryParse(trimmed);
-    if (doubleVal != null) return doubleVal;
+    if (_intRe.hasMatch(trimmed)) {
+      final intVal = int.tryParse(trimmed);
+      if (intVal != null) return intVal;
+      // >64-bit integer string (e.g. snowflake/account ID): keep exact String.
+      return trimmed;
+    }
+    if (_doubleRe.hasMatch(trimmed)) {
+      final doubleVal = double.tryParse(trimmed);
+      if (doubleVal != null && doubleVal.isFinite) return doubleVal;
+    }
     return trimmed;
   }
 }

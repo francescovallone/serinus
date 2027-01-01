@@ -2,7 +2,6 @@ import 'package:meta/meta.dart';
 import 'package:serinus/serinus.dart';
 
 import 'config_source.dart';
-import 'parser.dart';
 
 /// Exception thrown when configuration loading, validation, or lookup fails.
 class ConfigException implements Exception {
@@ -99,6 +98,7 @@ final class ConfigBuilder {
 }
 
 final RegExp _interpolationRegex = RegExp(r'\$\{([^}]+)\}');
+final RegExp _wholeInterpolationRegex = RegExp(r'^\$\{([^}]+)\}$');
 
 /// Immutable, transport-agnostic configuration container.
 final class Config {
@@ -107,8 +107,6 @@ final class Config {
   final String _sectionSeparator;
   final Map<String, Object> _extensionValues;
   final List<ResolvedConfigExtension> _extensions;
-
-  static const ConfigValueConverter _converter = ConfigValueConverter();
 
   Config._(
     this._values,
@@ -139,59 +137,22 @@ final class Config {
     ConfigValidationSchema? schema,
     List<ConfigExtension> extensions = const [],
   }) async {
-    final flat = <String, Object?>{};
+    final merged = <String, Object?>{};
     for (final source in sources) {
-      flat.addAll(await source.load());
+      _deepMerge(merged, await source.load());
     }
 
-    // Strip wrapping quotes if a source left them intact.
-    for (final key in flat.keys.toList()) {
-      final value = flat[key];
-      if (value is String && value.length >= 2) {
-        if ((value.startsWith('"') && value.endsWith('"')) ||
-            (value.startsWith("'") && value.endsWith("'"))) {
-          flat[key] = value.substring(1, value.length - 1);
-        }
-      }
-    }
-
-    // Resolve ${VAR} interpolation before nesting section keys so references
-    // work uniformly with cycle detection.
-    if (useInterpolation) {
-      final resolved = <String, Object?>{};
-      final visiting = <String>{};
-
-      Object? resolveKey(String key) {
-        if (resolved.containsKey(key)) return resolved[key];
-        final raw = flat[key];
-        if (raw is! String || !_interpolationRegex.hasMatch(raw)) {
-          resolved[key] = raw;
-          return raw;
-        }
-        if (!visiting.add(key)) {
-          throw ConfigException(
-            'Circular configuration interpolation detected at "$key".',
-          );
-        }
-        final expanded = raw.replaceAllMapped(_interpolationRegex, (m) {
-          final target = m.group(1)!.trim();
-          final targetVal = flat.containsKey(target) ? resolveKey(target) : null;
-          return targetVal?.toString() ?? '';
-        });
-        visiting.remove(key);
-        final converted = _converter.convertValue(expanded);
-        resolved[key] = converted;
-        return converted;
-      }
-
-      for (final key in flat.keys) {
-        flat[key] = resolveKey(key);
-      }
-    }
-
+    // Nest sections before interpolation when enabled so later nested JSON
+    // overrides and earlier dotted keys share one canonical value.
     final structured = useSectionKeys
-        ? _nestSections(flat, sectionSeparator)
-        : flat;
+        ? _nestSections(merged, sectionSeparator)
+        : merged;
+
+    // Resolve ${VAR} and ${VAR:-default} interpolation with cycle detection
+    // and fail-fast undefined-variable checks.
+    if (useInterpolation) {
+      _resolveInterpolations(structured, sectionSeparator);
+    }
 
     final validated = schema != null ? schema(structured) : structured;
 
@@ -228,6 +189,122 @@ final class Config {
     );
   }
 
+  static Map<String, Object?> _deepCopyMap(Map<Object?, Object?> raw) {
+    final out = <String, Object?>{};
+    for (final entry in raw.entries) {
+      final k = entry.key.toString();
+      final v = entry.value;
+      out[k] = v is Map ? _deepCopyMap(v) : v;
+    }
+    return out;
+  }
+
+  static void _deepMerge(
+    Map<String, Object?> target,
+    Map<String, Object?> incoming,
+  ) {
+    for (final entry in incoming.entries) {
+      final existing = target[entry.key];
+      final next = entry.value;
+      if (existing is Map<String, Object?> && next is Map) {
+        _deepMerge(existing, _deepCopyMap(next));
+      } else if (next is Map) {
+        target[entry.key] = _deepCopyMap(next);
+      } else {
+        target[entry.key] = next;
+      }
+    }
+  }
+
+  static void _resolveInterpolations(
+    Map<String, Object?> root,
+    String separator,
+  ) {
+    final resolved = <String, Object?>{};
+    final visiting = <String>{};
+
+    (bool, Object?) lookupRaw(String path) {
+      if (root.containsKey(path)) return (true, root[path]);
+      if (!path.contains(separator)) return (false, null);
+      final parts = path.split(separator);
+      Object? cur = root;
+      for (final part in parts) {
+        if (cur is Map<String, Object?> && cur.containsKey(part)) {
+          cur = cur[part];
+        } else {
+          return (false, null);
+        }
+      }
+      return (true, cur);
+    }
+
+    (String, String?) parseExpression(String expr) {
+      final sepIdx = expr.indexOf(':-');
+      if (sepIdx == -1) return (expr.trim(), null);
+      return (expr.substring(0, sepIdx).trim(), expr.substring(sepIdx + 2));
+    }
+
+    Object? resolveValue(String keyPath, Object? raw) {
+      if (raw is Map<String, Object?>) {
+        for (final k in raw.keys.toList()) {
+          final childPath = keyPath.isEmpty ? k : '$keyPath$separator$k';
+          raw[k] = resolveValue(childPath, raw[k]);
+        }
+        return raw;
+      }
+      if (raw is! String || !_interpolationRegex.hasMatch(raw)) {
+        resolved[keyPath] = raw;
+        return raw;
+      }
+      if (resolved.containsKey(keyPath)) return resolved[keyPath];
+      if (!visiting.add(keyPath)) {
+        throw ConfigException(
+          'Circular configuration interpolation detected at "$keyPath".',
+        );
+      }
+
+      Object? resolveRef(String expr) {
+        final (target, fallback) = parseExpression(expr);
+        final (found, targetRaw) = lookupRaw(target);
+        if (!found) {
+          if (fallback != null) return fallback;
+          throw ConfigException(
+            'Undefined configuration variable "\${$target}" referenced by "$keyPath".',
+          );
+        }
+        final value = resolved.containsKey(target)
+            ? resolved[target]
+            : resolveValue(target, targetRaw);
+        // POSIX ${VAR:-default} also falls back when value is null or empty string.
+        if (fallback != null &&
+            (value == null || (value is String && value.isEmpty))) {
+          return fallback;
+        }
+        return value;
+      }
+
+      final Object? result;
+      final wholeMatch = _wholeInterpolationRegex.firstMatch(raw);
+      if (wholeMatch != null) {
+        // Exact ${VAR} reference preserves the referenced value's exact type.
+        result = resolveRef(wholeMatch.group(1)!);
+      } else {
+        result = raw.replaceAllMapped(_interpolationRegex, (m) {
+          final val = resolveRef(m.group(1)!);
+          return val?.toString() ?? '';
+        });
+      }
+
+      visiting.remove(keyPath);
+      resolved[keyPath] = result;
+      return result;
+    }
+
+    for (final key in root.keys.toList()) {
+      root[key] = resolveValue(key, root[key]);
+    }
+  }
+
   static Map<String, Object?> _nestSections(
     Map<String, Object?> flat,
     String separator,
@@ -235,12 +312,25 @@ final class Config {
     final root = <String, Object?>{};
     for (final entry in flat.entries) {
       if (!entry.key.contains(separator)) {
-        if (root[entry.key] is Map<String, Object?>) {
+        final existing = root[entry.key];
+        final incoming = entry.value;
+        if (existing is Map<String, Object?> &&
+            incoming is Map<String, Object?>) {
+          _deepMerge(existing, incoming);
+        } else if (existing is Map<String, Object?> &&
+            incoming is! Map<String, Object?>) {
           throw ConfigException(
             'Config key "${entry.key}" conflicts with existing section.',
           );
+        } else if (existing != null &&
+            existing is! Map<String, Object?> &&
+            incoming is Map<String, Object?>) {
+          throw ConfigException(
+            'Config section "${entry.key}" conflicts with existing scalar value.',
+          );
+        } else {
+          root[entry.key] = incoming;
         }
-        root[entry.key] = entry.value;
         continue;
       }
       final parts = entry.key.split(separator);
@@ -261,12 +351,20 @@ final class Config {
         }
       }
       final leaf = parts.last;
-      if (current.containsKey(leaf)) {
+      final existingLeaf = current[leaf];
+      final incomingLeaf = entry.value;
+      if (existingLeaf is Map<String, Object?> &&
+          incomingLeaf is Map<String, Object?>) {
+        _deepMerge(existingLeaf, incomingLeaf);
+      } else if (existingLeaf is Map<String, Object?> ||
+          (existingLeaf != null && incomingLeaf is Map<String, Object?>)) {
         throw ConfigException(
-          'Config key "${entry.key}" conflicts with existing value at "$leaf".',
+          'Config key "${entry.key}" conflicts with existing section/value at "$leaf".',
         );
+      } else {
+        // Later source leaf overrides earlier leaf (e.g. env overrides JSON).
+        current[leaf] = incomingLeaf;
       }
-      current[leaf] = entry.value;
     }
     return root;
   }
@@ -296,26 +394,7 @@ final class Config {
     if (_extensionValues.containsKey(key)) {
       return (found: true, value: _extensionValues[key], missingSection: null);
     }
-    if (!_useSectionKeys || !key.contains(_sectionSeparator)) {
-      if (_values.containsKey(key)) {
-        return (found: true, value: _values[key], missingSection: null);
-      }
-      return (found: false, value: null, missingSection: null);
-    }
-    final parts = key.split(_sectionSeparator);
-    var current = _values;
-    for (var i = 0; i < parts.length - 1; i++) {
-      final next = current[parts[i]];
-      if (next is! Map<String, Object?>) {
-        return (found: false, value: null, missingSection: parts[i]);
-      }
-      current = next;
-    }
-    final leaf = parts.last;
-    if (current.containsKey(leaf)) {
-      return (found: true, value: current[leaf], missingSection: null);
-    }
-    return (found: false, value: null, missingSection: null);
+    return _lookupRawValue(key);
   }
 
   /// Whether [key] exists in this configuration.
@@ -356,18 +435,43 @@ final class Config {
 
   /// Retrieves a nested [Config] view for [sectionKey].
   Config section(String sectionKey) {
-    final res = _lookup(sectionKey);
-    if (!res.found || res.value is! Map<String, Object?>) {
+    final raw = _lookupRawValue(sectionKey);
+    if (!raw.found || raw.value is! Map<String, Object?>) {
       throw ConfigException(
         'Config section "$sectionKey" is missing or not a map.',
       );
     }
     return Config._(
-      res.value! as Map<String, Object?>,
+      raw.value! as Map<String, Object?>,
       _useSectionKeys,
       _sectionSeparator,
-      _extensionValues,
-      _extensions,
+      const {},
+      const [],
     );
+  }
+
+  ({bool found, Object? value, String? missingSection}) _lookupRawValue(
+    String key,
+  ) {
+    if (!_useSectionKeys || !key.contains(_sectionSeparator)) {
+      if (_values.containsKey(key)) {
+        return (found: true, value: _values[key], missingSection: null);
+      }
+      return (found: false, value: null, missingSection: null);
+    }
+    final parts = key.split(_sectionSeparator);
+    var current = _values;
+    for (var i = 0; i < parts.length - 1; i++) {
+      final next = current[parts[i]];
+      if (next is! Map<String, Object?>) {
+        return (found: false, value: null, missingSection: parts[i]);
+      }
+      current = next;
+    }
+    final leaf = parts.last;
+    if (current.containsKey(leaf)) {
+      return (found: true, value: current[leaf], missingSection: null);
+    }
+    return (found: false, value: null, missingSection: null);
   }
 }

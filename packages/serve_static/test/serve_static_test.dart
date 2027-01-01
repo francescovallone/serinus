@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -23,11 +24,12 @@ void main() {
               'index.html': '<h1>Home</h1>',
               'about.html': '<h1>About</h1>',
               'assets/app.js': 'console.log("hello world");',
+              '100%.txt': 'percent ok',
               'secret/key.txt': 'top-secret',
               '.env': 'API_KEY=123',
             },
             serveRoot: '/static',
-            exclude: const ['/secret'],
+            exclude: const ['/secret/'],
             extensions: const ['html'],
             maxAge: const Duration(hours: 1),
             immutable: true,
@@ -92,9 +94,14 @@ void main() {
       invalidRange.expectStatus(StatusCode.rangeNotSatisfiable);
     });
 
-    test('blocks excluded paths, dotfiles, and traversal attempts', () async {
+    test('blocks excluded paths (trailing slash & case-insensitive), dotfiles, traversal, and serves literal % filenames', () async {
       (await app.get('/static/secret/key.txt')).expectStatus(StatusCode.forbidden);
+      (await app.get('/static/SECRET/key.txt')).expectStatus(StatusCode.forbidden);
       (await app.get('/static/.env')).expectStatus(StatusCode.notFound);
+      // Legitimate filename containing a literal '%' works cleanly.
+      (await app.get('/static/100%25.txt'))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('percent ok');
       // Atlas RFC 3986 path normalizer resolves single-encoded traversal outside /static.
       (await app.get('/static/%2e%2e/secret/key.txt'))
           .expectStatus(StatusCode.notFound);
@@ -120,6 +127,26 @@ void main() {
       (await spaApp.get('/dashboard/settings'))
         ..expectStatus(StatusCode.ok)
         ..expectStringBody('<div id="app"></div>');
+    });
+
+    test('file-level exclude cannot be bypassed via index or extensions fallback', () async {
+      final restricted = serinus.createTestApplication(
+        entrypoint: StaticAppModule(
+          ServeStaticModule.memory(
+            {
+              'private.html': 'no-peek',
+              'admin/index.html': 'admin-only',
+            },
+            serveRoot: '/static',
+            exclude: const ['/private.html', '/admin/index.html'],
+            extensions: const ['html'],
+          ),
+        ),
+      );
+      addTearDown(restricted.close);
+
+      (await restricted.get('/static/private')).expectStatus(StatusCode.notFound);
+      (await restricted.get('/static/admin')).expectStatus(StatusCode.notFound);
     });
   });
 
@@ -222,6 +249,39 @@ void main() {
         headers: {HeaderNames.ifNoneMatch: '"logo-v1"'},
       );
       notMod.expectStatus(StatusCode.notModified);
+    });
+
+    test('cancels unused stream on HEAD when headObject is omitted and on 304 Not Modified', () async {
+      var cancelledCount = 0;
+      Stream<Uint8List> trackedStream() {
+        final ctrl = StreamController<Uint8List>(
+          onCancel: () {
+            cancelledCount++;
+          },
+        );
+        return ctrl.stream;
+      }
+
+      final store = ObjectStorageAssetStore(
+        getObject: (_) => StoredObject(
+          stream: trackedStream(),
+          contentLength: 4,
+          etag: const ETag('v1'),
+        ),
+      );
+      final app = serinus.createTestApplication(
+        entrypoint: StaticAppModule(
+          ServeStaticModule(serveRoot: '/cdn', store: store),
+        ),
+      );
+      addTearDown(app.close);
+
+      (await app.head('/cdn/file.bin')).expectStatus(StatusCode.ok);
+      (await app.get(
+        '/cdn/file.bin',
+        headers: {HeaderNames.ifNoneMatch: '"v1"'},
+      )).expectStatus(StatusCode.notModified);
+      expect(cancelledCount, 2);
     });
   });
 }

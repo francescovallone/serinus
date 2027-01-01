@@ -62,6 +62,7 @@ final class ServeStaticController extends Controller {
         final candidate = sanitized.isEmpty
             ? indexFile
             : '$sanitized/$indexFile';
+        if (_isExcluded(candidate)) continue;
         final served = await store.serveFile(ctx.request, candidate, options);
         if (served != null) return served;
       }
@@ -72,9 +73,11 @@ final class ServeStaticController extends Controller {
       for (final rawExt in extensions) {
         final ext = rawExt.startsWith('.') ? rawExt.substring(1) : rawExt;
         if (ext.isEmpty) continue;
+        final candidate = '$sanitized.$ext';
+        if (_isExcluded(candidate)) continue;
         final served = await store.serveFile(
           ctx.request,
-          '$sanitized.$ext',
+          candidate,
           options,
         );
         if (served != null) return served;
@@ -83,7 +86,7 @@ final class ServeStaticController extends Controller {
 
     // 4. Optional SPA fallback (e.g., serve `index.html` for unmatched routes)
     final spa = fallbackIndex;
-    if (spa != null && spa.isNotEmpty) {
+    if (spa != null && spa.isNotEmpty && !_isExcluded(spa)) {
       final served = await store.serveFile(ctx.request, spa, options);
       if (served != null) return served;
     }
@@ -93,10 +96,16 @@ final class ServeStaticController extends Controller {
 
   bool _isExcluded(String relativePath) {
     if (exclude.isEmpty) return false;
-    final withLeading = '/$relativePath';
+    final withLeading = '/$relativePath'.toLowerCase();
     for (final raw in exclude) {
-      final norm = raw.startsWith('/') ? raw : '/$raw';
-      if (withLeading == norm || withLeading.startsWith('$norm/')) {
+      var norm = raw.trim().replaceAll(r'\', '/');
+      if (!norm.startsWith('/')) norm = '/$norm';
+      while (norm.length > 1 && norm.endsWith('/')) {
+        norm = norm.substring(0, norm.length - 1);
+      }
+      final lowerNorm = norm.toLowerCase();
+      if (lowerNorm == '/') return true;
+      if (withLeading == lowerNorm || withLeading.startsWith('$lowerNorm/')) {
         return true;
       }
     }
@@ -111,23 +120,32 @@ final class ServeStaticController extends Controller {
     return false;
   }
 
+  static final RegExp _percentHexRe = RegExp(r'%[0-9A-Fa-f]{2}');
+
   /// Validates and normalizes a relative POSIX asset path, returning `null` if
-  /// traversal (`..`), null bytes, or backslash smuggling is detected.
+  /// traversal (`..`), null bytes, or backslash smuggling (including
+  /// double-encoded `%2e%2e`, `%5c`, `%00`) is detected, while preserving
+  /// legitimate literal `%` characters in filenames (e.g. `100%.txt`).
   static String? _sanitizeRelativePath(String raw) {
     if (raw.isEmpty) return '';
     if (raw.contains('\x00') || raw.contains(r'\')) return null;
 
-    // Decode once more defensively if a percent-encoded traversal slipped through.
-    String decoded;
-    try {
-      decoded = Uri.decodeComponent(raw);
-    } on ArgumentError {
-      return null;
+    // Inspect a shadow copy with any valid %XX sequences decoded so
+    // double-encoded traversal/backslash smuggling is still blocked without
+    // rejecting valid filenames containing a literal '%' (like "100%.txt").
+    if (raw.contains('%')) {
+      final shadow = raw.replaceAllMapped(_percentHexRe, (m) {
+        final code = int.parse(m.group(0)!.substring(1), radix: 16);
+        return String.fromCharCode(code);
+      });
+      if (shadow.contains('\x00') || shadow.contains(r'\')) return null;
+      for (final seg in shadow.split('/')) {
+        if (seg == '..') return null;
+      }
     }
-    if (decoded.contains('\x00') || decoded.contains(r'\')) return null;
 
     final segments = <String>[];
-    for (final seg in decoded.split('/')) {
+    for (final seg in raw.split('/')) {
       if (seg.isEmpty || seg == '.') continue;
       if (seg == '..') return null;
       segments.add(seg);

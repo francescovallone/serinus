@@ -59,6 +59,10 @@ final class ServeStaticOptions {
   }
 }
 
+final Expando<ETag> _computedETagCache = Expando<ETag>(
+  'serinus_serve_static.computedETag',
+);
+
 /// Immutable in-memory static asset descriptor (100% WASM-compatible).
 @immutable
 final class StaticAsset {
@@ -77,7 +81,7 @@ final class StaticAsset {
   });
 
   /// Creates a [StaticAsset] from raw [bytes], auto-detecting [MediaType] from
-  /// [path] when omitted.
+  /// [path] and precomputing its [ETag] once when omitted.
   factory StaticAsset.fromBytes(
     Uint8List bytes, {
     String? path,
@@ -90,7 +94,7 @@ final class StaticAsset {
       bytes: bytes,
       mediaType: mediaType ?? DownloadableFile.detectMediaType(path),
       lastModified: lastModified,
-      etag: etag,
+      etag: etag ?? ETag.fromBytes(bytes),
       headers: headers,
     );
   }
@@ -120,7 +124,7 @@ final class StaticAsset {
   /// `X-Content-Type-Options: nosniff`.
   Response toResponse(Request request, ServeStaticOptions options) {
     final effectiveETag = options.enableETag
-        ? (etag ?? ETag.fromBytes(bytes))
+        ? (etag ?? (_computedETagCache[this] ??= ETag.fromBytes(bytes)))
         : null;
 
     final precondition = request.evaluateConditional(
@@ -400,8 +404,10 @@ final class ObjectStorageAssetStore implements StaticAssetStore {
     );
     switch (precondition) {
       case PreconditionResult.preconditionFailed:
+        await _cancelUnusedStream(obj.stream);
         throw const PreconditionFailedException();
       case PreconditionResult.notModified:
+        await _cancelUnusedStream(obj.stream);
         return Response.notModified(
           etag: effectiveETag,
           lastModified: obj.lastModified,
@@ -434,6 +440,7 @@ final class ObjectStorageAssetStore implements StaticAssetStore {
     }
 
     if (isHead || obj.stream == null) {
+      await _cancelUnusedStream(obj.stream);
       return Response(
         status: StatusCode.ok,
         headers: mutable.toImmutable(),
@@ -448,5 +455,14 @@ final class ObjectStorageAssetStore implements StaticAssetStore {
         contentLength: obj.contentLength,
       ),
     );
+  }
+
+  static Future<void> _cancelUnusedStream(Stream<Uint8List>? stream) async {
+    if (stream == null) return;
+    try {
+      await stream.listen((_) {}).cancel();
+    } catch (_) {
+      // Ignore cancellation errors on already-closed or broadcast streams.
+    }
   }
 }

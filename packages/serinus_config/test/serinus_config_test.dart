@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:serinus/serinus.dart';
 import 'package:serinus_config/serinus_config.dart';
 import 'package:serinus_test/serinus_test.dart';
@@ -76,12 +78,17 @@ class MainModule extends Module {
 
 void main() {
   group('ConfigModule & ConfigService', () {
-    test('loads .env file source and resolves keys', () async {
+    test('loads .env file source and resolves keys regardless of working directory', () async {
+      final tempDir = await Directory.systemTemp.createTemp('serinus_cfg_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final envFile = File('${tempDir.path}/.env');
+      await envFile.writeAsString('TEST="Hello World!"\n');
+
       final app = serinus.createTestApplication(
         entrypoint: MainModule(
-          sources: const [
-            EnvFile('.env'),
-            MemoryConfigSource({'db.host': 'localhost', 'db.port': 5432}),
+          sources: [
+            EnvFile(envFile.path),
+            const MemoryConfigSource({'db.host': 'localhost', 'db.port': 5432}),
           ],
         ),
       );
@@ -191,6 +198,102 @@ ENABLE_FEATURE=true
           ),
         ),
       );
+    });
+
+    test('preserves quotes/leading-zeros/large IDs, deep-merges JSON + env overrides, isolates sections, and validates boolean 1/0 & finite numbers', () async {
+      // 1) Leading-zero strings, >64-bit IDs, quoted passwords, and interpolation defaults
+      final loaded = await Config.load(
+        sources: const [
+          JsonStringSource('{"db": {"host": "base-host", "port": 5432}, "quoted": "\\"keep\\""}'),
+          JsonStringSource('{"db": {"port": 5433}}'),
+          DotEnvStringSource('''
+ZIP=00123
+SNOWFLAKE=99999999999999999999
+DEBUG_ON=1
+DEBUG_OFF=0
+db.host=override-host
+URL=https://\${db.host}:\${db.port}/\${MISSING_SEG:-v1}
+EXACT_PORT=\${db.port}
+'''),
+        ],
+        useInterpolation: true,
+        useSectionKeys: true,
+        extensions: [
+          (b) => b.register<DbConfig>(
+            'db',
+            (ctx) => DbConfig(
+              host: ctx.values['host']! as String,
+              port: ctx.values['port']! as int,
+            ),
+          ),
+        ],
+      );
+
+      expect(loaded.get<String>('quoted'), '"keep"');
+      expect(loaded.get<String>('ZIP'), '00123');
+      expect(loaded.get<String>('SNOWFLAKE'), '99999999999999999999');
+      expect(loaded.get<String>('db.host'), 'override-host');
+      expect(loaded.get<int>('db.port'), 5433);
+      expect(loaded.get<String>('URL'), 'https://override-host:5433/v1');
+      expect(loaded.get<int>('EXACT_PORT'), 5433);
+
+      // Child section does not leak parent extension map
+      final dbSection = loaded.section('db');
+      expect(dbSection.get<Object>('db'), isNull);
+      expect(dbSection.get<String>('host'), 'override-host');
+
+      // 2) Undefined interpolation without :-default fails fast
+      await expectLater(
+        () => Config.load(
+          sources: const [MemoryConfigSource({'A': r'${TYPO_VAR}'})],
+          useInterpolation: true,
+        ),
+        throwsA(isA<ConfigException>()),
+      );
+
+      // 3) ConfigField.boolean accepts int 1/0 from DotEnvParser, ConfigField.number rejects NaN/Infinity
+      final boolSchema = ConfigSchema<({bool on, bool off, double ratio})>(
+        fields: [
+          ConfigField.boolean('DEBUG_ON'),
+          ConfigField.boolean('DEBUG_OFF'),
+          ConfigField.number('RATIO'),
+        ],
+        build: (v) => (
+          on: v.require<bool>('DEBUG_ON'),
+          off: v.require<bool>('DEBUG_OFF'),
+          ratio: v.require<double>('RATIO'),
+        ),
+      );
+      final parsed = boolSchema.parse({...loaded.values, 'RATIO': '0.5'});
+      expect(parsed.on, isTrue);
+      expect(parsed.off, isFalse);
+      expect(parsed.ratio, 0.5);
+
+      expect(
+        () => boolSchema.parse({...loaded.values, 'RATIO': 'NaN'}),
+        throwsA(isA<ConfigValidationException>()),
+      );
+      expect(
+        () => boolSchema.parse({...loaded.values, 'RATIO': double.infinity}),
+        throwsA(isA<ConfigValidationException>()),
+      );
+
+      // 4) Later nested JSON overrides earlier dotted key BEFORE interpolation,
+      //    and ${EMPTY:-fallback} applies fallback for empty string values.
+      final jsonWins = await Config.load(
+        sources: const [
+          MemoryConfigSource({
+            'db.host': 'old-host',
+            'EMPTY': '',
+            'DSN': r'postgres://${db.host}/${EMPTY:-default_db}',
+          }),
+          JsonStringSource('{"db": {"host": "new-host"}}'),
+        ],
+        useInterpolation: true,
+        useSectionKeys: true,
+      );
+      expect(jsonWins.get<String>('db.host'), 'new-host');
+      expect(jsonWins.get<String>('DSN'), 'postgres://new-host/default_db');
     });
   });
 }

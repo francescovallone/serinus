@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:serinus/serinus.dart';
 import 'package:serinus_test/serinus_test.dart';
 import 'package:test/test.dart';
@@ -33,6 +35,22 @@ class AppController extends Controller {
       return {'received': ctx.body, 'cookie': ctx.cookie('theme')};
     });
     get('/boom', (_) => throw const ForbiddenException('Access denied'));
+    get('/binary', (_) {
+      return Response.bytes(
+        Uint8List.fromList([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00]),
+        contentType: MediaType.octetStream,
+      );
+    });
+    post('/body-ct', (HttpContext ctx) async {
+      final rawCt = ctx.request.body.headers.contentType?.toHeaderValue();
+      final text = await ctx.request.body.text();
+      return {'bodyContentType': rawCt, 'text': text};
+    });
+    get('/multi-header', (HttpContext ctx) {
+      ctx.res.addHeader('x-tag', 'a');
+      ctx.res.addHeader('x-tag', 'b');
+      return 'ok';
+    });
   }
 }
 
@@ -105,6 +123,41 @@ void main() {
 
       final res = await app.get('/app');
       res.expectStringBody('Counter: 42');
+    });
+
+    test('handles binary responses without UTF-8 crash, propagates Content-Type to RequestBody, supports concurrent cold start & multi-value headers', () async {
+      final app = serinus.createTestApplication(entrypoint: AppModule());
+      addTearDown(app.close);
+
+      // Concurrent cold requests share single-flight serve() without racing.
+      final coldResults = await Future.wait([
+        app.get('/app/binary'),
+        app.post(
+          '/app/body-ct',
+          body: 'hello',
+          contentType: MediaType('text', 'plain', charset: 'utf-8'),
+        ),
+        app.get('/app/multi-header'),
+      ]);
+
+      // Binary non-UTF-8 bytes do not crash expectStatus / expectStatusCode.
+      coldResults[0]
+        ..expectStatus(StatusCode.ok)
+        ..expectStatusCode(200);
+      expect(coldResults[0].bodyBytes, [0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00]);
+
+      // RequestBody sees Content-Type header set via contentType: parameter.
+      coldResults[1]
+        ..expectStatus(StatusCode.created)
+        ..expectJsonBody({
+          'bodyContentType': 'text/plain; charset=utf-8',
+          'text': 'hello',
+        });
+
+      // Multi-value header assertion.
+      coldResults[2]
+        ..expectStatus(StatusCode.ok)
+        ..expectHeaderValues('x-tag', ['a', 'b']);
     });
   });
 }

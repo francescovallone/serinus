@@ -2,7 +2,7 @@
 
 # Serinus Config
 
-Serinus Config is a package that allows you to load configuration files in your Serinus application.
+WASM-compatible configuration module for **Serinus v3** supporting layered `.env`, JSON, `SystemEnv`, `JsEnvConfigSource`, `LoaderConfigSource`, `${VAR:-default}` interpolation, nested sections, and fail-fast typed `ConfigSchema` validation.
 
 ## Installation
 
@@ -12,21 +12,42 @@ dart pub add serinus_config
 
 ## Usage
 
-You can see the example usage in the example directory.
+### Fail-fast typed configuration (`ConfigModule.typed`)
 
 ```dart
+import 'package:serinus/serinus.dart';
 import 'package:serinus_config/serinus_config.dart';
 
+final appConfigSchema = ConfigSchema<({int port, Uri apiUrl, bool debug})>(
+  fields: [
+    ConfigField.integer('PORT', defaultValue: 3000, min: 1, max: 65535),
+    ConfigField.uri('API_URL', allowedSchemes: const ['https']),
+    ConfigField.boolean('DEBUG', defaultValue: false),
+  ],
+  build: (v) => (
+    port: v.require<int>('PORT'),
+    apiUrl: v.require<Uri>('API_URL'),
+    debug: v.require<bool>('DEBUG'),
+  ),
+);
+
 class AppModule extends Module {
-
-    AppModule() : super(
-        imports: [
-            ConfigModule(
-                sources: [
-                    EnvFile('.env'),
-                ]
-            )
-        ],
-    );
-
+  AppModule()
+      : super(
+          imports: [
+            ConfigModule.typed(
+              schema: appConfigSchema,
+              sources: const [
+                EnvFile('.env', optional: true),
+                SystemEnv(),
+              ],
+              useInterpolation: true,
+            ),
+          ],
+        );
 }
+```
+
+### WASM / Edge workers
+
+Use `JsEnvConfigSource(jsEnv)`, `DotEnvStringSource(...)`, `JsonStringSource(...)`, `MemoryConfigSource(...)`, or `LoaderConfigSource(...)` — zero unconditional `dart:io` imports.

@@ -20,8 +20,8 @@ final class JsEnvConfigSource implements ConfigSource {
     this.env, {
     this.prefix,
     this.stripPrefix = false,
-    ConfigValueConverter converter = const ConfigValueConverter(),
-  }) : _converter = converter;
+    this._converter = const ConfigValueConverter(),
+  });
 
   @override
   Map<String, Object?> load() {

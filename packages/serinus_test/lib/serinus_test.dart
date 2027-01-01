@@ -55,13 +55,25 @@ final class TestResponse {
         : json.decode(encoding.decode(bodyBytes));
   }
 
+  /// Safe, non-throwing preview of the response body for assertion failures
+  /// (never throws on binary payloads like PNG, gzip, or protobuf).
+  String _safeBodyPreview([int maxChars = 512]) {
+    if (bodyBytes.isEmpty) return '<empty>';
+    final decoded = utf8.decode(bodyBytes, allowMalformed: true);
+    if (decoded.length <= maxChars) return decoded;
+    return '${decoded.substring(0, maxChars)}… (${bodyBytes.length} bytes)';
+  }
+
   /// Asserts that the response has [expected] [StatusCode].
   TestResponse expectStatus(StatusCode expected) {
     expect(
       statusCode,
       expected.code,
-      reason: 'Expected status ${expected.code} (${expected.reasonPhrase}) '
-          'but found $statusCode (${status.reasonPhrase}). Body: ${bodyAsString()}',
+      reason: statusCode == expected.code
+          ? null
+          : 'Expected status ${expected.code} (${expected.reasonPhrase}) '
+                'but found $statusCode (${status.reasonPhrase}). '
+                'Body: ${_safeBodyPreview()}',
     );
     return this;
   }
@@ -71,8 +83,10 @@ final class TestResponse {
     expect(
       statusCode,
       expected,
-      reason: 'Expected status code $expected but found $statusCode. '
-          'Body: ${bodyAsString()}',
+      reason: statusCode == expected
+          ? null
+          : 'Expected status code $expected but found $statusCode. '
+                'Body: ${_safeBodyPreview()}',
     );
     return this;
   }
@@ -84,6 +98,17 @@ final class TestResponse {
       matcher,
       reason: 'Expected header "$name" to match $matcher, '
           'found "${headers[name]}".',
+    );
+    return this;
+  }
+
+  /// Asserts that all values of multi-value header [name] match [matcher].
+  TestResponse expectHeaderValues(String name, Object? matcher) {
+    expect(
+      headers.all(name),
+      matcher,
+      reason: 'Expected header "$name" values to match $matcher, '
+          'found ${headers.all(name)}.',
     );
     return this;
   }
@@ -122,8 +147,10 @@ final class TestResponse {
     expect(
       bodyBytes,
       isEmpty,
-      reason: 'Expected empty body, found ${bodyBytes.length} bytes: '
-          '"${bodyAsString()}"',
+      reason: bodyBytes.isEmpty
+          ? null
+          : 'Expected empty body, found ${bodyBytes.length} bytes: '
+                '"${_safeBodyPreview()}"',
     );
     return this;
   }
@@ -213,7 +240,7 @@ final class SerinusTestApplication {
   /// Default `Host` header sent on synthetic requests.
   final String defaultHost;
 
-  bool _served = false;
+  Future<void>? _serveFuture;
 
   SerinusTestApplication({
     required this.app,
@@ -239,14 +266,21 @@ final class SerinusTestApplication {
 
   Future<void> initialize() => app.initialize();
 
-  Future<void> serve() async {
-    if (_served) return;
-    await app.serve();
-    _served = true;
+  Future<void> serve() {
+    final existing = _serveFuture;
+    if (existing != null) return existing;
+    final future = app.serve();
+    _serveFuture = future;
+    return future.catchError((Object err, StackTrace st) {
+      if (identical(_serveFuture, future)) {
+        _serveFuture = null;
+      }
+      Error.throwWithStackTrace(err, st);
+    });
   }
 
   Future<void> close() async {
-    _served = false;
+    _serveFuture = null;
     await app.close();
   }
 
@@ -276,9 +310,7 @@ final class SerinusTestApplication {
     AbortSignal? signal,
     ConnectionInfo connectionInfo = const ConnectionInfo(),
   }) async {
-    if (!_served) {
-      await serve();
-    }
+    await serve();
 
     final uri = _resolveUri(path, queryParameters);
     final mutableHeaders = rawHeaders != null
@@ -298,10 +330,9 @@ final class SerinusTestApplication {
       );
     }
 
-    final (requestBody, inferredType) = await _buildBody(
+    final (existingBody, rawBytes, inferredType) = await _prepareBody(
       body,
       encoding,
-      mutableHeaders,
     );
 
     final effectiveType = contentType ?? inferredType;
@@ -311,13 +342,29 @@ final class SerinusTestApplication {
         effectiveType.toHeaderValue(),
       );
     }
+    if (rawBytes != null) {
+      mutableHeaders.setIfAbsent(
+        HeaderNames.contentLength,
+        '${rawBytes.length}',
+      );
+    }
 
     final immutableHeaders = mutableHeaders.toImmutable();
+    final requestBody =
+        existingBody ??
+        (rawBytes != null
+            ? RequestBody.bytes(
+                rawBytes,
+                headers: immutableHeaders,
+                maxBytes: engine.maxBodySize,
+              )
+            : RequestBody.empty(headers: immutableHeaders));
+
     final req = Request(
       method: method,
       uri: uri,
       headers: immutableHeaders,
-      body: requestBody ?? RequestBody.empty(headers: immutableHeaders),
+      body: requestBody,
       connectionInfo: connectionInfo,
       signal: signal,
     );
@@ -486,13 +533,12 @@ final class SerinusTestApplication {
     return parsed.replace(queryParameters: merged);
   }
 
-  Future<(RequestBody?, MediaType?)> _buildBody(
+  Future<(RequestBody?, Uint8List?, MediaType?)> _prepareBody(
     Object? body,
     Encoding encoding,
-    MutableHeaders mutableHeaders,
   ) async {
-    if (body == null) return (null, null);
-    if (body is RequestBody) return (body, null);
+    if (body == null) return (null, null, null);
+    if (body is RequestBody) return (body, null, null);
 
     Uint8List bytes;
     MediaType inferred;
@@ -530,15 +576,7 @@ final class SerinusTestApplication {
       }
     }
 
-    mutableHeaders.setIfAbsent(HeaderNames.contentLength, '${bytes.length}');
-    return (
-      RequestBody.bytes(
-        bytes,
-        headers: mutableHeaders.toImmutable(),
-        maxBytes: engine.maxBodySize,
-      ),
-      inferred,
-    );
+    return (null, bytes, inferred);
   }
 }
 
