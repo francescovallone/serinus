@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -162,6 +163,35 @@ FutureOr<Response> encodeHandlerResultForRequest(
     final sse = sseResponse(result, signal: request.signal);
     return mutator != null ? mutator.applyTo(sse) : sse;
   }
+  if (result is Stream<Uint8List>) {
+    final res = Response.stream(
+      _cancelStreamOnAbort(result, request.signal),
+      status: defaultStatus,
+      flushEachChunk: true,
+    );
+    return mutator != null ? mutator.applyTo(res) : res;
+  }
+  if (result is Stream<List<int>>) {
+    final bytes = result.map(
+      (chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+    );
+    final res = Response.stream(
+      _cancelStreamOnAbort(bytes, request.signal),
+      status: defaultStatus,
+      flushEachChunk: true,
+    );
+    return mutator != null ? mutator.applyTo(res) : res;
+  }
+  if (result is Stream<String>) {
+    final bytes = result.map((chunk) => Uint8List.fromList(utf8.encode(chunk)));
+    final res = Response.stream(
+      _cancelStreamOnAbort(bytes, request.signal),
+      status: defaultStatus,
+      contentType: MediaType.textPlain,
+      flushEachChunk: true,
+    );
+    return mutator != null ? mutator.applyTo(res) : res;
+  }
   if (result is Renderable) {
     final ctx = context;
     if (ctx == null) {
@@ -184,6 +214,52 @@ FutureOr<Response> encodeHandlerResultForRequest(
     codecs: codecs,
     mutator: mutator,
   );
+}
+
+Stream<Uint8List> _cancelStreamOnAbort(
+  Stream<Uint8List> source,
+  AbortSignal signal,
+) {
+  if (signal.isAborted) return const Stream<Uint8List>.empty();
+  late final StreamController<Uint8List> controller;
+  // Cancelled in onCancel and on AbortSignal fire.
+  // ignore: cancel_subscriptions
+  StreamSubscription<Uint8List>? sub;
+  void Function()? removeAbort;
+
+  controller = StreamController<Uint8List>(
+    onListen: () {
+      if (signal.isAborted) {
+        unawaited(controller.close());
+        return;
+      }
+      removeAbort = signal.addListener((_) {
+        final s = sub;
+        sub = null;
+        if (s != null) unawaited(s.cancel());
+        if (!controller.isClosed) unawaited(controller.close());
+      });
+      sub = source.listen(
+        controller.add,
+        onError: controller.addError,
+        onDone: () {
+          removeAbort?.call();
+          removeAbort = null;
+          if (!controller.isClosed) unawaited(controller.close());
+        },
+      );
+    },
+    onPause: () => sub?.pause(),
+    onResume: () => sub?.resume(),
+    onCancel: () async {
+      removeAbort?.call();
+      removeAbort = null;
+      final s = sub;
+      sub = null;
+      if (s != null) await s.cancel();
+    },
+  );
+  return controller.stream;
 }
 
 /// Shared DI resolution, typed [ContextKey] storage, OpenTelemetry child-span

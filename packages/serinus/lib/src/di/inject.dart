@@ -70,7 +70,7 @@ T? tryInject<T>([InjectionKey<T>? token]) {
 /// unit-testing classes that use `inject()` without booting an HTTP server.
 ///
 /// Synchronous `inject()` works inside [body] up to the first `await`; use the
-/// passed [ref] (`ref.read<T>()` / `ref.readAsync<T>()`) across `await`s.
+/// passed `ref` (`ref.read<T>()` / `ref.readAsync<T>()`) across `await`s.
 Future<R> runWithDi<R>(
   FutureOr<R> Function(DependencyRef ref) body, {
   List<Object> providers = const [],

@@ -5,6 +5,7 @@ import 'dart:io' as io;
 import '../../io.dart';
 import '../http/io/dart_io_engine.dart' show writeIoResponse;
 import '../http/io/websocket.dart' show upgradeWebSocketGateway;
+import 'router_module.dart' show resolveModuleMountPrefixes;
 
 /// Lifecycle handle for mounted WebSocket gateways (including any gateways
 /// configured on a dedicated `port`).
@@ -31,7 +32,10 @@ HttpEngine createDefaultHttpEngine({
   Object? host,
   int? port,
   Object? securityContext,
+  int backlog = 1024,
+  bool v6Only = false,
   bool shared = false,
+  Duration? idleTimeout,
   int maxBodySize = RequestBody.defaultMaxBytes,
   TrustedProxies trustedProxies = TrustedProxies.none,
   bool exposeErrorDetails = false,
@@ -61,7 +65,10 @@ HttpEngine createDefaultHttpEngine({
     host: resolvedHost,
     port: resolvedPort,
     securityContext: securityContext as io.SecurityContext?,
+    backlog: backlog,
+    v6Only: v6Only,
     shared: shared,
+    idleTimeout: idleTimeout,
     maxBodySize: maxBodySize,
     trustedProxies: trustedProxies,
     exposeErrorDetails: exposeErrorDetails,
@@ -88,10 +95,15 @@ WebSocketMountHandle mountWebSocketGateways({
   final ephemeralGateways = <(Object, String, ModuleScope, WebSocketGateway)>[];
   final routes = <(ModuleScope, RegisteredRoute)>[];
   final wsLogger = logger?.child('WebSocketRegistry');
+  final moduleMountPrefixes = resolveModuleMountPrefixes(container);
 
   for (final (scope, instance) in container.singletons) {
     if (instance is! WebSocketGateway) continue;
     instance.registry.jsonCodec ??= jsonCodec;
+    final modulePrefix = moduleMountPrefixes[scope.module.runtimeType] ?? '';
+    final mountedGatewayPath = modulePrefix.isEmpty
+        ? instance.path
+        : _joinGatewayPath(modulePrefix, instance.path);
 
     if (instance.port != null) {
       final gwPort = instance.port!;
@@ -136,7 +148,7 @@ WebSocketMountHandle mountWebSocketGateways({
     }
 
     final normalized = PathNormalizer.normalizePattern(
-      globalPrefix?.apply(instance.path) ?? instance.path,
+      globalPrefix?.apply(mountedGatewayPath) ?? mountedGatewayPath,
       trailingSlash: trailingSlashPolicy,
     );
     final existing = sharedByPath[normalized];
@@ -152,7 +164,7 @@ WebSocketMountHandle mountWebSocketGateways({
       scope,
       RegisteredRoute(
         method: HttpMethod.get,
-        fullPath: instance.path,
+        fullPath: mountedGatewayPath,
         versions: const [],
         controllerName: '${instance.runtimeType}',
         moduleName: scope.debugName,
@@ -335,6 +347,20 @@ Headers _headersFromIo(io.HttpHeaders raw) {
     }
   });
   return Headers.validated(map);
+}
+
+String _joinGatewayPath(String prefix, String sub) {
+  final a = PathNormalizer.normalizePattern(
+    prefix,
+    trailingSlash: TrailingSlashPolicy.normalize,
+  );
+  final b = PathNormalizer.normalizePattern(
+    sub,
+    trailingSlash: TrailingSlashPolicy.strict,
+  );
+  if (a == '/') return b;
+  if (b == '/') return a;
+  return '$a$b';
 }
 
 /// Registers clean `SIGINT` (and `SIGTERM` on POSIX) shutdown signal hooks on

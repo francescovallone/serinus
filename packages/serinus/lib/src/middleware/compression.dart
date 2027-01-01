@@ -207,25 +207,46 @@ final class CompressionMiddleware extends Middleware {
     }
 
     // Negotiate encoding; always add Vary: Accept-Encoding for compressible payloads.
-    final chosen = ContentNegotiation.negotiateEncoding(
-      ctx.request.headers.all(HeaderNames.acceptEncoding),
-      _supportedEncodings,
-    );
-
+    final acceptEncoding = ctx.request.headers.all(HeaderNames.acceptEncoding);
     final headers = resHeaders.toMutable();
     headers.addVary('Accept-Encoding');
+
+    if (acceptEncoding.isEmpty) {
+      return response.copyWith(headers: headers.toImmutable());
+    }
+
+    final String? chosen;
+    if (acceptEncoding.length == 1) {
+      final raw = acceptEncoding.first.trim().toLowerCase();
+      if (!raw.contains(',') &&
+          !raw.contains(';') &&
+          _supportedEncodings.contains(raw)) {
+        chosen = raw;
+      } else {
+        chosen = ContentNegotiation.negotiateEncoding(
+          acceptEncoding,
+          _supportedEncodings,
+        );
+      }
+    } else {
+      chosen = ContentNegotiation.negotiateEncoding(
+        acceptEncoding,
+        _supportedEncodings,
+      );
+    }
 
     if (chosen == null || chosen == 'identity') {
       return response.copyWith(headers: headers.toImmutable());
     }
+    final encoding = chosen;
 
     if (body is StreamBody) {
-      final streamFactory = streamEncoders[chosen];
+      final streamFactory = streamEncoders[encoding];
       if (streamFactory == null) {
         return response.copyWith(headers: headers.toImmutable());
       }
       headers.remove(HeaderNames.contentLength);
-      headers.set(HeaderNames.contentEncoding, chosen);
+      headers.set(HeaderNames.contentEncoding, encoding);
       _weakenEtagIfNeeded(resHeaders, headers, isKnownCompressibleDefault);
       final compressedStream = body.stream
           .cast<List<int>>()
@@ -249,7 +270,7 @@ final class CompressionMiddleware extends Middleware {
         // Do not inflate response when compressed output isn't smaller.
         return response.copyWith(headers: headers.toImmutable());
       }
-      headers.set(HeaderNames.contentEncoding, chosen);
+      headers.set(HeaderNames.contentEncoding, encoding);
       headers.set(HeaderNames.contentLength, '${compressed.length}');
       _weakenEtagIfNeeded(resHeaders, headers, isKnownCompressibleDefault);
       return response.copyWith(
@@ -259,13 +280,13 @@ final class CompressionMiddleware extends Middleware {
     }
 
     if (!_hasCustomEncoders && bytes.length >= asyncThreshold) {
-      final asyncFuture = codecs.compressBuiltInAsync(chosen, bytes, level);
+      final asyncFuture = codecs.compressBuiltInAsync(encoding, bytes, level);
       if (asyncFuture != null) {
         return asyncFuture.then(finishBytes);
       }
     }
 
-    final compressor = encoders[chosen];
+    final compressor = encoders[encoding];
     if (compressor == null) {
       return response.copyWith(headers: headers.toImmutable());
     }

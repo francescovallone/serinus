@@ -36,7 +36,7 @@ final class Response {
 
   /// Creates a [Response] with explicit [status], [headers], and [body].
   ///
-  /// Automatically strips [body] if [status.forbidsBody] is `true` (`1xx`,
+  /// Automatically strips [body] if [StatusCode.forbidsBody] is `true` (`1xx`,
   /// `204`, `304`).
   factory Response({
     StatusCode status = StatusCode.ok,

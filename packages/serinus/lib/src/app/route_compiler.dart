@@ -11,6 +11,7 @@ import 'module.dart';
 import 'pipeline.dart';
 import 'route.dart';
 import 'route_group.dart';
+import 'router_module.dart';
 
 /// Compiled per-route execution entry frozen during application initialization.
 final class CompiledRoute {
@@ -80,7 +81,9 @@ RouteCompilationResult compileApplicationRoutes({
   final routesResolverLogger = logger?.child('RoutesResolver');
   final routesExplorerLogger = logger?.child('RoutesExplorer');
 
-  // Pass 1: register codecs, instantiate controllers, collect MiddlewareConsumer bindings.
+  // Pass 1: register codecs, instantiate controllers, collect MiddlewareConsumer
+  // bindings, and resolve any hierarchical RouterModule prefixes.
+  final moduleMountPrefixes = resolveModuleMountPrefixes(container);
   final consumerBindings = <MiddlewareBinding>[];
   final moduleControllers = resolveModuleControllers(
     container: container,
@@ -100,6 +103,7 @@ RouteCompilationResult compileApplicationRoutes({
 
   // Pass 2: compile route pipelines with matched consumer middlewares baked in.
   for (final (scope, mod, resolvedControllers) in moduleControllers) {
+    final modulePrefix = moduleMountPrefixes[mod.runtimeType] ?? '';
     final modMiddlewares = mod.collectModuleMiddlewares(
       separateOnResponse: true,
     );
@@ -111,15 +115,18 @@ RouteCompilationResult compileApplicationRoutes({
       final ctrlResponseHooks = collectResponseHookMiddlewares(
         controller.hooks,
       );
+      final controllerBasePath = modulePrefix.isEmpty
+          ? controller.path
+          : _joinPaths(modulePrefix, controller.path);
       if (controller.routes.isNotEmpty || controller is! MinimalController) {
         routesResolverLogger?.info(
-          '${controller.runtimeType} {${controller.path}}',
+          '${controller.runtimeType} {$controllerBasePath}',
         );
       }
 
       for (final entry in controller.routes) {
         final route = entry.route;
-        final rawFullPath = _joinPaths(controller.path, route.path);
+        final rawFullPath = _joinPaths(controllerBasePath, route.path);
         if (entry.requiresBodyCodec &&
             entry.bodyType != null &&
             codecs.lookupJson(entry.bodyType!) == null) {

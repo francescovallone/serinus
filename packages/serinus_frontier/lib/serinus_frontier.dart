@@ -456,8 +456,8 @@ final class FrontierGuard extends Guard {
 }
 
 /// Composable authorization [Guard] enforcing `403 Forbidden` policies (roles,
-/// scopes, ownership, ABAC) after [FrontierGuard] sets the authenticated
-/// principal of type [T].
+/// scopes, ownership, ABAC) after [FrontierGuard] or [AuthGuard] sets the
+/// authenticated principal of type [T].
 ///
 /// Throws `401 Unauthorized` if no principal of type [T] is present, and
 /// `403 Forbidden` if [allow] returns `false`.
@@ -479,6 +479,72 @@ final class PolicyGuard<T extends Object> extends Guard {
   @override
   HttpException onDenied(RequestContext<Object?> ctx) =>
       ForbiddenException(message);
+}
+
+/// DI-typed authentication [Guard] that resolves an [AuthStrategy] provider of
+/// concrete type [T] directly from the request's DI container (zero string
+/// strategy names, lock-free, and 100% WASM-compatible).
+///
+/// Register your custom [AuthStrategy] as a normal provider on a [Module] (e.g.
+/// `provide(MyJwtStrategy.new)`), then protect routes or controllers with
+/// `const AuthGuard<MyJwtStrategy>()`.
+final class AuthGuard<T extends AuthStrategy> extends Guard {
+  /// When `true`, attaches the principal on success and allows anonymous access
+  /// on authentication failure (`ctx.tryAuth<U>()` returns `null`).
+  final bool optional;
+
+  /// Optional RFC 9110 `WWW-Authenticate` header fallback on `401`.
+  final String? wwwAuthenticate;
+
+  /// Optional custom error handler invoked when authentication fails.
+  final FrontierErrorHandler? onError;
+
+  const AuthGuard({
+    this.optional = false,
+    this.wwwAuthenticate,
+    this.onError,
+  });
+
+  @override
+  FutureOr<bool> canActivate(RequestContext<Object?> ctx) {
+    final strategy = ctx.read<T>();
+    final outcome = strategy.authenticate(ctx);
+    if (outcome is Future<AuthResult>) {
+      return outcome.then((r) => _applyResult(ctx, r));
+    }
+    return _applyResult(ctx, outcome);
+  }
+
+  FutureOr<bool> _applyResult(RequestContext<Object?> ctx, AuthResult result) {
+    switch (result) {
+      case AuthSuccess(principal: final p):
+        ctx.set(frontierAuthKey, p);
+        return true;
+      case AuthFailure(message: final msg, wwwAuthenticate: final challenge):
+        if (optional) return true;
+        final effectiveChallenge = challenge ?? wwwAuthenticate;
+        ctx.set(
+          _frontierLastFailureKey,
+          AuthFailure(msg, effectiveChallenge),
+        );
+        if (onError != null) {
+          final handled = onError!(ctx, msg);
+          if (handled is Future<void>) {
+            return handled.then((_) => false);
+          }
+        }
+        return false;
+    }
+  }
+
+  @override
+  HttpException onDenied(RequestContext<Object?> ctx) {
+    final failure = ctx.get(_frontierLastFailureKey);
+    return UnauthorizedException(
+      failure?.message ?? 'Unauthorized',
+      failure?.wwwAuthenticate ?? wwwAuthenticate,
+    );
+  }
 }
 
 final Expando<bool> _globalGuardRegistered = Expando<bool>(

@@ -286,7 +286,7 @@ void _jsonWriteStringSlow(String s, int start) {
 /// Encodes [value] directly to UTF-8 JSON bytes in a single fused pass.
 ///
 /// When [codec] is provided (e.g. `koch` or any `Codec<Object?, List<int>>`),
-/// encoding delegates to [codec.encode] instead of the built-in encoder.
+/// encoding delegates to `codec.encode` instead of the built-in encoder.
 Uint8List encodeJsonUtf8(Object? value, {Codec<Object?, List<int>>? codec}) {
   if (codec != null) {
     final encoded = codec.encode(value);
@@ -310,7 +310,7 @@ Uint8List encodeJsonUtf8(Object? value, {Codec<Object?, List<int>>? codec}) {
 /// Decodes UTF-8 JSON [bytes] in a single fused pass.
 ///
 /// When [codec] is provided (e.g. `koch` or any `Codec<Object?, List<int>>`),
-/// decoding delegates to [codec.decode] instead of `dart:convert`'s default
+/// decoding delegates to `codec.decode` instead of `dart:convert`'s default
 /// fused UTF-8 JSON decoder.
 Object? decodeJsonUtf8(List<int> bytes, {Codec<Object?, List<int>>? codec}) =>
     codec != null ? codec.decode(bytes) : _utf8JsonDecoder.convert(bytes);

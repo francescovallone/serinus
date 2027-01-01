@@ -237,7 +237,7 @@ final class DartIoHttpEngine implements HttpEngine, HttpEngineErrorConfig {
       );
 
       final upgrade = onUpgrade;
-      if (upgrade != null) {
+      if (upgrade != null && ioHeaders[HeaderNames.upgrade] != null) {
         unawaited(
           _handleWithUpgrade(ioReq, request, upgrade, handler, reqBacking),
         );

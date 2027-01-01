@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 import 'package:mime/mime.dart';
 
 import 'content_disposition.dart';
+import 'file_storage.dart';
 import 'headers.dart';
 import 'media_type.dart';
 import 'problem_details.dart';
@@ -106,6 +107,23 @@ final class MultipartPart {
       );
     }
   }
+
+  /// Streams this uploaded part directly into a [FileStorage] backend (such as
+  /// S3, Cloudflare R2, MinIO, GCS, or `LocalFileStorage`) without buffering
+  /// the entire file in memory.
+  Future<StoredFileResult> pipeTo(
+    FileStorage storage, {
+    String? key,
+    Map<String, String> metadata = const {},
+  }) {
+    final effectiveKey = key ?? filename ?? name;
+    return storage.put(
+      effectiveKey,
+      stream(),
+      contentType: contentType,
+      metadata: metadata,
+    );
+  }
 }
 
 /// Materialized in-memory multipart form data preserving multi-value fields
@@ -149,6 +167,19 @@ final class BufferedFile {
   });
 
   int get length => bytes.length;
+
+  /// Persists this buffered upload into any [FileStorage] backend.
+  Future<StoredFileResult> pipeTo(
+    FileStorage storage, {
+    String? key,
+    Map<String, String> metadata = const {},
+  }) => storage.put(
+    key ?? filename,
+    Stream<Uint8List>.value(bytes),
+    contentType: contentType,
+    contentLength: bytes.length,
+    metadata: metadata,
+  );
 }
 
 /// Parses an RFC 7578 `multipart/form-data` byte stream into a bounded stream

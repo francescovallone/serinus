@@ -277,7 +277,7 @@ final class MicroserviceDispatcher {
     this._tracer,
   );
 
-  /// Compiles all [RpcController]s across [container] into an O(1) dispatcher.
+  /// Compiles all [RpcController]s across `controllers` into an O(1) dispatcher.
   factory MicroserviceDispatcher.fromControllers({
     required Iterable<(ModuleScope, Controller)> controllers,
     required CodecRegistry codecs,

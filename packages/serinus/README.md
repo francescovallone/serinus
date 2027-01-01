@@ -61,11 +61,11 @@ You can find the documentation [here][documentation_link].
 
 ## License
 
-Serinus is licensed under the MIT license. See the [LICENSE](LICENSE) file for more info.
+Serinus is licensed under the MIT license. See the [LICENSE](https://github.com/francescovallone/serinus/blob/main/packages/serinus/LICENSE) file for more info.
 
 # Contributing
 
-If you want to contribute to Serinus, please read the [CONTRIBUTING](CONTRIBUTING.md) file.
+If you want to contribute to Serinus, please read the [CONTRIBUTING](https://github.com/francescovallone/serinus/blob/main/CONTRIBUTING.md) file.
 
 ## Our amazing sponsors
 

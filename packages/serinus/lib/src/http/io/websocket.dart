@@ -546,7 +546,10 @@ Future<void> _runGateway(
       final decoded = deserializer != null
           ? deserializer.deserialize(data)
           : data;
-      await gateway.onMessage(socket, decoded);
+      final res = gateway.onMessage(socket, decoded);
+      if (res is Future<void>) {
+        await res;
+      }
     }
   } on WsException catch (error, st) {
     try {

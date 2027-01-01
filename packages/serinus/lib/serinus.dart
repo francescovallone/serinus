@@ -26,16 +26,25 @@ export 'src/app/middleware_consumer.dart';
 export 'src/app/minimal_application.dart';
 export 'src/app/module.dart';
 export 'src/app/pipe.dart';
-export 'src/app/pipeline.dart';
-export 'src/app/request_context.dart';
-export 'src/app/route.dart';
+export 'src/app/pipeline.dart'
+    hide
+        UnhandledErrorResponder,
+        collectPipelineMiddlewares,
+        collectResponseHookMiddlewares,
+        compileInterceptorChain,
+        compileRoutePipeline;
+export 'src/app/request_context.dart'
+    hide encodeHandlerResult, encodeHandlerResultForRequest;
+export 'src/app/route.dart' hide RouteHandlerCompiler;
 export 'src/app/route_group.dart' show RouteGroup;
+export 'src/app/router_module.dart' hide resolveModuleMountPrefixes;
 export 'src/app/serinus_factory.dart';
 export 'src/app/sse_registry.dart' hide RoomIndex;
 export 'src/app/view_engine.dart';
 export 'src/logging/logger.dart';
 export 'src/logging/tracing.dart';
-export 'src/middleware/body_size_limit.dart';
+export 'src/middleware/body_size_limit.dart'
+    hide resolveEffectiveMaxBodyBytes;
 export 'src/middleware/compression.dart';
 export 'src/middleware/cors.dart';
 export 'src/middleware/csrf.dart';

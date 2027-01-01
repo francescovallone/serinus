@@ -583,7 +583,67 @@ void main() {
         ..expectStatus(StatusCode.ok)
         ..expectStringBody('ok:tok');
     });
+
+    test('AuthGuard<T> resolves typed AuthStrategy from DI and composes with PolicyGuard', () async {
+      final typedApp = serinus.createTestApplication(
+        entrypoint: Module(
+          providers: [provide(_HeaderTokenStrategy.new)],
+          controllers: [_TypedAuthController.new],
+        ),
+      );
+      addTearDown(typedApp.close);
+
+      (await typedApp.get('/typed')).expectStatus(StatusCode.unauthorized);
+      (await typedApp.get('/typed', headers: {'x-token': 'admin'}))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('admin');
+      (await typedApp.get('/typed-admin', headers: {'x-token': 'guest'}))
+          .expectStatus(StatusCode.forbidden);
+      (await typedApp.get('/typed-admin', headers: {'x-token': 'admin'}))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('secret:admin');
+      (await typedApp.get('/typed-optional'))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('anon');
+    });
   });
+}
+
+final class _HeaderTokenStrategy implements AuthStrategy {
+  @override
+  String get name => 'header-token';
+
+  @override
+  AuthResult authenticate(RequestContext<Object?> ctx) {
+    final token = ctx.header('x-token');
+    if (token == null || token.isEmpty) {
+      return const AuthFailure('Missing x-token', 'Bearer');
+    }
+    return AuthSuccess(token);
+  }
+}
+
+final class _TypedAuthController extends Controller {
+  _TypedAuthController() : super('/') {
+    get(
+      '/typed',
+      (HttpContext ctx) => ctx.auth<String>(),
+      guards: const [AuthGuard<_HeaderTokenStrategy>()],
+    );
+    get(
+      '/typed-admin',
+      (HttpContext ctx) => 'secret:${ctx.auth<String>()}',
+      guards: [
+        const AuthGuard<_HeaderTokenStrategy>(),
+        PolicyGuard<String>((user, _) => user == 'admin'),
+      ],
+    );
+    get(
+      '/typed-optional',
+      (HttpContext ctx) => ctx.tryAuth<String>() ?? 'anon',
+      guards: const [AuthGuard<_HeaderTokenStrategy>(optional: true)],
+    );
+  }
 }
 
 class _NonReifiedMetaController extends Controller {

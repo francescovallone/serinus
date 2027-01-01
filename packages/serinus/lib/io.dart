@@ -11,4 +11,5 @@ export 'src/http/io/dart_io_engine.dart' hide writeIoResponse;
 export 'src/http/io/downloadable_file.dart';
 export 'src/http/io/file_response.dart';
 export 'src/http/io/file_template_loader.dart';
+export 'src/http/io/local_file_storage.dart';
 export 'src/http/io/websocket.dart' hide upgradeWebSocketGateway;

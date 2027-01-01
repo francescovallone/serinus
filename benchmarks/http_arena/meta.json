@@ -1,0 +1,23 @@
+{
+  "name": "serinus",
+  "language": "Dart",
+  "type": "flagship",
+  "mode": "standard",
+  "repo": "https://github.com/francescovallone/serinus",
+  "website": "https://serinus.app",
+  "maintainers": [
+    "francescovallone"
+  ],
+  "tests": [
+    "baseline",
+    "pipelined",
+    "limited-conn",
+    "json",
+    "json-comp",
+    "upload",
+    "static",
+    "ws",
+    "noisy",
+    "mixed"
+  ]
+}

@@ -3,7 +3,7 @@
 ///
 /// Unlike Serinus v2, unrecognized HTTP methods NEVER silently fall back to
 /// [HttpMethod.get]. Any valid RFC 9110 token (`tchar+`) can be represented
-/// via [HttpMethod.parse] or [HttpMethod.tryParse].
+/// via `HttpMethod.parse` or [HttpMethod.tryParse].
 extension type const HttpMethod._(String value) {
   static const HttpMethod get = HttpMethod._('GET');
   static const HttpMethod head = HttpMethod._('HEAD');

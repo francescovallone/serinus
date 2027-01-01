@@ -39,18 +39,26 @@ final class ClusterWorkerConfig<TConfig> {
   /// and port so all isolates share the same listening socket.
   DartIoHttpEngine createSharedEngine({
     io.SecurityContext? securityContext,
+    int backlog = 1024,
+    bool v6Only = false,
+    Duration? idleTimeout,
     int maxBodySize = RequestBody.defaultMaxBytes,
     TrustedProxies trustedProxies = TrustedProxies.none,
     bool exposeErrorDetails = false,
+    String? serverHeader,
     Codec<Object?, List<int>>? jsonCodec,
   }) => DartIoHttpEngine(
     host: host,
     port: port,
     shared: true,
     securityContext: securityContext,
+    backlog: backlog,
+    v6Only: v6Only,
+    idleTimeout: idleTimeout,
     maxBodySize: maxBodySize,
     trustedProxies: trustedProxies,
     exposeErrorDetails: exposeErrorDetails,
+    serverHeader: serverHeader,
     jsonCodec: jsonCodec,
   );
 }
@@ -145,6 +153,8 @@ Future<SerinusCluster> serveCluster<TConfig>(
   onWorkerError,
   bool restartOnCrash = false,
   int maxRestartsPerWorker = 5,
+  Duration restartBackoff = const Duration(milliseconds: 250),
+  Duration maxRestartBackoff = const Duration(seconds: 10),
 }) async {
   final count = isolates ?? io.Platform.numberOfProcessors;
   if (count < 1) {
@@ -164,6 +174,17 @@ Future<SerinusCluster> serveCluster<TConfig>(
         final restarts = restartCounts[handle.workerId] ?? 0;
         if (restarts >= maxRestartsPerWorker) return;
         restartCounts[handle.workerId] = restarts + 1;
+        if (restartBackoff > Duration.zero) {
+          final shift = restarts > 16 ? 16 : restarts;
+          final rawMs = restartBackoff.inMilliseconds * (1 << shift);
+          final delayMs = rawMs > maxRestartBackoff.inMilliseconds
+              ? maxRestartBackoff.inMilliseconds
+              : rawMs;
+          if (delayMs > 0) {
+            await Future<void>.delayed(Duration(milliseconds: delayMs));
+          }
+          if (closing) return;
+        }
         try {
           await handle.errorSub.cancel();
           handle.errorPort.close();

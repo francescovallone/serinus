@@ -486,7 +486,7 @@ final class CodecRegistry {
     };
   }
 
-  /// Automatically decodes [ctx.request.body] into reified [TBody] using sound
+  /// Automatically decodes `ctx.request.body` into reified [TBody] using sound
   /// Dart type checks (`null is TBody`, exact `Type` equality, and [CodecRegistry]).
   Future<TBody> decodeBody<TBody>(
     RequestContext<Object?> ctx, {

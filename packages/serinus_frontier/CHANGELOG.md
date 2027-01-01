@@ -2,6 +2,7 @@
 
 ## 2.0.0-dev.1
 
+- feat: added DI-typed `AuthGuard<T extends AuthStrategy>` (resolving stateless strategies directly from DI without string names and composing cleanly with `PolicyGuard<T>`) and enabled `--fatal-infos --fatal-warnings` in `serinus_frontier_tests.yml` CI.
 - refactor: moved pure-Dart `BigInt` RSA/ECDSA verification math (`verifyRsaPkcs1v15`, `verifyRsaPkcs1v15Sha256`, `verifyEcdsa`, and NIST curve math) out of `jwks.dart` into the VM-only conditional verifier (`jwt_verifier_stub.dart`) and switched `Jwk.hasValidRsaParams()` to pure byte-length checks so JS/Wasm bundles tree-shake all pure-Dart asymmetric crypto and ship only WebCrypto.
 - feat: added stale-on-error JWKS grace window (`staleTtl`) and `JwksKeyStore.fromOidcIssuer(...)` OIDC discovery, `iat`/`maxTokenAge` and multi-`iss`/`issuers` & multi-`aud`/`audiences` claim validation across `JwtAuthStrategy` and `JwtHs256AuthStrategy`, and async `FutureOr<List<int>?>` `JwtSecretResolver` support.
 - fix: enforced minimum 2048-bit RSA modulus and exponent bounds in `Jwk.hasValidRsaParams()` across both Dart VM and JS/Wasm WebCrypto verifiers.
