@@ -172,9 +172,6 @@ final class ContractOk<TRes, TErr> extends ContractResult<TRes, TErr> {
 final class ContractErr<TRes, TErr> extends ContractResult<TRes, TErr> {
   final TErr error;
 
-  const ContractErr(
-    int status,
-    this.error, {
-    super.headers,
-  }) : super(status: status);
+  const ContractErr(int status, this.error, {super.headers})
+    : super(status: status);
 }

@@ -17,9 +17,10 @@ final class _Item {
 void main() {
   group('Endpoint & ContractGroup', () {
     test('resolves and percent-encodes path parameters', () {
-      final endpoint = Endpoint.get<({String org, String id}), void, void, ContractProblem>(
-        '/orgs/:org/items/:id',
-      );
+      final endpoint =
+          Endpoint.get<({String org, String id}), void, void, ContractProblem>(
+            '/orgs/:org/items/:id',
+          );
       expect(
         endpoint.resolvePath({'org': 'acme corp', 'id': 'a/b?c'}),
         '/orgs/acme%20corp/items/a%2Fb%3Fc',
@@ -36,17 +37,25 @@ void main() {
       );
     });
 
-    test('defaults successStatus to 204 for void, 201 for POST, 200 otherwise', () {
-      final getVoid = Endpoint.get<void, void, void, ContractProblem>('/ping');
-      final postRes = Endpoint.post<void, void, String, String, ContractProblem>(
-        '/items',
-      );
-      final getRes = Endpoint.get<void, void, String, ContractProblem>('/items');
+    test(
+      'defaults successStatus to 204 for void, 201 for POST, 200 otherwise',
+      () {
+        final getVoid = Endpoint.get<void, void, void, ContractProblem>(
+          '/ping',
+        );
+        final postRes =
+            Endpoint.post<void, void, String, String, ContractProblem>(
+              '/items',
+            );
+        final getRes = Endpoint.get<void, void, String, ContractProblem>(
+          '/items',
+        );
 
-      expect(getVoid.successStatus, 204);
-      expect(postRes.successStatus, 201);
-      expect(getRes.successStatus, 200);
-    });
+        expect(getVoid.successStatus, 204);
+        expect(postRes.successStatus, 201);
+        expect(getRes.successStatus, 200);
+      },
+    );
 
     test('ContractGroup joins prefixes and merges tags', () {
       const group = ContractGroup('/api/v1/items/', tags: ['items']);
@@ -152,14 +161,18 @@ void main() {
       expect(failure.unwrap, throwsA(isA<ApiException>()));
     });
 
-    test('Endpoint.resolvePath rejects path traversal values ("..", ".", "")', () {
-      final ep = Endpoint<Map<String, Object?>, void, void, void, ContractProblem>(
-        method: ContractMethod.get,
-        path: '/users/:id/profile',
-      );
-      expect(() => ep.resolvePath({'id': '..'}), throwsArgumentError);
-      expect(() => ep.resolvePath({'id': '.'}), throwsArgumentError);
-      expect(() => ep.resolvePath({'id': ''}), throwsArgumentError);
-    });
+    test(
+      'Endpoint.resolvePath rejects path traversal values ("..", ".", "")',
+      () {
+        final ep =
+            Endpoint<Map<String, Object?>, void, void, void, ContractProblem>(
+              method: ContractMethod.get,
+              path: '/users/:id/profile',
+            );
+        expect(() => ep.resolvePath({'id': '..'}), throwsArgumentError);
+        expect(() => ep.resolvePath({'id': '.'}), throwsArgumentError);
+        expect(() => ep.resolvePath({'id': ''}), throwsArgumentError);
+      },
+    );
   });
 }

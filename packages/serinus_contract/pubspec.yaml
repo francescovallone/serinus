@@ -1,8 +1,18 @@
 name: serinus_contract
 description: Pure-Dart shared API contract primitives for end-to-end type-safe Serinus servers and clients.
 version: 0.1.0
-repository: https://github.com/francescovallone/serinus
 homepage: https://serinus.app
+documentation: https://serinus.app
+repository: https://github.com/francescovallone/serinus/tree/main/packages/serinus_contract
+issue_tracker: https://github.com/francescovallone/serinus/issues
+funding:
+  - https://github.com/sponsors/francescovallone
+topics:
+  - serinus
+  - contract
+  - api
+  - http
+  - type-safe
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

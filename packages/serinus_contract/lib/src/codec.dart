@@ -15,7 +15,7 @@ final class EncodedPayload {
   const EncodedPayload({required this.bytes, required this.contentType});
 }
 
-/// Wire payload codec used by both [SerinusClient] and Serinus servers to
+/// Wire payload codec used by both `SerinusClient` and Serinus servers to
 /// serialize and deserialize a typed body or response [T].
 @immutable
 final class PayloadCodec<T> {
@@ -279,7 +279,12 @@ final class ContractProblem {
       final ext = <String, Object?>{};
       for (final entry in body.entries) {
         switch (entry.key) {
-          case 'type' || 'title' || 'status' || 'detail' || 'instance' || 'errors':
+          case 'type' ||
+              'title' ||
+              'status' ||
+              'detail' ||
+              'instance' ||
+              'errors':
             continue;
           default:
             ext[entry.key] = entry.value;

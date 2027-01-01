@@ -17,7 +17,7 @@ enum ContractMethod {
 }
 
 /// Immutable, pure-Dart API endpoint contract shared by a Serinus backend and
-/// any Dart/Flutter [SerinusClient].
+/// any Dart/Flutter `SerinusClient`.
 ///
 /// Type parameters:
 /// - [TParams]: typed path parameters (use `void` when none).
