@@ -11,6 +11,7 @@
 library;
 
 export 'package:serinus_contract/serinus_contract.dart';
+
 export 'di.dart';
 export 'http.dart';
 export 'router.dart';

@@ -234,9 +234,7 @@ WebSocketMountHandle mountWebSocketGateways({
             request.rawPath,
             trailingSlash: trailingSlashPolicy,
           );
-          final match = parsed is NormalizedPath
-              ? gateways[parsed.path]
-              : null;
+          final match = parsed is NormalizedPath ? gateways[parsed.path] : null;
           if (match == null) {
             raw.response.statusCode = StatusCode.notFound.code;
             await raw.response.close();

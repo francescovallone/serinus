@@ -61,7 +61,10 @@ sealed class UserApiError {
     encode: (err) => switch (err) {
       EmailTakenError(:final email) => {'code': 'email_taken', 'email': email},
       UserNotFoundError(:final id) => {'code': 'not_found', 'id': id},
-      UnauthorizedUserError(:final reason) => {'code': 'unauthorized', 'reason': reason},
+      UnauthorizedUserError(:final reason) => {
+        'code': 'unauthorized',
+        'reason': reason,
+      },
       UnexpectedUserError(:final problem) => problem.toJson(),
     },
     decode: (status, body, _) {
@@ -101,26 +104,22 @@ final class UnexpectedUserError extends UserApiError {
 abstract final class UsersContract {
   static const _group = ContractGroup('/users', tags: ['users']);
 
-  static final list = _group.get<
-    void,
-    ({int limit, String? role}),
-    List<UserDto>,
-    ContractProblem
-  >(
-    '/',
-    query: MapCodec(
-      encode: (q) => {'limit': '${q.limit}', 'role': q.role},
-      decode: (m) => (
-        limit: m['limit'] != null ? int.parse(m['limit']!) : 10,
-        role: m['role'],
-      ),
-    ),
-    response: PayloadCodec.jsonList(
-      fromJson: UserDto.fromJson,
-      toJson: (u) => u.toJson(),
-    ),
-    summary: 'List users',
-  );
+  static final list = _group
+      .get<void, ({int limit, String? role}), List<UserDto>, ContractProblem>(
+        '/',
+        query: MapCodec(
+          encode: (q) => {'limit': '${q.limit}', 'role': q.role},
+          decode: (m) => (
+            limit: m['limit'] != null ? int.parse(m['limit']!) : 10,
+            role: m['role'],
+          ),
+        ),
+        response: PayloadCodec.jsonList(
+          fromJson: UserDto.fromJson,
+          toJson: (u) => u.toJson(),
+        ),
+        summary: 'List users',
+      );
 
   static final getById = _group.get<({String id}), void, UserDto, UserApiError>(
     '/:id',
@@ -133,34 +132,24 @@ abstract final class UsersContract {
     summary: 'Get user by id',
   );
 
-  static final create = _group.post<
-    void,
-    void,
-    CreateUserDto,
-    UserDto,
-    UserApiError
-  >(
-    '/',
-    body: CreateUserDto.codec,
-    response: UserDto.codec,
-    error: UserApiError.codec,
-    summary: 'Create a user',
-  );
+  static final create = _group
+      .post<void, void, CreateUserDto, UserDto, UserApiError>(
+        '/',
+        body: CreateUserDto.codec,
+        response: UserDto.codec,
+        error: UserApiError.codec,
+        summary: 'Create a user',
+      );
 
-  static final deleteById = _group.delete<
-    ({String id}),
-    void,
-    void,
-    void,
-    UserApiError
-  >(
-    '/:id',
-    params: MapCodec(
-      encode: (p) => {'id': p.id},
-      decode: (m) => (id: m['id']!),
-    ),
-    error: UserApiError.codec,
-  );
+  static final deleteById = _group
+      .delete<({String id}), void, void, void, UserApiError>(
+        '/:id',
+        params: MapCodec(
+          encode: (p) => {'id': p.id},
+          decode: (m) => (id: m['id']!),
+        ),
+        error: UserApiError.codec,
+      );
 }
 
 // ---------------------------------------------------------------------------
@@ -217,24 +206,17 @@ final class UsersController extends Controller {
       return ContractOk(user);
     });
 
-    implementResult(
-      UsersContract.create,
-      (ctx) {
-        if (repo.hasEmail(ctx.body.email)) {
-          return ContractErr(
-            409,
-            EmailTakenError(ctx.body.email),
-            headers: const {'x-conflict': 'email'},
-          );
-        }
-        final created = repo.insert(ctx.body);
-        return ContractOk(
-          created,
-          headers: {'location': '/users/${created.id}'},
+    implementResult(UsersContract.create, (ctx) {
+      if (repo.hasEmail(ctx.body.email)) {
+        return ContractErr(
+          409,
+          EmailTakenError(ctx.body.email),
+          headers: const {'x-conflict': 'email'},
         );
-      },
-      guards: const [_RequireBearerGuard()],
-    );
+      }
+      final created = repo.insert(ctx.body);
+      return ContractOk(created, headers: {'location': '/users/${created.id}'});
+    }, guards: const [_RequireBearerGuard()]);
 
     implementResult(UsersContract.deleteById, (ctx) {
       if (!repo.delete(ctx.params.id)) {
@@ -272,67 +254,70 @@ void main() {
       await app.close();
     });
 
-    test('create -> get -> list -> conflict 409 -> delete 204 -> 404', () async {
-      // Create (201)
-      final createRes = await client.call(
-        UsersContract.create,
-        body: const CreateUserDto(name: 'Ada', email: 'ada@example.com'),
-      );
-      expect(createRes, isA<ApiOk<UserDto, UserApiError>>());
-      final createdOk = createRes as ApiOk<UserDto, UserApiError>;
-      expect(createdOk.status, 201);
-      expect(createdOk.data.name, 'Ada');
-      expect(createdOk.headers['location'], '/users/${createdOk.data.id}');
+    test(
+      'create -> get -> list -> conflict 409 -> delete 204 -> 404',
+      () async {
+        // Create (201)
+        final createRes = await client.call(
+          UsersContract.create,
+          body: const CreateUserDto(name: 'Ada', email: 'ada@example.com'),
+        );
+        expect(createRes, isA<ApiOk<UserDto, UserApiError>>());
+        final createdOk = createRes as ApiOk<UserDto, UserApiError>;
+        expect(createdOk.status, 201);
+        expect(createdOk.data.name, 'Ada');
+        expect(createdOk.headers['location'], '/users/${createdOk.data.id}');
 
-      // Duplicate email -> sealed 409 EmailTakenError
-      final dupRes = await client.call(
-        UsersContract.create,
-        body: const CreateUserDto(name: 'Ada 2', email: 'ada@example.com'),
-      );
-      switch (dupRes) {
-        case ApiErr(:final status, :final error, :final headers):
-          expect(status, 409);
-          expect(headers['x-conflict'], 'email');
-          expect(error, isA<EmailTakenError>());
-          expect((error as EmailTakenError).email, 'ada@example.com');
-        default:
-          fail('Expected 409 ApiErr, got $dupRes');
-      }
+        // Duplicate email -> sealed 409 EmailTakenError
+        final dupRes = await client.call(
+          UsersContract.create,
+          body: const CreateUserDto(name: 'Ada 2', email: 'ada@example.com'),
+        );
+        switch (dupRes) {
+          case ApiErr(:final status, :final error, :final headers):
+            expect(status, 409);
+            expect(headers['x-conflict'], 'email');
+            expect(error, isA<EmailTakenError>());
+            expect((error as EmailTakenError).email, 'ada@example.com');
+          default:
+            fail('Expected 409 ApiErr, got $dupRes');
+        }
 
-      // Get by id (200)
-      final fetched = (await client.call(
-        UsersContract.getById,
-        params: (id: createdOk.data.id),
-      )).unwrap();
-      expect(fetched.email, 'ada@example.com');
+        // Get by id (200)
+        final fetched = (await client.call(
+          UsersContract.getById,
+          params: (id: createdOk.data.id),
+        )).unwrap();
+        expect(fetched.email, 'ada@example.com');
 
-      // List with typed query + ctx.res custom header
-      final listRes = await client.call(
-        UsersContract.list,
-        query: (limit: 5, role: null),
-      );
-      final listOk = listRes as ApiOk<List<UserDto>, ContractProblem>;
-      expect(listOk.data.length, 1);
-      expect(listOk.headers['x-total'], '1');
+        // List with typed query + ctx.res custom header
+        final listRes = await client.call(
+          UsersContract.list,
+          query: (limit: 5, role: null),
+        );
+        final listOk = listRes as ApiOk<List<UserDto>, ContractProblem>;
+        expect(listOk.data.length, 1);
+        expect(listOk.headers['x-total'], '1');
 
-      // Delete (204 void)
-      final delRes = await client.call(
-        UsersContract.deleteById,
-        params: (id: createdOk.data.id),
-      );
-      expect(delRes, isA<ApiOk<void, UserApiError>>());
-      expect((delRes as ApiOk<void, UserApiError>).status, 204);
+        // Delete (204 void)
+        final delRes = await client.call(
+          UsersContract.deleteById,
+          params: (id: createdOk.data.id),
+        );
+        expect(delRes, isA<ApiOk<void, UserApiError>>());
+        expect((delRes as ApiOk<void, UserApiError>).status, 204);
 
-      // Get missing -> sealed 404 UserNotFoundError
-      final missingRes = await client.call(
-        UsersContract.getById,
-        params: (id: createdOk.data.id),
-      );
-      expect(missingRes, isA<ApiErr<UserDto, UserApiError>>());
-      final missingErr = (missingRes as ApiErr<UserDto, UserApiError>).error;
-      expect(missingErr, isA<UserNotFoundError>());
-      expect((missingErr as UserNotFoundError).id, createdOk.data.id);
-    });
+        // Get missing -> sealed 404 UserNotFoundError
+        final missingRes = await client.call(
+          UsersContract.getById,
+          params: (id: createdOk.data.id),
+        );
+        expect(missingRes, isA<ApiErr<UserDto, UserApiError>>());
+        final missingErr = (missingRes as ApiErr<UserDto, UserApiError>).error;
+        expect(missingErr, isA<UserNotFoundError>());
+        expect((missingErr as UserNotFoundError).id, createdOk.data.id);
+      },
+    );
 
     test('guard rejection narrows cleanly into client ApiErr', () async {
       final unauthClient = SerinusClient(transport: engine.toClientTransport());
@@ -355,7 +340,10 @@ void main() {
 
     test('invalid query param returns RFC 9457 400 ContractProblem', () async {
       final rawRes = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('/users?limit=notanint')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/users?limit=notanint'),
+        ),
       );
       expect(rawRes.status, StatusCode.badRequest);
       final problem = ContractProblem.fromHttp(
@@ -377,42 +365,45 @@ void main() {
   });
 
   group('Serinus Contract E2E (MinimalApp, RouteGroup, live TCP, errors)', () {
-    test('works over real DartIoHttpEngine TCP socket and MinimalApplication', () async {
-      final app = SerinusMinimalApplication(
-        engine: DartIoHttpEngine(host: '127.0.0.1', port: 0),
-      );
-      final repo = UsersRepo();
-      app.provide(provideValue(repo));
-
-      app.group('/users', (group) {
-        group.implement(
-          UsersContract.list,
-          (ctx) => ctx.read<UsersRepo>().list(limit: ctx.query.limit),
+    test(
+      'works over real DartIoHttpEngine TCP socket and MinimalApplication',
+      () async {
+        final app = SerinusMinimalApplication(
+          engine: DartIoHttpEngine(host: '127.0.0.1', port: 0),
         );
-        group.implement(
+        final repo = UsersRepo();
+        app.provide(provideValue(repo));
+
+        app.group('/users', (group) {
+          group.implement(
+            UsersContract.list,
+            (ctx) => ctx.read<UsersRepo>().list(limit: ctx.query.limit),
+          );
+          group.implement(
+            UsersContract.create,
+            (ctx) => ctx.read<UsersRepo>().insert(ctx.body),
+          );
+        });
+
+        final server = await app.serve();
+        addTearDown(app.close);
+
+        final client = SerinusClient(baseUrl: server.url);
+        addTearDown(client.close);
+
+        final created = (await client.call(
           UsersContract.create,
-          (ctx) => ctx.read<UsersRepo>().insert(ctx.body),
-        );
-      });
+          body: const CreateUserDto(name: 'Grace', email: 'grace@example.com'),
+        )).unwrap();
+        expect(created.name, 'Grace');
 
-      final server = await app.serve();
-      addTearDown(app.close);
-
-      final client = SerinusClient(baseUrl: server.url);
-      addTearDown(client.close);
-
-      final created = (await client.call(
-        UsersContract.create,
-        body: const CreateUserDto(name: 'Grace', email: 'grace@example.com'),
-      )).unwrap();
-      expect(created.name, 'Grace');
-
-      final list = (await client.call(
-        UsersContract.list,
-        query: (limit: 10, role: 'admin'),
-      )).unwrap();
-      expect(list.single.email, 'grace@example.com');
-    });
+        final list = (await client.call(
+          UsersContract.list,
+          query: (limit: 10, role: 'admin'),
+        )).unwrap();
+        expect(list.single.email, 'grace@example.com');
+      },
+    );
 
     test('composes relative contracts, outer groups, and normal routes in hybrid mode', () async {
       final relativePing = Endpoint.get<void, void, String, ContractProblem>(

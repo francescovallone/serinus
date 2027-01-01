@@ -32,10 +32,7 @@ Map<String, StreamCompressorFactory> defaultStreamCompressionEncoders({
 }) {
   final gzip = io.GZipCodec(level: level);
   final deflate = io.ZLibCodec(level: level);
-  return {
-    'gzip': () => gzip.encoder,
-    'deflate': () => deflate.encoder,
-  };
+  return {'gzip': () => gzip.encoder, 'deflate': () => deflate.encoder};
 }
 
 /// Offloads large built-in `gzip`/`deflate` compression buffers onto a worker

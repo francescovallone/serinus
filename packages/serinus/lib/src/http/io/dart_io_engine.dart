@@ -427,12 +427,7 @@ final class DartIoHttpEngine implements HttpEngine, HttpEngineErrorConfig {
         _closeAndComplete(ioRes, abortController);
       case StreamBody():
         unawaited(
-          _writeStreamAndComplete(
-            ioRes,
-            body,
-            hasContentLength,
-            backing,
-          ),
+          _writeStreamAndComplete(ioRes, body, hasContentLength, backing),
         );
     }
   }

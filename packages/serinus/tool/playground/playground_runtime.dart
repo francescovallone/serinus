@@ -71,9 +71,7 @@ final class PlaygroundRuntime {
       return {
         'ok': true,
         'routes': routes,
-        'modules': [
-          for (final m in build.moduleSummaries) m,
-        ],
+        'modules': [for (final m in build.moduleSummaries) m],
         'graph': graph.toJson(),
         'diagnostics': const <Object>[],
         'logs': List<String>.of(_logs),
@@ -328,9 +326,7 @@ final class PlaygroundRuntime {
       }
     }
 
-    final rootModule = Module(
-      controllers: controllers,
-    );
+    final rootModule = Module(controllers: controllers);
 
     final app = serinus.createApplication(
       entrypoint: rootModule,
@@ -355,13 +351,19 @@ final class PlaygroundRuntime {
 
     var basePath = '/';
     if (cls.superArgs.isNotEmpty) {
-      final v = evaluator.evalExpr(cls.superArgs.first.value, scope, self: inst);
+      final v = evaluator.evalExpr(
+        cls.superArgs.first.value,
+        scope,
+        self: inst,
+      );
       if (v is String && v.isNotEmpty) basePath = v;
     }
 
     // Controller-level guards getter
     final ctrlGuards = <Guard>[];
-    final guardsGetter = cls.methods.where((m) => m.name == 'guards').firstOrNull;
+    final guardsGetter = cls.methods
+        .where((m) => m.name == 'guards')
+        .firstOrNull;
     if (guardsGetter != null) {
       final raw = evaluator.callMethod(inst, 'guards', const []);
       ctrlGuards.addAll(_toGuards(raw, evaluator));
@@ -437,8 +439,16 @@ final class PlaygroundRuntime {
 
       // Minimal app route calls: app.get('/...', (ctx) => ...)
       if (callee is MemberExpr &&
-          const {'get', 'post', 'put', 'patch', 'delete', 'all', 'on', 'onStatic'}
-              .contains(callee.name)) {
+          const {
+            'get',
+            'post',
+            'put',
+            'patch',
+            'delete',
+            'all',
+            'on',
+            'onStatic',
+          }.contains(callee.name)) {
         final parsed = _tryParseRouteCall(
           CallExpr(IdentExpr(callee.name), expr.args),
           evaluator,
@@ -670,11 +680,7 @@ final class _DynamicController extends Controller {
     final route = r.methods.length == 1
         ? Route(method: r.methods.first, path: r.path, guards: r.guards)
         : Route.all(r.path, methods: r.methods, guards: r.guards);
-    on<Object?, Object?>(
-      route,
-      r.handler,
-      status: r.status,
-    );
+    on<Object?, Object?>(route, r.handler, status: r.status);
   }
 }
 
@@ -760,9 +766,6 @@ final class _PlaygroundLogger implements Logger {
   );
 
   @override
-  Logger child(String segment) => _PlaygroundLogger(
-    _sink,
-    name: '$name.$segment',
-    minLevel: minLevel,
-  );
+  Logger child(String segment) =>
+      _PlaygroundLogger(_sink, name: '$name.$segment', minLevel: minLevel);
 }

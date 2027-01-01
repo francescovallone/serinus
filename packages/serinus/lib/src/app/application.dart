@@ -547,9 +547,7 @@ final class SerinusApplication {
         status: final status,
         normalizedPath: final path,
       ):
-        final target = request.uri.hasQuery
-            ? '$loc?${request.uri.query}'
-            : loc;
+        final target = request.uri.hasQuery ? '$loc?${request.uri.query}' : loc;
         return _dispatchUnmatched(
           request,
           path ?? request.rawPath,
@@ -806,10 +804,7 @@ final class SerinusApplication {
     );
   }
 
-  FutureOr<Response> _dispatchNotFound(
-    Request request,
-    String normalizedPath,
-  ) {
+  FutureOr<Response> _dispatchNotFound(Request request, String normalizedPath) {
     final ctx = RequestContext.untyped(
       request: request,
       params: RouteParams.empty,

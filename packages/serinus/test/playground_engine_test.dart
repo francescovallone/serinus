@@ -113,74 +113,80 @@ class TasksController extends Controller {
       runtime = PlaygroundRuntime();
     });
 
-    test('loads project, exposes routes with prefix, and runs CRUD + guards', () async {
-      final loaded = await runtime.loadProject(sampleFiles);
-      expect(loaded['ok'], isTrue, reason: '${loaded['diagnostics']}');
+    test(
+      'loads project, exposes routes with prefix, and runs CRUD + guards',
+      () async {
+        final loaded = await runtime.loadProject(sampleFiles);
+        expect(loaded['ok'], isTrue, reason: '${loaded['diagnostics']}');
 
-      final routes = loaded['routes']! as List;
-      expect(routes.length, 3);
-      expect(
-        routes.map((r) => '${(r as Map)['method']} ${r['path']}'),
-        containsAll([
-          'GET /api/tasks',
-          'GET /api/tasks/:id',
-          'POST /api/tasks',
-        ]),
-      );
+        final routes = loaded['routes']! as List;
+        expect(routes.length, 3);
+        expect(
+          routes.map((r) => '${(r as Map)['method']} ${r['path']}'),
+          containsAll([
+            'GET /api/tasks',
+            'GET /api/tasks/:id',
+            'POST /api/tasks',
+          ]),
+        );
 
-      // GET list with query filter
-      final listRes = await runtime.dispatch({
-        'method': 'GET',
-        'path': '/api/tasks?status=done',
-      });
-      expect(listRes['status'], 200);
-      final listBody = jsonDecode(listRes['body']! as String) as Map;
-      expect(listBody['count'], 1);
+        // GET list with query filter
+        final listRes = await runtime.dispatch({
+          'method': 'GET',
+          'path': '/api/tasks?status=done',
+        });
+        expect(listRes['status'], 200);
+        final listBody = jsonDecode(listRes['body']! as String) as Map;
+        expect(listBody['count'], 1);
 
-      // GET by id -> 200 and 404 RFC 9457 ProblemDetails
-      final oneRes = await runtime.dispatch({
-        'method': 'GET',
-        'path': '/api/tasks/1',
-      });
-      expect(oneRes['status'], 200);
-      expect(
-        (jsonDecode(oneRes['body']! as String) as Map)['title'],
-        'Compile Serinus to WASM',
-      );
+        // GET by id -> 200 and 404 RFC 9457 ProblemDetails
+        final oneRes = await runtime.dispatch({
+          'method': 'GET',
+          'path': '/api/tasks/1',
+        });
+        expect(oneRes['status'], 200);
+        expect(
+          (jsonDecode(oneRes['body']! as String) as Map)['title'],
+          'Compile Serinus to WASM',
+        );
 
-      final missingRes = await runtime.dispatch({
-        'method': 'GET',
-        'path': '/api/tasks/99',
-      });
-      expect(missingRes['status'], 404);
-      final problem = jsonDecode(missingRes['body']! as String) as Map;
-      expect(problem['detail'], 'Task 99 not found');
+        final missingRes = await runtime.dispatch({
+          'method': 'GET',
+          'path': '/api/tasks/99',
+        });
+        expect(missingRes['status'], 404);
+        final problem = jsonDecode(missingRes['body']! as String) as Map;
+        expect(problem['detail'], 'Task 99 not found');
 
-      // POST without auth -> 401 from guard
-      final unauthRes = await runtime.dispatch({
-        'method': 'POST',
-        'path': '/api/tasks',
-        'headers': {'content-type': 'application/json'},
-        'body': jsonEncode({'title': 'Ship playground'}),
-      });
-      expect(unauthRes['status'], 401);
+        // POST without auth -> 401 from guard
+        final unauthRes = await runtime.dispatch({
+          'method': 'POST',
+          'path': '/api/tasks',
+          'headers': {'content-type': 'application/json'},
+          'body': jsonEncode({'title': 'Ship playground'}),
+        });
+        expect(unauthRes['status'], 401);
 
-      // POST with Bearer token -> 201 Created + server log captured
-      final createdRes = await runtime.dispatch({
-        'method': 'POST',
-        'path': '/api/tasks',
-        'headers': {
-          'content-type': 'application/json',
-          'authorization': 'Bearer serinus-demo-token',
-        },
-        'body': jsonEncode({'title': 'Ship playground'}),
-      });
-      expect(createdRes['status'], 201);
-      final createdBody = jsonDecode(createdRes['body']! as String) as Map;
-      expect(createdBody['id'], 3);
-      expect(createdBody['title'], 'Ship playground');
-      expect((createdRes['logs']! as List).join(), contains('Created task: Ship playground'));
-    });
+        // POST with Bearer token -> 201 Created + server log captured
+        final createdRes = await runtime.dispatch({
+          'method': 'POST',
+          'path': '/api/tasks',
+          'headers': {
+            'content-type': 'application/json',
+            'authorization': 'Bearer serinus-demo-token',
+          },
+          'body': jsonEncode({'title': 'Ship playground'}),
+        });
+        expect(createdRes['status'], 201);
+        final createdBody = jsonDecode(createdRes['body']! as String) as Map;
+        expect(createdBody['id'], 3);
+        expect(createdBody['title'], 'Ship playground');
+        expect(
+          (createdRes['logs']! as List).join(),
+          contains('Created task: Ship playground'),
+        );
+      },
+    );
 
     test('rebuilding edited Dart code updates routes live', () async {
       await runtime.loadProject(sampleFiles);

@@ -486,8 +486,7 @@ abstract class Controller with RouteRegistrar {
         Response? cached;
         CodecRegistry? cachedForCodecs;
         return (ctx) {
-          final res =
-              (cached != null && identical(cachedForCodecs, ctx.codecs))
+          final res = (cached != null && identical(cachedForCodecs, ctx.codecs))
               ? cached!
               : (cached = encodeHandlerResult(
                   value,

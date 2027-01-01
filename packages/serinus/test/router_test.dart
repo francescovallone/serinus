@@ -306,7 +306,12 @@ void main() {
           VersionedRouter<String>(
               versioning: const HeaderVersioning(header: 'X-API-Version'),
             )
-            ..add(HttpMethod.get, '/users', 'neutral-get', versions: [versionNeutral])
+            ..add(
+              HttpMethod.get,
+              '/users',
+              'neutral-get',
+              versions: [versionNeutral],
+            )
             ..add(HttpMethod.post, '/users', 'v2-post', versions: ['2']);
 
       final match = router.lookupRequest(

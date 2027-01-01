@@ -231,8 +231,7 @@ final class CompressionMiddleware extends Middleware {
           .cast<List<int>>()
           .transform(streamFactory())
           .map(
-            (chunk) =>
-                chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+            (chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
           );
       return response.copyWith(
         headers: headers.toImmutable(),

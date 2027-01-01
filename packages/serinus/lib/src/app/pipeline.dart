@@ -395,13 +395,8 @@ RouteHandler compileRoutePipeline({
         final result = inner(ctx);
         if (result is Future<Response>) {
           return result.catchError(
-            (Object err, StackTrace st) => _handlePipelineError(
-              ctx,
-              filters,
-              err,
-              st,
-              onUnhandledError,
-            ),
+            (Object err, StackTrace st) =>
+                _handlePipelineError(ctx, filters, err, st, onUnhandledError),
           );
         }
         return result;

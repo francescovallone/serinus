@@ -1,2 +1,14 @@
 # Exclude outdated v2 agent skills until migrated to Serinus v3.
 skills/
+
+# Exclude development/conformance/playground tools and tests that import them.
+tool/
+test/playground_engine_test.dart
+test/web_standards_conformance_test.dart
+
+# Exclude build/coverage/IDE artifacts (.pubignore overrides .gitignore).
+build/
+coverage/
+.idea/
+.test_coverage.dart
+.test_runner.dart

@@ -37,14 +37,7 @@ final class ParseDiagnostic implements Exception {
 // Tokens
 // ---------------------------------------------------------------------------
 
-enum _TokKind {
-  ident,
-  number,
-  string,
-  rawString,
-  symbol,
-  eof,
-}
+enum _TokKind { ident, number, string, rawString, symbol, eof }
 
 final class _Tok {
   final _TokKind kind;
@@ -109,7 +102,8 @@ List<_Tok> _tokenize(String source, String file) {
     // Raw string r'...' or r"..."
     if (c == 0x72 &&
         i + 1 < n &&
-        (source.codeUnitAt(i + 1) == 0x27 || source.codeUnitAt(i + 1) == 0x22)) {
+        (source.codeUnitAt(i + 1) == 0x27 ||
+            source.codeUnitAt(i + 1) == 0x22)) {
       final startLine = line;
       final q = source.codeUnitAt(i + 1);
       i += 2;
@@ -128,7 +122,8 @@ List<_Tok> _tokenize(String source, String file) {
     if (c == 0x27 || c == 0x22) {
       final startLine = line;
       final q = c;
-      final triple = i + 2 < n &&
+      final triple =
+          i + 2 < n &&
           source.codeUnitAt(i + 1) == q &&
           source.codeUnitAt(i + 2) == q;
       i += triple ? 3 : 1;
@@ -992,7 +987,8 @@ final class _Parser {
       return ForInStmt(itemName, iterable, body);
     }
     if (_looksLikeTypedDecl()) {
-      final hasMod = _eat('final') || _eat('var') || _eat('const') || _eat('late');
+      final hasMod =
+          _eat('final') || _eat('var') || _eat('const') || _eat('late');
       if (hasMod) {
         final save = _pos;
         _skipType();
@@ -1419,7 +1415,9 @@ final class PlaygroundEvaluator {
     this.maxSteps = defaultMaxSteps,
     this.maxDepth = defaultMaxDepth,
   }) : classesByName = {for (final c in program.classes) c.name: c},
-       functionsByName = {for (final f in program.topLevelFunctions) f.name: f} {
+       functionsByName = {
+         for (final f in program.topLevelFunctions) f.name: f,
+       } {
     for (final v in program.topLevelVars) {
       _currentFieldTypeName = v.typeName;
       try {
@@ -1476,11 +1474,7 @@ final class PlaygroundEvaluator {
     return inst;
   }
 
-  Object? runBlock(
-    List<Stmt> stmts,
-    EvalScope scope, {
-    DynamicInstance? self,
-  }) {
+  Object? runBlock(List<Stmt> stmts, EvalScope scope, {DynamicInstance? self}) {
     if (++_depth > maxDepth) {
       _depth--;
       throw StateError(
@@ -1502,7 +1496,10 @@ final class PlaygroundEvaluator {
     _tickStep();
     switch (stmt) {
       case VarDeclStmt(:final name, :final init):
-        scope.define(name, init == null ? null : evalExpr(init, scope, self: self));
+        scope.define(
+          name,
+          init == null ? null : evalExpr(init, scope, self: self),
+        );
         return null;
       case ExprStmt(:final expr):
         evalExpr(expr, scope, self: self);
@@ -1548,10 +1545,7 @@ final class PlaygroundEvaluator {
     }
   }
 
-  Object? callClosure(
-    DynamicClosure fn,
-    List<Object?> args,
-  ) {
+  Object? callClosure(DynamicClosure fn, List<Object?> args) {
     final scope = EvalScope(fn.captured);
     for (var i = 0; i < fn.params.length; i++) {
       scope.define(fn.params[i], i < args.length ? args[i] : null);
@@ -1723,8 +1717,7 @@ final class PlaygroundEvaluator {
           continue;
         }
         var j = i + 1;
-        while (j < raw.length &&
-            RegExp(r'[A-Za-z0-9_]').hasMatch(raw[j])) {
+        while (j < raw.length && RegExp(r'[A-Za-z0-9_]').hasMatch(raw[j])) {
           j++;
         }
         if (j > i + 1) {
@@ -2013,7 +2006,9 @@ final class PlaygroundEvaluator {
         case 'inject':
           return _handleInject(self);
         case 'StatusCode':
-          return StatusCode(pos.isNotEmpty && pos[0] is int ? pos[0]! as int : 200);
+          return StatusCode(
+            pos.isNotEmpty && pos[0] is int ? pos[0]! as int : 200,
+          );
         case 'GlobalPrefix':
           return GlobalPrefix(pos.isNotEmpty ? '${pos[0]}' : '');
         case 'NotFoundException':
@@ -2033,12 +2028,14 @@ final class PlaygroundEvaluator {
         case 'UnprocessableContentException':
         case 'UnprocessableEntityException':
           return UnprocessableContentException(
-            message: named['message']?.toString() ??
+            message:
+                named['message']?.toString() ??
                 (pos.isNotEmpty ? '${pos[0]}' : 'Validation failed'),
           );
         case 'TooManyRequestsException':
           return TooManyRequestsException(
-            message: named['message']?.toString() ??
+            message:
+                named['message']?.toString() ??
                 (pos.isNotEmpty ? '${pos[0]}' : 'Too Many Requests'),
           );
         case 'InternalServerErrorException':
@@ -2221,12 +2218,14 @@ final class PlaygroundEvaluator {
         'startsWith' => pos.isNotEmpty && target.startsWith('${pos[0]}'),
         'endsWith' => pos.isNotEmpty && target.endsWith('${pos[0]}'),
         'split' => target.split(pos.isNotEmpty ? '${pos[0]}' : ''),
-        'substring' => pos.length >= 2
-            ? target.substring(pos[0]! as int, pos[1]! as int)
-            : target.substring(pos[0]! as int),
-        'replaceAll' => pos.length >= 2
-            ? target.replaceAll('${pos[0]}', '${pos[1]}')
-            : target,
+        'substring' =>
+          pos.length >= 2
+              ? target.substring(pos[0]! as int, pos[1]! as int)
+              : target.substring(pos[0]! as int),
+        'replaceAll' =>
+          pos.length >= 2
+              ? target.replaceAll('${pos[0]}', '${pos[1]}')
+              : target,
         'toString' => target,
         _ => null,
       };

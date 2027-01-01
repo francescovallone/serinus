@@ -542,7 +542,9 @@ void main() {
       );
       expect(
         logged.any(
-          (l) => l.contains('[Serinus.RoutesResolver] _StartupController {/users}'),
+          (l) => l.contains(
+            '[Serinus.RoutesResolver] _StartupController {/users}',
+          ),
         ),
         isTrue,
       );

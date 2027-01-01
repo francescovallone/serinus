@@ -20,11 +20,7 @@ const ContextKey<Session> sessionKey = ContextKey<Session>('serinus.session');
 /// `session.destroy()` and `session.regenerate()`.
 abstract interface class SessionStore {
   FutureOr<Map<String, Object?>?> get(String sessionId);
-  FutureOr<void> set(
-    String sessionId,
-    Map<String, Object?> data,
-    Duration ttl,
-  );
+  FutureOr<void> set(String sessionId, Map<String, Object?> data, Duration ttl);
   FutureOr<void> delete(String sessionId);
 }
 

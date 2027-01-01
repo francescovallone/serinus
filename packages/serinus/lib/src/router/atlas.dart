@@ -754,11 +754,7 @@ final class AtlasRouter<T> {
     return false;
   }
 
-  void _insertIntoTree(
-    HttpMethod method,
-    String normalized,
-    T handler,
-  ) {
+  void _insertIntoTree(HttpMethod method, String normalized, T handler) {
     final hasTrailingSlash = normalized.length > 1 && normalized.endsWith('/');
     final rawSegments = normalized == '/'
         ? const <String>[]

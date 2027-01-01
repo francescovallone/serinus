@@ -134,9 +134,7 @@ final class FetchHttpEngine extends BaseFetchHttpEngine {
 
     final jsBody = webRequest.body;
     final hasBody =
-        jsBody != null &&
-        method != HttpMethod.get &&
-        method != HttpMethod.head;
+        jsBody != null && method != HttpMethod.get && method != HttpMethod.head;
     final RequestBody reqBody;
     if (hasBody) {
       reqBody = RequestBody.stream(

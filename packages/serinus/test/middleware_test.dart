@@ -615,64 +615,89 @@ void main() {
       }
     });
 
-    test('BodySizeLimitMiddleware caps chunked direct request.body.bytes() reads', () async {
-      final engine = InMemoryHttpEngine();
-      final app =
-          await (serinus.createMinimalApplication(engine: engine)
-                ..post<Object?, String>(
-                  '/small',
-                  (ctx) async => '${(await ctx.request.body.bytes()).length}',
-                  middlewares: [
-                    const BodySizeLimitMiddleware(maxBytes: 10).toMiddlewareFn(),
-                  ],
-                ))
-              .serve();
-      addTearDown(app.close);
+    test(
+      'BodySizeLimitMiddleware caps chunked direct request.body.bytes() reads',
+      () async {
+        final engine = InMemoryHttpEngine();
+        final app =
+            await (serinus.createMinimalApplication(engine: engine)
+                  ..post<Object?, String>(
+                    '/small',
+                    (ctx) async => '${(await ctx.request.body.bytes()).length}',
+                    middlewares: [
+                      const BodySizeLimitMiddleware(maxBytes: 10)
+                          .toMiddlewareFn(),
+                    ],
+                  ))
+                .serve();
+        addTearDown(app.close);
 
-      final chunked = Request(
-        method: HttpMethod.post,
-        uri: Uri.parse('/small'),
-        headers: Headers.from(const {'transfer-encoding': 'chunked'}),
-        body: RequestBody.stream(
-          Stream<Uint8List>.fromIterable([
-            Uint8List.fromList(utf8.encode('123456')),
-            Uint8List.fromList(utf8.encode('789012')),
-          ]),
+        final chunked = Request(
+          method: HttpMethod.post,
+          uri: Uri.parse('/small'),
           headers: Headers.from(const {'transfer-encoding': 'chunked'}),
-        ),
-      );
-      final res = await engine.dispatch(chunked);
-      expect(res.status, StatusCode.contentTooLarge);
-    });
+          body: RequestBody.stream(
+            Stream<Uint8List>.fromIterable([
+              Uint8List.fromList(utf8.encode('123456')),
+              Uint8List.fromList(utf8.encode('789012')),
+            ]),
+            headers: Headers.from(const {'transfer-encoding': 'chunked'}),
+          ),
+        );
+        final res = await engine.dispatch(chunked);
+        expect(res.status, StatusCode.contentTooLarge);
+      },
+    );
 
-    test('CsrfMiddleware sets Vary: Cookie and Cache-Control private="Set-Cookie"', () async {
-      final engine = InMemoryHttpEngine();
-      final app =
-          await (serinus.createMinimalApplication(engine: engine)
-                ..use(CsrfMiddleware())
-                ..get<String>('/form', (_) => 'ok'))
-              .serve();
-      addTearDown(app.close);
+    test(
+      'CsrfMiddleware sets Vary: Cookie and Cache-Control private="Set-Cookie"',
+      () async {
+        final engine = InMemoryHttpEngine();
+        final app =
+            await (serinus.createMinimalApplication(engine: engine)
+                  ..use(CsrfMiddleware())
+                  ..get<String>('/form', (_) => 'ok'))
+                .serve();
+        addTearDown(app.close);
 
-      final res = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('/form')),
-      );
-      expect(res.status, StatusCode.ok);
-      expect(res.headers['vary'], contains('Cookie'));
-      expect(res.headers['cache-control'], contains('private="Set-Cookie"'));
-    });
+        final res = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/form')),
+        );
+        expect(res.status, StatusCode.ok);
+        expect(res.headers['vary'], contains('Cookie'));
+        expect(res.headers['cache-control'], contains('private="Set-Cookie"'));
+      },
+    );
 
     test('InMemoryRateLimitStore does not evict active blocked keys under flooding', () {
       final store = InMemoryRateLimitStore(maxEntries: 2);
-      expect(store.consume('attacker', 1, const Duration(minutes: 1)).allowed, isTrue);
-      expect(store.consume('attacker', 1, const Duration(minutes: 1)).allowed, isFalse);
+      expect(
+        store.consume('attacker', 1, const Duration(minutes: 1)).allowed,
+        isTrue,
+      );
+      expect(
+        store.consume('attacker', 1, const Duration(minutes: 1)).allowed,
+        isFalse,
+      );
 
       // Flood new keys to try to evict 'attacker'
-      expect(store.consume('flood-1', 1, const Duration(minutes: 1)).allowed, isTrue);
-      expect(store.consume('flood-1', 1, const Duration(minutes: 1)).allowed, isFalse);
+      expect(
+        store.consume('flood-1', 1, const Duration(minutes: 1)).allowed,
+        isTrue,
+      );
+      expect(
+        store.consume('flood-1', 1, const Duration(minutes: 1)).allowed,
+        isFalse,
+      );
       // All slots now blocked -> fail closed, attacker remains blocked
-      expect(store.consume('flood-2', 1, const Duration(minutes: 1)).allowed, isFalse);
-      expect(store.consume('attacker', 1, const Duration(minutes: 1)).allowed, isFalse);
+      expect(
+        store.consume('flood-2', 1, const Duration(minutes: 1)).allowed,
+        isFalse,
+      );
+      expect(
+        store.consume('attacker', 1, const Duration(minutes: 1)).allowed,
+        isFalse,
+      );
     });
 
     test('TrustedProxies prevents spoofed Forwarded header from overriding X-Forwarded-*', () {
@@ -697,7 +722,10 @@ void main() {
       final logger = ConsoleLogger(json: true, sink: lines.add);
       logger.info(
         'req',
-        fields: {'uri': Uri.parse('https://serinus.app/x'), 'at': DateTime.utc(2027)},
+        fields: {
+          'uri': Uri.parse('https://serinus.app/x'),
+          'at': DateTime.utc(2027),
+        },
       );
       expect(lines, hasLength(1));
       expect(jsonDecode(lines.single)['uri'], 'https://serinus.app/x');
@@ -706,15 +734,15 @@ void main() {
       final largeText = 'Serinus stream compression! ' * 80;
       final app =
           await (serinus.createMinimalApplication(
-                engine: engine,
-                trailingSlashPolicy: TrailingSlashPolicy.redirect,
-                codecs: [
-                  jsonCodec<_MiniUser>(
-                    (j) => _MiniUser(j['name']! as String),
-                    toJson: (u) => {'name': u.name},
-                  ),
-                ],
-              )
+                  engine: engine,
+                  trailingSlashPolicy: TrailingSlashPolicy.redirect,
+                  codecs: [
+                    jsonCodec<_MiniUser>(
+                      (j) => _MiniUser(j['name']! as String),
+                      toJson: (u) => {'name': u.name},
+                    ),
+                  ],
+                )
                 ..use(CompressionMiddleware(threshold: 100))
                 ..get<List<_MiniUser>>(
                   '/users',
@@ -745,7 +773,10 @@ void main() {
       ]);
 
       final redirect = await engine.dispatch(
-        Request(method: HttpMethod.get, uri: Uri.parse('/users/?page=2&sort=asc')),
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/users/?page=2&sort=asc'),
+        ),
       );
       expect(redirect.status, StatusCode.permanentRedirect);
       expect(redirect.headers[HeaderNames.location], '/users?page=2&sort=asc');

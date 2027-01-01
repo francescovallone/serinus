@@ -110,10 +110,7 @@ extension ContractRouteRegistrar on RouteRegistrar {
     on<TBody, TRes>(
       route,
       (ctx) {
-        final contractCtx = _buildContractContext(
-          endpoint,
-          ctx,
-        );
+        final contractCtx = _buildContractContext(endpoint, ctx);
         return handler(contractCtx);
       },
       body: bodyDecoder,
@@ -160,14 +157,17 @@ extension ContractRouteRegistrar on RouteRegistrar {
     on<TBody, Object?>(
       route,
       (ctx) async {
-        final contractCtx = _buildContractContext(
-          endpoint,
-          ctx,
-        );
+        final contractCtx = _buildContractContext(endpoint, ctx);
         final result = await handler(contractCtx);
         switch (result) {
-          case ContractOk<TRes, TErr>(:final data, :final status, :final headers):
-            final resStatus = status != null ? StatusCode(status) : defaultStatus;
+          case ContractOk<TRes, TErr>(
+            :final data,
+            :final status,
+            :final headers,
+          ):
+            final resStatus = status != null
+                ? StatusCode(status)
+                : defaultStatus;
             final encoded = _encodeSuccess(endpoint, data, resStatus);
             return _attachHeaders(encoded, headers, resStatus, ctx);
           case ContractErr<TRes, TErr>(
@@ -394,7 +394,13 @@ _buildContractContext<TParams, TQuery, TBody, TRes, TErr>(
   );
 }
 
-final class _ContractSuccessEncodeInterceptor<TParams, TQuery, TBody, TRes, TErr>
+final class _ContractSuccessEncodeInterceptor<
+  TParams,
+  TQuery,
+  TBody,
+  TRes,
+  TErr
+>
     extends Interceptor {
   final Endpoint<TParams, TQuery, TBody, TRes, TErr> endpoint;
   final StatusCode defaultStatus;
@@ -402,10 +408,7 @@ final class _ContractSuccessEncodeInterceptor<TParams, TQuery, TBody, TRes, TErr
   const _ContractSuccessEncodeInterceptor(this.endpoint, this.defaultStatus);
 
   @override
-  FutureOr<Object?> intercept(
-    RequestContext<Object?> ctx,
-    HandlerNext next,
-  ) {
+  FutureOr<Object?> intercept(RequestContext<Object?> ctx, HandlerNext next) {
     Object? encode(Object? result) {
       if (result is Response) return result;
       if (!endpoint.hasResponse || defaultStatus.forbidsBody) {
