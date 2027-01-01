@@ -450,7 +450,9 @@ void main() {
         entrypoint: Module(
           imports: [
             Module(
-              providers: [provideValue(const _SecretProvider('di-boot-secret'))],
+              providers: [
+                provideValue(const _SecretProvider('di-boot-secret-key-16b')),
+              ],
               exports: [_SecretProvider],
               isGlobal: true,
             ),
@@ -470,7 +472,7 @@ void main() {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
       final tok = JwtHs256AuthStrategy.sign(
         {'sub': 'di-user', 'exp': now + 300},
-        secret: utf8.encode('di-boot-secret'),
+        secret: utf8.encode('di-boot-secret-key-16b'),
       );
       (await diApp.get('/jwt', headers: {'Authorization': 'Bearer $tok'}))
         ..expectStatus(StatusCode.ok)

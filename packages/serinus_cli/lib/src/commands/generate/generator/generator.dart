@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:code_builder/code_builder.dart';
 import 'package:dart_style/dart_style.dart';
+import 'package:path/path.dart' as path;
 import 'package:serinus_cli/src/commands/generate/builder.dart';
 import 'package:serinus_cli/src/commands/generate/recase.dart';
 
@@ -23,98 +24,38 @@ class Generator {
     orderDirectives: true,
   );
 
-  int? _findModuleClassClosingBraceIndex(String source) {
-    final moduleClassMatch = RegExp(
-      r'class\s+\w+\s+extends\s+Module\s*\{',
-      multiLine: true,
-    ).firstMatch(source);
-    if (moduleClassMatch == null) {
-      return null;
-    }
-
-    final classStartBraceIndex = source.indexOf('{', moduleClassMatch.start);
-    if (classStartBraceIndex == -1) {
-      return null;
-    }
-
-    var depth = 0;
-    for (var index = classStartBraceIndex; index < source.length; index++) {
-      final char = source[index];
-      if (char == '{') {
-        depth++;
-      } else if (char == '}') {
-        depth--;
-        if (depth == 0) {
-          return index;
-        }
-      }
-    }
-
-    return null;
-  }
-
   Future<void> replaceGetters(
     String filePath,
     String fileName,
     GeneratedElement element,
   ) async {
-    if (entrypointFile != null) {
-      final updates = await analyzer.analyze(
-        outputDirectory.absolute.path,
-        [
-          element,
-        ],
-        entrypointFile!.path,
-      );
-      for (final update in updates) {
-        final contents = entrypointFile!.readAsStringSync();
-        String? replaced;
-        if (update.oldValue != null) {
-          replaced = contents.replaceFirst(
-            update.oldValue!,
-            update.newValue,
-          );
-        } else {
-          final classClosingBraceIndex =
-              _findModuleClassClosingBraceIndex(contents);
-          final lastIndex = classClosingBraceIndex ?? contents.lastIndexOf('}');
-          replaced = contents.replaceRange(
-            lastIndex,
-            lastIndex,
-            update.newValue,
-          );
-        }
-        final entrypointUri = entrypointFile!.uri.toFilePath(
-          windows: Platform.isWindows,
-        );
-        final outputUri = File('${outputDirectory.absolute.path}/$filePath')
-            .uri
-            .toFilePath(windows: Platform.isWindows);
-        final sameFolder =
-            (outputUri.split(Platform.pathSeparator)..removeLast()).join('/') ==
-                (entrypointUri.split(Platform.pathSeparator)..removeLast())
-                    .join('/');
-        if (!replaced.contains(sameFolder ? fileName : filePath)) {
-          final lastImport = replaced.lastIndexOf('import ');
-          final lastImportSemiColon = replaced.indexOf(';', lastImport);
-          replaced = replaced.replaceRange(
-            lastImportSemiColon + 1,
-            lastImportSemiColon + 1,
-            "\nimport '${sameFolder ? fileName : filePath}';\n",
-          );
-        }
-        entrypointFile!.writeAsStringSync(
-          DartFormatter(
-            languageVersion: DartFormatter.latestShortStyleLanguageVersion,
-          ).format(replaced),
-        );
-      }
-    }
+    final entrypoint = entrypointFile;
+    if (entrypoint == null || !entrypoint.existsSync()) return;
+
+    final contents = entrypoint.readAsStringSync();
+    final outputFile = File(path.join(outputDirectory.absolute.path, filePath));
+    final importPath = path
+        .relative(outputFile.path, from: entrypoint.parent.absolute.path)
+        .replaceAll(r'\', '/');
+
+    final patched = analyzer.patchModuleSource(
+      contents,
+      [element],
+      importUri: importPath,
+    );
+    if (patched == null) return;
+
+    entrypoint.writeAsStringSync(
+      DartFormatter(
+        languageVersion: DartFormatter.latestShortStyleLanguageVersion,
+      ).format(patched),
+    );
   }
 
   Future<({String elementName, bool generated})> generateController(
     GeneratedElement element, {
     bool overwrite = false,
+    bool dryRun = false,
   }) async {
     final newController = Library((b) {
       b.directives.add(Directive.import('package:serinus/serinus.dart'));
@@ -122,7 +63,7 @@ class Generator {
         Class((c) {
           c
             ..modifier = ClassModifier.final$
-            ..name = '${itemName.getSentenceCase(separator: '')}Controller';
+            ..name = '${itemName.getCapitalizeCase(separator: '')}Controller';
           c.constructors.add(
             Constructor((co) {
               co.initializers.add(
@@ -150,13 +91,20 @@ class Generator {
         }),
       );
     });
-    final fileName = '${itemName.getSnakeCase()}_controller.dart';
-    final filePath = '${fileName.split('_').first}/$fileName';
+    final snake = itemName.getSnakeCase();
+    final fileName = '${snake}_controller.dart';
+    final filePath = '$snake/$fileName';
     if (File('${outputDirectory.absolute.path}/$filePath').existsSync() &&
         !overwrite) {
       return (
         elementName: element.name,
         generated: false,
+      );
+    }
+    if (dryRun) {
+      return (
+        elementName: element.name,
+        generated: true,
       );
     }
     await replaceGetters(filePath, fileName, element);
@@ -178,6 +126,7 @@ class Generator {
   Future<bool> generateModule(
     GeneratedElement element, {
     bool overwrite = false,
+    bool dryRun = false,
   }) async {
     final emitter = DartEmitter(
       allocator: Allocator(),
@@ -187,7 +136,7 @@ class Generator {
       b.directives.add(Directive.import('package:serinus/serinus.dart'));
       b.body.add(
         Class((c) {
-          c.name = '${itemName.getSentenceCase(separator: '')}Module';
+          c.name = '${itemName.getCapitalizeCase(separator: '')}Module';
           c.constructors.add(
             Constructor((co) {
               co.initializers.add(
@@ -201,12 +150,14 @@ class Generator {
         }),
       );
     });
-    final fileName = '${itemName.getSnakeCase()}_module.dart';
-    final filePath = '${fileName.split('_').first}/$fileName';
+    final snake = itemName.getSnakeCase();
+    final fileName = '${snake}_module.dart';
+    final filePath = '$snake/$fileName';
     if (File('${outputDirectory.absolute.path}/$filePath').existsSync() &&
         !overwrite) {
       return false;
     }
+    if (dryRun) return true;
     await replaceGetters(filePath, fileName, element);
     File('${outputDirectory.absolute.path}/$filePath')
       ..createSync(recursive: true)
@@ -222,7 +173,8 @@ class Generator {
 
   Future<({String elementName, bool generated})> generateProvider(
       GeneratedElement element,
-      {bool overwrite = false}) async {
+      {bool overwrite = false,
+      bool dryRun = false}) async {
     final emitter = DartEmitter(
       allocator: Allocator(),
       orderDirectives: true,
@@ -230,20 +182,27 @@ class Generator {
     final newProvider = Library((b) {
       b.body.add(
         Class((c) {
-          c.name = '${itemName.getSentenceCase(separator: '')}Provider';
+          c.name = '${itemName.getCapitalizeCase(separator: '')}Provider';
           c.constructors.add(
             Constructor((co) {}),
           );
         }),
       );
     });
-    final fileName = '${itemName.getSnakeCase()}_provider.dart';
-    final filePath = '${fileName.split('_').first}/$fileName';
+    final snake = itemName.getSnakeCase();
+    final fileName = '${snake}_provider.dart';
+    final filePath = '$snake/$fileName';
     if (File('${outputDirectory.absolute.path}/$filePath').existsSync() &&
         !overwrite) {
       return (
         elementName: element.name,
         generated: false,
+      );
+    }
+    if (dryRun) {
+      return (
+        elementName: element.name,
+        generated: true,
       );
     }
     await replaceGetters(filePath, fileName, element);

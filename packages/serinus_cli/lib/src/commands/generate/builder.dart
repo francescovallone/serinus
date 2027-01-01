@@ -1,166 +1,254 @@
-// ignore_for_file: depend_on_referenced_packages
-
 import 'dart:io';
 
-import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
-import 'package:analyzer/dart/analysis/results.dart';
-import 'package:analyzer/file_system/physical_file_system.dart';
-//ignore: implementation_imports
-import 'package:analyzer/src/dart/ast/ast.dart';
+import 'package:analyzer/dart/analysis/utilities.dart';
+import 'package:analyzer/dart/ast/ast.dart';
 
+final class _TextEdit {
+  const _TextEdit(this.start, this.end, this.replacement);
+
+  final int start;
+  final int end;
+  final String replacement;
+}
+
+/// Lightweight AST-based source patcher for `serinus generate`.
+///
+/// Uses `package:analyzer`'s `parseString` (pure syntactic AST parsing with
+/// zero `AnalysisContextCollection` resolution overhead) to locate `Module`
+/// subclasses, `imports`/`controllers`/`providers` getters or `super(...)`
+/// list literals, and import directives by exact AST offsets.
 class SerinusAnalyzer {
+  /// Patches [source] in memory by inserting [elements] into the first
+  /// `extends Module` class and adding [importUri] if not already imported.
+  ///
+  /// Returns `null` if [source] does not declare a `Module` subclass.
+  String? patchModuleSource(
+    String source,
+    List<GeneratedElement> elements, {
+    String? importUri,
+  }) {
+    final unit = parseString(content: source, throwIfDiagnostics: false).unit;
+    final moduleClass = _findModuleClass(unit);
+    if (moduleClass == null) return null;
+
+    final body = moduleClass.body;
+    if (body is! BlockClassBody) return null;
+
+    final edits = <_TextEdit>[];
+    final grouped = <ElementType, List<GeneratedElement>>{};
+    for (final element in elements) {
+      grouped.putIfAbsent(element.type, () => []).add(element);
+    }
+
+    for (final entry in grouped.entries) {
+      final getterName = entry.key.keyword;
+      final listType = _listTypeFor(entry.key);
+      final targetElements = entry.value;
+
+      final listLiteral = _findTargetListLiteral(body, getterName);
+      if (listLiteral != null) {
+        final existingSources = listLiteral.elements
+            .map((e) => e.toSource().trim())
+            .toSet();
+        final missing = targetElements
+            .where((e) => !existingSources.contains(e.name.trim()))
+            .map((e) => e.name)
+            .toList();
+        if (missing.isEmpty) continue;
+
+        final insertOffset = listLiteral.rightBracket.offset;
+        final needsLeadingComma =
+            listLiteral.elements.isNotEmpty &&
+            listLiteral.elements.last.endToken.next?.lexeme != ',';
+        final prefix = needsLeadingComma ? ', ' : '';
+        edits.add(
+          _TextEdit(
+            insertOffset,
+            insertOffset,
+            '$prefix${missing.join(', ')},',
+          ),
+        );
+      } else {
+        final insertOffset = body.rightBracket.offset;
+        final entries = targetElements.map((e) => e.name).join(', ');
+        final getterCode =
+            '\n  @override\n'
+            '  ${getListInEntrypoint(listType, getterName)} [\n'
+            '    ...super.$getterName,\n'
+            '    $entries,\n'
+            '  ];\n';
+        edits.add(_TextEdit(insertOffset, insertOffset, getterCode));
+      }
+    }
+
+    if (importUri != null && importUri.isNotEmpty) {
+      final imports = unit.directives.whereType<ImportDirective>().toList();
+      final alreadyImported = imports.any(
+        (d) => d.uri.stringValue == importUri,
+      );
+      if (!alreadyImported) {
+        final insertOffset = _importInsertOffset(unit, imports);
+        final prefix = insertOffset > 0 ? '\n' : '';
+        edits.add(
+          _TextEdit(insertOffset, insertOffset, "${prefix}import '$importUri';\n"),
+        );
+      }
+    }
+
+    if (edits.isEmpty) return source;
+
+    // Apply edits from highest offset to lowest so earlier offsets stay valid.
+    edits.sort((a, b) => b.start.compareTo(a.start));
+    var updated = source;
+    for (final edit in edits) {
+      updated = updated.replaceRange(edit.start, edit.end, edit.replacement);
+    }
+    return updated;
+  }
+
+  /// Inspects Dart files under [path] (filtered by [entrypointFile]) using
+  /// lightweight `parseString` AST parsing and returns computed [FileUpdates].
   Future<List<FileUpdates>> analyze(
     String path,
     List<GeneratedElement> elements,
     String? entrypointFile,
   ) async {
-    final directory = Directory(path);
-    final updates = <FileUpdates>[];
-    final collection = AnalysisContextCollection(
-      includedPaths: [directory.path],
-      resourceProvider: PhysicalResourceProvider.INSTANCE,
-    );
-    for (final context in collection.contexts) {
-      for (final file in context.contextRoot.analyzedFiles()) {
-        if (entrypointFile != null && !file.contains(entrypointFile)) {
-          continue;
+    final files = <File>[];
+    if (entrypointFile != null && File(entrypointFile).existsSync()) {
+      files.add(File(entrypointFile));
+    } else {
+      final directory = Directory(path);
+      if (directory.existsSync()) {
+        await for (final entity in directory.list(recursive: true)) {
+          if (entity is File && entity.path.endsWith('.dart')) {
+            if (entrypointFile == null || entity.path.contains(entrypointFile)) {
+              files.add(entity);
+            }
+          }
         }
-        if (!file.endsWith('.dart')) {
-          continue;
-        }
-        final unitElement = await context.currentSession.getUnitElement(file);
-        final unit = unitElement as UnitElementResult;
-        final resolvedUnit = await context.currentSession.getResolvedUnit(file);
-        final resolved = resolvedUnit as ResolvedUnitResult;
-        final directivesImports =
-            resolved.unit.directives.whereType<ImportDirective>().toSet();
-        final parts =
-            resolved.unit.directives.whereType<PartDirective>().toSet();
-        final partOf =
-            resolved.unit.directives.whereType<PartOfDirective>().firstOrNull;
+      }
+    }
 
-        // final visitor = _ClassVisitor();
-        final element = unit.fragment.element;
-        final classes = element.classes;
-        for (final clazz in classes) {
-          final superclass = clazz.supertype?.element.name;
-          final callForImports = elements.where(
-            (e) => e.type == ElementType.module,
+    final updates = <FileUpdates>[];
+    for (final file in files) {
+      final source = await file.readAsString();
+      final unit = parseString(content: source, throwIfDiagnostics: false).unit;
+      final moduleClass = _findModuleClass(unit);
+      if (moduleClass == null) continue;
+      final body = moduleClass.body;
+      if (body is! BlockClassBody) continue;
+
+      final imports = unit.directives
+          .whereType<ImportDirective>()
+          .map((e) => "import '${e.uri.stringValue ?? ''}';")
+          .toSet();
+      final parts = unit.directives
+          .whereType<PartDirective>()
+          .map((e) => "part '${e.uri.stringValue ?? ''}';")
+          .toSet();
+      final partOf = unit.directives.whereType<PartOfDirective>().firstOrNull;
+
+      for (final type in ElementType.values) {
+        final matching = elements.where((e) => e.type == type).toList();
+        if (matching.isEmpty) continue;
+        final getterName = type.keyword;
+        final listType = _listTypeFor(type);
+        final listLiteral = _findTargetListLiteral(body, getterName);
+        final oldValue = listLiteral?.toSource();
+        final patched = patchModuleSource(source, matching);
+        if (patched != null) {
+          updates.add(
+            FileUpdates(
+              newValue: patched,
+              oldValue: oldValue,
+              imports: imports,
+              parts: parts,
+              partOf: partOf != null
+                  ? "part of '${partOf.uri?.stringValue}'"
+                  : null,
+              fullSourceReplacement: true,
+            ),
           );
-          final source =
-              clazz.firstFragment.enclosingFragment?.source.contents.data;
-          if (callForImports.isNotEmpty && superclass == 'Module') {
-            updates.add(
-              getUpdates(
-                directivesImports,
-                parts,
-                partOf,
-                callForImports,
-                'DiModule',
-                'imports',
-                source ?? '',
-              ),
-            );
-          }
-          final callForControllers = elements.where(
-            (e) => e.type == ElementType.controller,
+        } else {
+          final entries = matching.map((e) => e.name).join(',\n');
+          updates.add(
+            FileUpdates(
+              newValue:
+                  '\n@override\n${getListInEntrypoint(listType, getterName)} [\n  ...super.$getterName,\n  $entries,\n];\n',
+              oldValue: oldValue,
+              imports: imports,
+              parts: parts,
+              partOf: partOf != null
+                  ? "part of '${partOf.uri?.stringValue}'"
+                  : null,
+            ),
           );
-          if (callForControllers.isNotEmpty && superclass == 'Module') {
-            updates.add(
-              getUpdates(
-                directivesImports,
-                parts,
-                partOf,
-                callForControllers,
-                'Object',
-                'controllers',
-                source ?? '',
-              ),
-            );
-          }
-          final callForProviders = elements.where(
-            (e) => e.type == ElementType.provider,
-          );
-          if (callForProviders.isNotEmpty && superclass == 'Module') {
-            updates.add(
-              getUpdates(
-                directivesImports,
-                parts,
-                partOf,
-                callForProviders,
-                'Object',
-                'providers',
-                source ?? '',
-              ),
-            );
-          }
         }
       }
     }
     return updates;
   }
 
-  FileUpdates getUpdates(
-    Iterable<ImportDirective> imports,
-    Iterable<PartDirective> parts,
-    PartOfDirective? partOf,
-    Iterable<GeneratedElement> elements,
-    String type,
-    String getter,
-    String content,
-  ) {
-    final elementsInEntrypoint = getListInEntrypoint(type, getter);
-    final elementsStringified = elements.map((e) => e.name).join(',\n');
-    final getterPattern = RegExp(
-      '(?:@override\\s+)?List<$type>\\s+get\\s+$getter\\s*=>\\s*\\[[\\s\\S]*?\\];',
-      multiLine: true,
-    );
-    final getterMatch = getterPattern.firstMatch(content);
-    final oldValue = getterMatch?.group(0);
-
-    String newValue;
-    if (oldValue == null) {
-      // ignore: leading_newlines_in_multiline_strings
-      newValue = '''
-          
-          @override
-          $elementsInEntrypoint [
-            ...super.$getter,
-            $elementsStringified,
-          ];\n''';
-    } else {
-      final missingElements = elements
-          .where((element) => !oldValue.contains(element.name))
-          .map((element) => element.name)
-          .toList();
-
-      if (missingElements.isEmpty) {
-        newValue = oldValue;
-      } else {
-        final replacedOldValue = oldValue.replaceFirst('];', '');
-        newValue = '''
-
-              $replacedOldValue
-              ${missingElements.join(',\n')},
-            ];\n''';
+  static ClassDeclaration? _findModuleClass(CompilationUnit unit) {
+    for (final declaration in unit.declarations) {
+      if (declaration is ClassDeclaration &&
+          declaration.extendsClause?.superclass.name.lexeme == 'Module') {
+        return declaration;
       }
     }
-    return FileUpdates(
-      newValue: newValue,
-      oldValue: oldValue,
-      imports: imports
-          .map(
-            (e) => "import '${e.uri.stringValue ?? ''}';",
-          )
-          .toSet(),
-      parts: parts
-          .map(
-            (e) => "parts '${e.uri.stringValue ?? ''}';",
-          )
-          .toSet(),
-      partOf: partOf != null ? "part of '${partOf.uri?.stringValue}'" : null,
-    );
+    return null;
   }
+
+  static ListLiteral? _findTargetListLiteral(
+    BlockClassBody body,
+    String getterName,
+  ) {
+    // 1. Prefer an explicit getter override: `List<...> get controllers => [...]`.
+    for (final member in body.members) {
+      if (member is MethodDeclaration &&
+          member.isGetter &&
+          member.name.lexeme == getterName) {
+        final fnBody = member.body;
+        if (fnBody is ExpressionFunctionBody) {
+          final expr = fnBody.expression;
+          if (expr is ListLiteral) return expr;
+        }
+      }
+    }
+    // 2. Otherwise inspect `super(controllers: [...])` in constructors.
+    for (final member in body.members) {
+      if (member is ConstructorDeclaration) {
+        for (final init in member.initializers) {
+          if (init is SuperConstructorInvocation) {
+            for (final arg in init.argumentList.arguments) {
+              if (arg is NamedArgument &&
+                  arg.name.lexeme == getterName &&
+                  arg.argumentExpression is ListLiteral) {
+                return arg.argumentExpression as ListLiteral;
+              }
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  static int _importInsertOffset(
+    CompilationUnit unit,
+    List<ImportDirective> imports,
+  ) {
+    if (imports.isNotEmpty) return imports.last.end;
+    final lib = unit.directives.whereType<LibraryDirective>().firstOrNull;
+    if (lib != null) return lib.end;
+    return 0;
+  }
+
+  static String _listTypeFor(ElementType type) => switch (type) {
+    ElementType.module => 'DiModule',
+    ElementType.controller => 'Object',
+    ElementType.provider => 'Object',
+  };
 }
 
 enum ElementType implements Comparable<ElementType> {
@@ -193,6 +281,7 @@ class FileUpdates {
     required this.parts,
     this.partOf,
     this.oldValue,
+    this.fullSourceReplacement = false,
   });
 
   final String newValue;
@@ -200,6 +289,7 @@ class FileUpdates {
   final Iterable<String> imports;
   final Iterable<String> parts;
   final String? partOf;
+  final bool fullSourceReplacement;
 }
 
 String getListInEntrypoint(String type, String getter) {

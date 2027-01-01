@@ -43,6 +43,17 @@ String escapeHtml(String value) {
   return const HtmlEscape(HtmlEscapeMode.attribute).convert(value);
 }
 
+/// Escapes a JSON string for safe embedding inside an HTML `<script>` block
+/// (preventing `</script>`, `<!--`, and JS line-separator breakouts).
+String escapeJsonForScript(String json) {
+  return json
+      .replaceAll('<', r'\u003c')
+      .replaceAll('>', r'\u003e')
+      .replaceAll('&', r'\u0026')
+      .replaceAll('\u2028', r'\u2028')
+      .replaceAll('\u2029', r'\u2029');
+}
+
 /// Encodes an OpenAPI document map as inline JSON safe for embedding inside an
 /// HTML `<script>` block (preventing `</script>` breakouts and handling
 /// `SecurityRequirementsV3` / `OpenApiObject` instances cleanly).
@@ -55,5 +66,5 @@ String encodeDocumentForScript(OpenAPIDocument<Map<String, dynamic>> document) {
       return object;
     },
   );
-  return encoded.replaceAll('</', r'<\/');
+  return escapeJsonForScript(encoded);
 }

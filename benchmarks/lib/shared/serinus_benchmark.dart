@@ -96,12 +96,40 @@ abstract class SerinusBenchmark {
       '--latency',
       'http://127.0.0.1:3000/'
     ]);
-    Result? result;
-    process.stdout.transform(utf8.decoder).listen((message) {
-      result = _parseWrkResult(message);
-    });
-    await process.exitCode;
-    return result!;
+    final outBuf = StringBuffer();
+    await Future.wait([
+      process.stdout.transform(utf8.decoder).forEach(outBuf.write),
+      process.stderr.drain<void>(),
+      process.exitCode,
+    ]);
+    return _parseWrkResult(outBuf.toString());
+  }
+
+  /// Parses a wrk latency token (`us`, `ms`, `s`, `m`) into milliseconds.
+  static double _parseWrkLatencyMs(String raw) {
+    final match = RegExp(r'^([0-9]+(?:\.[0-9]+)?)(us|ms|s|m)?$').firstMatch(raw.trim());
+    if (match == null) return 0.0;
+    final val = double.tryParse(match.group(1)!) ?? 0.0;
+    return switch (match.group(2)) {
+      'us' => val / 1000.0,
+      'ms' => val,
+      's' => val * 1000.0,
+      'm' => val * 60000.0,
+      _ => val,
+    };
+  }
+
+  /// Parses a wrk count/rate token (`k`, `M`, `G`) into a plain number.
+  static double _parseWrkScaledCount(String raw) {
+    final match = RegExp(r'^([0-9]+(?:\.[0-9]+)?)([kMG])?$').firstMatch(raw.trim());
+    if (match == null) return 0.0;
+    final val = double.tryParse(match.group(1)!) ?? 0.0;
+    return switch (match.group(2)) {
+      'k' => val * 1000.0,
+      'M' => val * 1000000.0,
+      'G' => val * 1000000000.0,
+      _ => val,
+    };
   }
 
   Result _parseWrkResult(String stdout) {
@@ -115,29 +143,25 @@ abstract class SerinusBenchmark {
           .toList();
       if (segments.isNotEmpty) {
         final segment = segments[0];
-        if (segment.contains('Requests/sec:')) {
-          result.rps = double.parse(segments[1]);
+        if (segment.contains('Requests/sec:') && segments.length >= 2) {
+          result.rps = double.tryParse(segments[1]) ?? result.rps;
         }
-        if (segment.contains('Transfer/sec:')) {
+        if (segment.contains('Transfer/sec:') && segments.length >= 2) {
           result.transferRate = segments[1];
         }
-        if (segment == 'Latency' && segments[1] != 'Distribution') {
-          result.avgLatency =
-              double.parse(segments[1].replaceAll(RegExp(r'[A-Za-z]+'), ''));
-          result.stdevLatency =
-              double.parse(segments[2].replaceAll(RegExp(r'[A-Za-z]+'), ''));
-          result.maxLatency =
-              double.parse(segments[3].replaceAll(RegExp(r'[A-Za-z]+'), ''));
-          result.stdevPerc = double.parse(segments[4].replaceAll('%', ''));
+        if (segment == 'Latency' &&
+            segments.length >= 5 &&
+            segments[1] != 'Distribution') {
+          result.avgLatency = _parseWrkLatencyMs(segments[1]);
+          result.stdevLatency = _parseWrkLatencyMs(segments[2]);
+          result.maxLatency = _parseWrkLatencyMs(segments[3]);
+          result.stdevPerc = double.tryParse(segments[4].replaceAll('%', '')) ?? 0.0;
         }
-        if (segment == 'Req/Sec') {
-          result.rpsAvg =
-              double.parse(segments[1].replaceAll(RegExp(r'[A-Za-z]+'), ''));
-          result.rpdStdev =
-              double.parse(segments[2].replaceAll(RegExp(r'[A-Za-z]+'), ''));
-          result.rpsMax =
-              double.parse(segments[3].replaceAll(RegExp(r'[A-Za-z]+'), ''));
-          result.rpsPerc = double.parse(segments[4].replaceAll('%', ''));
+        if (segment == 'Req/Sec' && segments.length >= 5) {
+          result.rpsAvg = _parseWrkScaledCount(segments[1]);
+          result.rpdStdev = _parseWrkScaledCount(segments[2]);
+          result.rpsMax = _parseWrkScaledCount(segments[3]);
+          result.rpsPerc = double.tryParse(segments[4].replaceAll('%', '')) ?? 0.0;
         }
       }
     }

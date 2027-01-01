@@ -11,24 +11,29 @@ final class FileTemplateLoader implements TemplateLoader {
   final String directory;
   final String? extension;
   final bool cache;
+  final int maxCacheEntries;
 
   final Map<String, String> _cache = {};
   String? _canonicalRoot;
 
-  FileTemplateLoader(this.directory, {String? extension, this.cache = true})
-    : extension = _normalizeExtension(extension);
+  FileTemplateLoader(
+    this.directory, {
+    String? extension,
+    this.cache = true,
+    this.maxCacheEntries = 512,
+  }) : extension = _normalizeExtension(extension);
 
   static String? _normalizeExtension(String? ext) {
     if (ext == null || ext.isEmpty) return null;
     return ext.startsWith('.') ? ext : '.$ext';
   }
 
-  String _resolveRoot() {
+  Future<String> _resolveRoot() async {
     final cached = _canonicalRoot;
     if (cached != null) return cached;
     final dir = io.Directory(directory);
-    final resolved = dir.existsSync()
-        ? dir.resolveSymbolicLinksSync()
+    final resolved = await dir.exists()
+        ? await dir.resolveSymbolicLinks()
         : dir.absolute.path;
     final normalized = _normalizeSeparators(resolved);
     return _canonicalRoot = normalized.endsWith('/')
@@ -36,7 +41,22 @@ final class FileTemplateLoader implements TemplateLoader {
         : normalized;
   }
 
-  static String _normalizeSeparators(String path) => path.replaceAll('\\', '/');
+  static String _normalizeSeparators(String path) {
+    var s = path.replaceAll('\\', '/');
+    if (s.startsWith('//?/')) {
+      s = s.substring(4);
+    }
+    return s;
+  }
+
+  static bool _isWithinRoot(String canonicalFile, String canonicalRoot) {
+    if (io.Platform.isWindows) {
+      return canonicalFile.toLowerCase().startsWith(
+        '${canonicalRoot.toLowerCase()}/',
+      );
+    }
+    return canonicalFile.startsWith('$canonicalRoot/');
+  }
 
   String? _resolveSafeRelativePath(String rawName) {
     if (rawName.isEmpty || rawName.contains('\u0000')) return null;
@@ -76,7 +96,7 @@ final class FileTemplateLoader implements TemplateLoader {
       if (hit != null) return hit;
     }
 
-    final root = _resolveRoot();
+    final root = await _resolveRoot();
     final file = io.File('$root/$relative');
     if (!await file.exists()) return null;
 
@@ -84,12 +104,15 @@ final class FileTemplateLoader implements TemplateLoader {
     final canonicalFile = _normalizeSeparators(
       await file.resolveSymbolicLinks(),
     );
-    if (!canonicalFile.startsWith('$root/')) {
+    if (!_isWithinRoot(canonicalFile, root)) {
       return null;
     }
 
     final contents = await file.readAsString();
-    if (cache) {
+    if (cache && maxCacheEntries > 0) {
+      if (!_cache.containsKey(relative) && _cache.length >= maxCacheEntries) {
+        _cache.remove(_cache.keys.first);
+      }
       _cache[relative] = contents;
     }
     return contents;

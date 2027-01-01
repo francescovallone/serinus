@@ -356,6 +356,59 @@ void main() {
       expect(scope.read<_SharedCounter>().id, 1);
       await container.dispose();
     });
+
+    test('concurrent Future.wait readAsync on acyclic diamond does not throw false cycle', () async {
+      final root = DiModule(
+        providers: [
+          provideAsync<String>((_) async {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            return 'leaf-D';
+          }, token: const Token<String>('D')),
+          provideAsync<String>((ref) async {
+            final d = await ref.readKeyAsync(const Token<String>('D'));
+            return 'B:$d';
+          }, token: const Token<String>('B')),
+          provideAsync<String>((ref) async {
+            final d = await ref.readKeyAsync(const Token<String>('D'));
+            return 'C:$d';
+          }, token: const Token<String>('C')),
+          provideAsync<String>((ref) async {
+            final results = await Future.wait([
+              ref.readKeyAsync(const Token<String>('B')),
+              ref.readKeyAsync(const Token<String>('C')),
+            ]);
+            return results.join('+');
+          }, token: const Token<String>('A')),
+        ],
+      );
+      final container = DiContainer();
+      final scope = await container.initialize(root);
+      addTearDown(container.dispose);
+
+      expect(
+        await scope.readKeyAsync(const Token<String>('A')),
+        'B:leaf-D+C:leaf-D',
+      );
+    });
+
+    test('provideAlias to a singleton populates tryReadInitializedSingleton fast path', () async {
+      final root = DiModule(
+        providers: [
+          provide(_ZoneInjectedRepo.new),
+          provideValue('dsn://fast', token: const Token<String>('dsn')),
+          provideAlias<UserRepo, _ZoneInjectedRepo>(),
+        ],
+      );
+      final container = DiContainer();
+      final scope = await container.initialize(root);
+      addTearDown(container.dispose);
+
+      final (found, value) = scope.tryReadInitializedSingleton<UserRepo>(
+        const TypeToken<UserRepo>(),
+      );
+      expect(found, isTrue);
+      expect(value, same(scope.read<_ZoneInjectedRepo>()));
+    });
   });
 }
 

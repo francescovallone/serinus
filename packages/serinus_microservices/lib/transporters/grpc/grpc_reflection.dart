@@ -288,7 +288,13 @@ final class GrpcReflectionService extends grpc.Service {
           );
         }
       } else if (req.fileContainingSymbol != null) {
-        final fd = _fileDescriptorsBySymbol[req.fileContainingSymbol!];
+        final rawSym = req.fileContainingSymbol!;
+        final normalizedSym = rawSym.startsWith('.')
+            ? rawSym.substring(1)
+            : rawSym;
+        final fd =
+            _fileDescriptorsBySymbol[rawSym] ??
+            _fileDescriptorsBySymbol[normalizedSym];
         if (fd != null) {
           yield ServerReflectionResponse(
             validHost: req.host,
@@ -343,6 +349,10 @@ final class GrpcReflectionClient extends grpc.Client {
       options: options,
     ).toList();
     if (responses.isEmpty) return const [];
+    final err = responses.first.error;
+    if (err != null) {
+      throw grpc.GrpcError.custom(err.code, err.message);
+    }
     return responses.first.services ?? const [];
   }
 }

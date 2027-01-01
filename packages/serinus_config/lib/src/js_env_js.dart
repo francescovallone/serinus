@@ -14,13 +14,13 @@ final class JsEnvConfigSource implements ConfigSource {
   final JSObject env;
   final String? prefix;
   final bool stripPrefix;
-  final ConfigValueConverter _converter;
+  final ConfigValueConverter converter;
 
   const JsEnvConfigSource(
     this.env, {
     this.prefix,
     this.stripPrefix = false,
-    this._converter = const ConfigValueConverter(),
+    this.converter = const ConfigValueConverter(),
   });
 
   @override
@@ -36,12 +36,12 @@ final class JsEnvConfigSource implements ConfigSource {
       if (value == null || value.isUndefinedOrNull) {
         continue;
       } else if (value.isA<JSString>()) {
-        dartValue = _converter.convertValue((value as JSString).toDart);
+        dartValue = converter.convertValue((value as JSString).toDart);
       } else if (value.isA<JSBoolean>()) {
         dartValue = (value as JSBoolean).toDart;
       } else if (value.isA<JSNumber>()) {
         final d = (value as JSNumber).toDartDouble;
-        dartValue = d == d.truncateToDouble() ? d.toInt() : d;
+        dartValue = d.isFinite && d == d.truncateToDouble() ? d.toInt() : d;
       } else {
         // Skip non-primitive bindings (e.g. KV/R2/D1 handles).
         continue;

@@ -11,7 +11,7 @@ import 'package:serinus_cli/src/commands/generate/generate_models/generate_model
 import 'package:serinus_cli/src/commands/generate/generator/generator.dart';
 import 'package:serinus_cli/src/commands/generate/recase.dart';
 
-final RegExp _identifierRegExp = RegExp('[a-z]*');
+final RegExp _identifierRegExp = RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$');
 
 /// {@template generate_command}
 ///
@@ -117,15 +117,13 @@ The item name cannot be a flag. The correct usage is:
   }
 
   ReCase get _item {
-    if (argResults.arguments.isEmpty) {
-      throw UsageException(
-        'The item name cannot be null.',
-        usage,
-      );
-    }
-    final item = argResults.arguments.first;
+    final rawName = argResults.options.contains('name')
+        ? argResults['name'] as String?
+        : null;
+    final item = rawName ??
+        (argResults.rest.isNotEmpty ? argResults.rest.first : null);
     _validateItemName(item);
-    return ReCase(item.replaceAll('name=', '').replaceAll('n=', ''));
+    return ReCase(item!);
   }
 
   @override
@@ -148,6 +146,11 @@ class _GenerateController extends GenerateItemCommand {
         'force',
         abbr: 'f',
         help: 'Force the generation of the $name even if it already exists.',
+      )
+      ..addFlag(
+        'dry-run',
+        negatable: false,
+        help: 'Preview files that would be created or modified without writing.',
       );
   }
 
@@ -159,6 +162,7 @@ class _GenerateController extends GenerateItemCommand {
       logger,
       analyzer,
       overwrite: argResults['force'] as bool,
+      dryRun: argResults['dry-run'] as bool,
     );
     return ExitCode.success.code;
   }
@@ -180,6 +184,11 @@ class _GenerateModule extends GenerateItemCommand {
         'force',
         abbr: 'f',
         help: 'Force the generation of the $name even if it already exists.',
+      )
+      ..addFlag(
+        'dry-run',
+        negatable: false,
+        help: 'Preview files that would be created or modified without writing.',
       );
   }
 
@@ -191,6 +200,7 @@ class _GenerateModule extends GenerateItemCommand {
       logger,
       analyzer,
       overwrite: argResults['force'] as bool,
+      dryRun: argResults['dry-run'] as bool,
     );
     return ExitCode.success.code;
   }
@@ -212,31 +222,41 @@ class _GenerateResource extends GenerateItemCommand {
         'force',
         abbr: 'f',
         help: 'Force the generation of the $name even if it already exists.',
+      )
+      ..addFlag(
+        'dry-run',
+        negatable: false,
+        help: 'Preview files that would be created or modified without writing.',
       );
   }
 
   @override
   Future<int> run() async {
+    final overwrite = argResults['force'] as bool;
+    final dryRun = argResults['dry-run'] as bool;
     await generateItem(
       'module',
       _item,
       logger,
       analyzer,
-      overwrite: argResults['force'] as bool,
+      overwrite: overwrite,
+      dryRun: dryRun,
     );
     await generateItem(
       'provider',
       _item,
       logger,
       analyzer,
-      overwrite: argResults['force'] as bool,
+      overwrite: overwrite,
+      dryRun: dryRun,
     );
     await generateItem(
       'controller',
       _item,
       logger,
       analyzer,
-      overwrite: argResults['force'] as bool,
+      overwrite: overwrite,
+      dryRun: dryRun,
     );
     return ExitCode.success.code;
   }
@@ -258,6 +278,11 @@ class _GenerateProvider extends GenerateItemCommand {
         'force',
         abbr: 'f',
         help: 'Force the generation of the $name even if it already exists.',
+      )
+      ..addFlag(
+        'dry-run',
+        negatable: false,
+        help: 'Preview files that would be created or modified without writing.',
       );
   }
 
@@ -269,6 +294,7 @@ class _GenerateProvider extends GenerateItemCommand {
       logger,
       analyzer,
       overwrite: argResults['force'] as bool,
+      dryRun: argResults['dry-run'] as bool,
     );
     return ExitCode.success.code;
   }
@@ -280,6 +306,7 @@ Future<void> generateItem(
   Logger? logger,
   SerinusAnalyzer analyzer, {
   bool overwrite = false,
+  bool dryRun = false,
 }) async {
   final outputDirectory = Directory(
     path.join(Directory.current.path, 'lib'),
@@ -290,10 +317,11 @@ Future<void> generateItem(
   final getEntrypointProgress = logger?.progress(
     'Get Application entrypoint...',
   );
+  final pascalName = name.getCapitalizeCase(separator: '');
   final fileLists = outputDirectory.listSync(recursive: true);
   final searchKeyword = type == 'module'
       ? 'serinus.createApplication'
-      : 'class ${name.getSentenceCase()}Module';
+      : 'class ${pascalName}Module';
   File? entrypointFile;
   String? entrypointClass;
   for (final file in fileLists) {
@@ -305,18 +333,22 @@ Future<void> generateItem(
       entrypointFile = File(file.path);
       if (type == 'module') {
         final classIndex = fileContent.indexOf('entrypoint:');
-        final classEndIndex = fileContent.indexOf('(', classIndex);
-        entrypointClass = fileContent
-            .substring(
-              classIndex + 11,
-              classEndIndex,
-            )
-            .trim();
+        if (classIndex != -1) {
+          final classEndIndex = fileContent.indexOf('(', classIndex);
+          if (classEndIndex != -1) {
+            entrypointClass = fileContent
+                .substring(
+                  classIndex + 11,
+                  classEndIndex,
+                )
+                .trim();
+          }
+        }
       }
       break;
     }
   }
-  if (type == 'module') {
+  if (type == 'module' && entrypointClass != null) {
     for (final file in fileLists) {
       if (!file.path.endsWith('.dart')) {
         continue;
@@ -347,37 +379,41 @@ Future<void> generateItem(
       final moduleResult = await generator.generateModule(
         GeneratedElement(
           type: ElementType.module,
-          name: '${name.getSentenceCase(separator: '')}Module()',
+          name: '${pascalName}Module()',
         ),
         overwrite: overwrite,
+        dryRun: dryRun,
       );
       result = moduleResult;
     case 'controller':
       final controllerResult = await generator.generateController(
         GeneratedElement(
           type: ElementType.controller,
-          name: '${name.getSentenceCase(separator: '')}Controller.new',
+          name: '${pascalName}Controller.new',
         ),
         overwrite: overwrite,
+        dryRun: dryRun,
       );
       result = controllerResult.generated;
     case 'provider':
       final providerResult = await generator.generateProvider(
         GeneratedElement(
           type: ElementType.provider,
-          name: 'provide(${name.getSentenceCase(separator: '')}Provider.new)',
+          name: 'provide(${pascalName}Provider.new)',
         ),
         overwrite: overwrite,
+        dryRun: dryRun,
       );
       result = providerResult.generated;
   }
   if (result) {
+    final suffix = dryRun ? ' (dry-run, no files written)' : '';
     progress?.complete(
-      '${name.getSentenceCase(separator: '')} $type generated successfully',
+      '$pascalName $type generated successfully$suffix',
     );
   } else {
     progress?.fail(
-      '${name.getSentenceCase(separator: '')} $type already exists. Use --force to overwrite.',
+      '$pascalName $type already exists. Use --force to overwrite.',
     );
   }
 }

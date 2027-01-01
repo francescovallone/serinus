@@ -163,9 +163,30 @@ final class ConsoleLogger implements Logger {
     }
   }
 
-  String _encodeJson(Object? value) => jsonCodec != null
-      ? utf8.decode(encodeJsonUtf8(value, codec: jsonCodec))
-      : jsonEncode(value);
+  static Object? _sanitizeJsonValue(Object? value, [int depth = 0]) {
+    if (value == null || value is String || value is bool) return value;
+    if (value is num) return value.isFinite ? value : value.toString();
+    if (depth > 32) return value.toString();
+    if (value is Map) {
+      return {
+        for (final entry in value.entries)
+          entry.key.toString(): _sanitizeJsonValue(entry.value, depth + 1),
+      };
+    }
+    if (value is Iterable) {
+      return [for (final item in value) _sanitizeJsonValue(item, depth + 1)];
+    }
+    return value.toString();
+  }
+
+  String _encodeJson(Object? value) {
+    if (jsonCodec != null) {
+      return utf8.decode(
+        encodeJsonUtf8(_sanitizeJsonValue(value), codec: jsonCodec),
+      );
+    }
+    return jsonEncode(value, toEncodable: (Object? o) => o.toString());
+  }
 
   @override
   void debug(String message, {Map<String, Object?> fields = const {}}) =>

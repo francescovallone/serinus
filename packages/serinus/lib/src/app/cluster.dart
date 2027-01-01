@@ -68,13 +68,15 @@ final class SerinusCluster {
   final List<_WorkerHandle> _workers;
   final int port;
   final String host;
+  final void Function() _markClosing;
   bool _closed = false;
 
   SerinusCluster._({
     required this._workers,
     required this.host,
     required this.port,
-  });
+    required void Function() markClosing,
+  }) : _markClosing = markClosing;
 
   int get workerCount => _workers.length;
   bool get isClosed => _closed;
@@ -86,29 +88,40 @@ final class SerinusCluster {
   }) async {
     if (_closed) return;
     _closed = true;
+    _markClosing();
 
     await Future.wait(_workers.map((w) => w.shutdown(drainTimeout)));
   }
 }
 
 final class _WorkerHandle {
-  final Isolate isolate;
-  final SendPort controlPort;
-  final Completer<void> exited;
+  final int workerId;
+  Isolate isolate;
+  SendPort controlPort;
+  Completer<void> exited;
+  StreamSubscription<Object?> errorSub;
+  ReceivePort errorPort;
 
   _WorkerHandle({
+    required this.workerId,
     required this.isolate,
     required this.controlPort,
     required this.exited,
+    required this.errorSub,
+    required this.errorPort,
   });
 
   Future<void> shutdown(Duration drainTimeout) async {
-    controlPort.send(drainTimeout.inMilliseconds);
-    try {
-      await exited.future.timeout(drainTimeout + const Duration(seconds: 5));
-    } on TimeoutException {
-      isolate.kill(priority: Isolate.immediate);
+    if (!exited.isCompleted) {
+      controlPort.send(drainTimeout.inMilliseconds);
+      try {
+        await exited.future.timeout(drainTimeout + const Duration(seconds: 5));
+      } on TimeoutException {
+        isolate.kill(priority: Isolate.immediate);
+      }
     }
+    await errorSub.cancel();
+    errorPort.close();
   }
 }
 
@@ -118,12 +131,20 @@ final class _WorkerHandle {
 /// Each worker runs [builder] in its own isolated heap (with zero shared
 /// mutable static state!) and coordinates graceful drain shutdown via
 /// [SerinusCluster.close].
+///
+/// Pass [onWorkerExit], [onWorkerError], and [restartOnCrash] (bounded by
+/// [maxRestartsPerWorker]) for production worker supervision.
 Future<SerinusCluster> serveCluster<TConfig>(
   ClusterAppBuilder<TConfig> builder, {
   required TConfig config,
   int? isolates,
   String host = '127.0.0.1',
   int port = 3000,
+  void Function(int workerId)? onWorkerExit,
+  void Function(int workerId, Object error, StackTrace? stackTrace)?
+  onWorkerError,
+  bool restartOnCrash = false,
+  int maxRestartsPerWorker = 5,
 }) async {
   final count = isolates ?? io.Platform.numberOfProcessors;
   if (count < 1) {
@@ -131,11 +152,53 @@ Future<SerinusCluster> serveCluster<TConfig>(
   }
 
   final workers = <_WorkerHandle>[];
+  final restartCounts = <int, int>{};
   var resolvedPort = port;
+  var closing = false;
+
+  void attachSupervision(_WorkerHandle handle) {
+    unawaited(
+      handle.exited.future.then((_) async {
+        onWorkerExit?.call(handle.workerId);
+        if (closing || !restartOnCrash) return;
+        final restarts = restartCounts[handle.workerId] ?? 0;
+        if (restarts >= maxRestartsPerWorker) return;
+        restartCounts[handle.workerId] = restarts + 1;
+        try {
+          await handle.errorSub.cancel();
+          handle.errorPort.close();
+          final (respawned, _) = await _spawnWorker<TConfig>(
+            builder: builder,
+            config: ClusterWorkerConfig<TConfig>(
+              workerId: handle.workerId,
+              totalWorkers: count,
+              host: host,
+              port: resolvedPort,
+              data: config,
+            ),
+            onWorkerError: onWorkerError,
+          );
+          if (closing) {
+            await respawned.shutdown(const Duration(seconds: 5));
+            return;
+          }
+          handle
+            ..isolate = respawned.isolate
+            ..controlPort = respawned.controlPort
+            ..exited = respawned.exited
+            ..errorSub = respawned.errorSub
+            ..errorPort = respawned.errorPort;
+          attachSupervision(handle);
+        } catch (err, st) {
+          onWorkerError?.call(handle.workerId, err, st);
+        }
+      }),
+    );
+  }
 
   try {
     for (var i = 0; i < count; i++) {
-      final worker = await _spawnWorker<TConfig>(
+      final (worker, boundPort) = await _spawnWorker<TConfig>(
         builder: builder,
         config: ClusterWorkerConfig<TConfig>(
           workerId: i,
@@ -144,46 +207,76 @@ Future<SerinusCluster> serveCluster<TConfig>(
           port: resolvedPort,
           data: config,
         ),
+        onWorkerError: onWorkerError,
       );
       if (i == 0 && resolvedPort == 0) {
-        resolvedPort = worker.$2;
+        resolvedPort = boundPort;
       }
-      workers.add(worker.$1);
+      workers.add(worker);
     }
   } catch (_) {
+    closing = true;
     await Future.wait(
       workers.map((w) => w.shutdown(const Duration(seconds: 5))),
     );
     rethrow;
   }
 
-  return SerinusCluster._(workers: workers, host: host, port: resolvedPort);
+  for (final worker in workers) {
+    attachSupervision(worker);
+  }
+
+  return SerinusCluster._(
+    workers: workers,
+    host: host,
+    port: resolvedPort,
+    markClosing: () => closing = true,
+  );
 }
 
 Future<(_WorkerHandle, int)> _spawnWorker<TConfig>({
   required ClusterAppBuilder<TConfig> builder,
   required ClusterWorkerConfig<TConfig> config,
+  void Function(int workerId, Object error, StackTrace? stackTrace)?
+  onWorkerError,
 }) async {
   final readyPort = ReceivePort();
   final exitPort = ReceivePort();
+  final errorPort = ReceivePort();
   final exited = Completer<void>();
 
   final exitSub = exitPort.listen((_) {
     if (!exited.isCompleted) exited.complete();
   });
+  final errorSub = errorPort.listen((Object? message) {
+    if (onWorkerError == null) return;
+    if (message is List && message.isNotEmpty) {
+      final Object err = (message[0] as Object?) ?? 'Unknown worker error';
+      final rawSt = message.length > 1 ? message[1] : null;
+      final st = rawSt is String && rawSt.isNotEmpty
+          ? StackTrace.fromString(rawSt)
+          : null;
+      onWorkerError(config.workerId, err, st);
+    } else if (message != null) {
+      onWorkerError(config.workerId, message, null);
+    }
+  });
 
-  final isolate = await Isolate.spawn<_WorkerBootstrapMessage<TConfig>>(
-    _workerEntryPoint<TConfig>,
-    _WorkerBootstrapMessage<TConfig>(
-      builder: builder,
-      config: config,
-      readyPort: readyPort.sendPort,
-    ),
-    onExit: exitPort.sendPort,
-    debugName: 'serinus-worker-${config.workerId}',
-  );
-
+  Isolate? isolate;
   try {
+    isolate = await Isolate.spawn<_WorkerBootstrapMessage<TConfig>>(
+      _workerEntryPoint<TConfig>,
+      _WorkerBootstrapMessage<TConfig>(
+        builder: builder,
+        config: config,
+        readyPort: readyPort.sendPort,
+      ),
+      onExit: exitPort.sendPort,
+      onError: errorPort.sendPort,
+      errorsAreFatal: true,
+      debugName: 'serinus-worker-${config.workerId}',
+    );
+
     final first = await Future.any<Object?>([
       readyPort.first,
       exited.future.then<Object?>(
@@ -199,13 +292,18 @@ Future<(_WorkerHandle, int)> _spawnWorker<TConfig>({
         exited.future.whenComplete(() {
           exitSub.cancel();
           exitPort.close();
+          errorSub.cancel();
+          errorPort.close();
         }),
       );
       return (
         _WorkerHandle(
+          workerId: config.workerId,
           isolate: isolate,
           controlPort: first.controlPort,
           exited: exited,
+          errorSub: errorSub,
+          errorPort: errorPort,
         ),
         first.boundPort,
       );
@@ -220,7 +318,9 @@ Future<(_WorkerHandle, int)> _spawnWorker<TConfig>({
     readyPort.close();
     await exitSub.cancel();
     exitPort.close();
-    isolate.kill(priority: Isolate.immediate);
+    await errorSub.cancel();
+    errorPort.close();
+    isolate?.kill(priority: Isolate.immediate);
     rethrow;
   }
 }

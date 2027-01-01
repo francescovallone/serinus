@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:serinus/serinus.dart';
 
+import '../../src/correlated_client.dart';
 import '../../src/framing.dart';
 import '../../src/trace_propagation.dart';
 
@@ -37,33 +38,68 @@ final class TcpClientOptions {
 }
 
 /// NDJSON-framed TCP [TransportClient] for Serinus v3 microservices.
-final class TcpClient extends TransportClient {
+final class TcpClient extends CorrelatedPacketClient {
   final TcpClientOptions options;
   final NdjsonFramer _framer;
   final Logger _logger;
-  final TraceHeadersProvider? traceHeadersProvider;
-  final Map<String, Completer<ResponsePacket>> _pendingRequests = {};
 
   Socket? _socket;
   StreamSubscription<Map<String, Object?>>? _readSub;
+  Future<void>? _connectFuture;
+  bool _closed = false;
 
   TcpClient(
     this.options, {
     Logger? logger,
-    this.traceHeadersProvider,
+    TraceHeadersProvider? traceHeadersProvider,
   }) : _framer = NdjsonFramer(maxFrameBytes: options.maxFrameBytes),
-       _logger = logger ?? const NoopLogger(name: 'TcpClient');
+       _logger = logger ?? const NoopLogger(name: 'TcpClient'),
+       super(
+         requestTimeout: options.requestTimeout,
+         traceHeadersProvider: traceHeadersProvider,
+       );
+
+  @override
+  String get transportLabel => 'TCP';
 
   /// Whether the client has an active TCP connection.
   bool get isConnected => _socket != null;
 
   @override
-  Future<void> connect() async {
-    if (_socket != null) return;
+  Future<void> connect() {
+    if (_closed) {
+      return Future<void>.error(StateError('TcpClient has been closed.'));
+    }
+    if (_socket != null) return Future<void>.value();
+    final inFlight = _connectFuture;
+    if (inFlight != null) return inFlight;
+
+    final future = _doConnect();
+    _connectFuture = future;
+    return future.whenComplete(() {
+      if (identical(_connectFuture, future)) {
+        _connectFuture = null;
+      }
+    });
+  }
+
+  Future<void> _doConnect() async {
     Object? lastError;
     for (var attempt = 0; attempt <= options.maxConnectRetries; attempt++) {
+      if (_closed) {
+        throw StateError('TcpClient closed while connecting.');
+      }
       try {
-        final socket = await Socket.connect(options.host, options.port);
+        final socket = await Socket.connect(
+          options.host,
+          options.port,
+          timeout: options.requestTimeout,
+        );
+        if (_closed) {
+          socket.destroy();
+          throw StateError('TcpClient closed while connecting.');
+        }
+        unawaited(socket.done.catchError((Object _) {}));
         _socket = socket;
         _readSub = _framer
             .decodeStream(socket)
@@ -75,10 +111,14 @@ final class TcpClient extends TransportClient {
             );
         return;
       } catch (e) {
+        if (_closed) {
+          throw StateError('TcpClient closed while connecting.');
+        }
         lastError = e;
         if (attempt < options.maxConnectRetries) {
+          final shift = attempt > 16 ? 16 : attempt;
           final delay = Duration(
-            milliseconds: options.retryBaseDelay.inMilliseconds * (1 << attempt),
+            milliseconds: options.retryBaseDelay.inMilliseconds * (1 << shift),
           );
           _logger.warning(
             'TCP connect attempt ${attempt + 1} failed, retrying in ${delay.inMilliseconds}ms',
@@ -94,36 +134,27 @@ final class TcpClient extends TransportClient {
   }
 
   void _onFrame(Map<String, Object?> json) {
-    final response = ResponsePacket.fromJson(json);
-    final id = response.id;
-    if (id == null) return;
-    final completer = _pendingRequests.remove(id);
-    if (completer != null && !completer.isCompleted) {
-      completer.complete(response);
+    final ResponsePacket response;
+    try {
+      response = ResponsePacket.fromJson(json);
+    } catch (error) {
+      _logger.warning('Ignoring malformed TCP RPC response frame', error: error);
+      return;
     }
+    handleResponsePacket(response);
   }
 
   void _onDisconnectError(Object error, StackTrace stackTrace) {
-    _failAllPending(error, stackTrace);
+    failAllPending(error, stackTrace);
     _cleanupSocket();
   }
 
   void _onDisconnect() {
-    _failAllPending(
+    failAllPending(
       StateError('TCP connection closed before response was received.'),
       StackTrace.current,
     );
     _cleanupSocket();
-  }
-
-  void _failAllPending(Object error, StackTrace stackTrace) {
-    final pending = _pendingRequests.values.toList();
-    _pendingRequests.clear();
-    for (final completer in pending) {
-      if (!completer.isCompleted) {
-        completer.completeError(error, stackTrace);
-      }
-    }
   }
 
   void _cleanupSocket() {
@@ -135,51 +166,34 @@ final class TcpClient extends TransportClient {
   }
 
   @override
-  Future<ResponsePacket> send(RequestPacket packet) async {
+  Future<void> ensureConnected() async {
     if (_socket == null) {
       await connect();
     }
-    final traced = withTraceHeadersForRequest(packet, traceHeadersProvider);
-    final id = traced.id;
-    if (id == null || id.isEmpty) {
-      throw ArgumentError.value(packet, 'packet', 'RequestPacket must have a non-empty id.');
-    }
-    if (_pendingRequests.containsKey(id)) {
-      throw StateError('Duplicate in-flight request id "$id".');
-    }
-    final completer = Completer<ResponsePacket>();
-    _pendingRequests[id] = completer;
-
-    try {
-      _socket!.add(_framer.encode(traced.toJson()));
-    } catch (e, st) {
-      _pendingRequests.remove(id);
-      Error.throwWithStackTrace(e, st);
-    }
-
-    return completer.future.timeout(
-      options.requestTimeout,
-      onTimeout: () {
-        _pendingRequests.remove(id);
-        throw TimeoutException(
-          'TCP RPC request "${traced.pattern}" (id: $id) timed out after ${options.requestTimeout}.',
-        );
-      },
-    );
   }
 
   @override
-  Future<void> emit(EventPacket packet) async {
-    if (_socket == null) {
-      await connect();
+  void writeRequestPacket(RequestPacket packet) {
+    final socket = _socket;
+    if (socket == null) {
+      throw StateError('TCP connection closed before sending request.');
     }
-    final traced = withTraceHeadersForEvent(packet, traceHeadersProvider);
-    _socket!.add(_framer.encode(traced.toJson()));
+    socket.add(_framer.encode(packet.toJson()));
+  }
+
+  @override
+  void writeEventPacket(EventPacket packet) {
+    final socket = _socket;
+    if (socket == null) {
+      throw StateError('TCP connection closed before emitting event.');
+    }
+    socket.add(_framer.encode(packet.toJson()));
   }
 
   @override
   Future<void> close() async {
-    _failAllPending(
+    _closed = true;
+    failAllPending(
       StateError('TcpClient closed while request was in flight.'),
       StackTrace.current,
     );

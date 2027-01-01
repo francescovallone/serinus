@@ -26,7 +26,16 @@ final class ConfigValues {
   const ConfigValues(this._values);
 
   /// Reads a required validated field by [key].
-  T require<T>(String key) => _values[key] as T;
+  T require<T>(String key) {
+    if (!_values.containsKey(key)) {
+      throw ConfigException('Required validated config field "$key" not found.');
+    }
+    final value = _values[key];
+    if (value is T) return value;
+    throw ConfigException(
+      'Config field "$key" has invalid type. Expected $T, found ${value.runtimeType}.',
+    );
+  }
 
   /// Reads an optional validated field by [key].
   T? optional<T>(String key) => _values[key] as T?;
@@ -41,12 +50,19 @@ final class ConfigField<T> {
   final String key;
   final bool required;
   final T? defaultValue;
+  final bool allowEmpty;
+
+  /// Marks sensitive fields (e.g. API keys, passwords, JWT secrets) so
+  /// validation errors never echo raw values.
+  final bool isSecret;
   final (T?, String?) Function(Object raw) _parse;
 
   const ConfigField._({
     required this.key,
     required this.required,
     this.defaultValue,
+    this.allowEmpty = false,
+    this.isSecret = false,
     required this._parse,
   });
 
@@ -55,6 +71,7 @@ final class ConfigField<T> {
     String key, {
     bool required = true,
     String? defaultValue,
+    bool allowEmpty = false,
     int? minLength,
     int? maxLength,
     RegExp? pattern,
@@ -63,7 +80,11 @@ final class ConfigField<T> {
     key: key,
     required: required && defaultValue == null,
     defaultValue: defaultValue,
+    allowEmpty: allowEmpty,
     parse: (raw) {
+      if (raw is Map || raw is List) {
+        return (null, 'expected a string');
+      }
       final value = raw.toString();
       if (minLength != null && value.length < minLength) {
         return (null, 'must be at least $minLength characters');
@@ -188,6 +209,170 @@ final class ConfigField<T> {
     },
   );
 
+  /// Secret string configuration field (e.g. passwords, signing keys, API
+  /// tokens) whose validation errors never expose raw values or secret patterns.
+  static ConfigField<String> secret(
+    String key, {
+    bool required = true,
+    String? defaultValue,
+    int? minLength,
+    int? maxLength,
+    RegExp? pattern,
+  }) => ConfigField<String>._(
+    key: key,
+    required: required && defaultValue == null,
+    defaultValue: defaultValue,
+    isSecret: true,
+    parse: (raw) {
+      if (raw is Map || raw is List) {
+        return (null, 'expected a secret string');
+      }
+      final value = raw.toString();
+      if (minLength != null && value.length < minLength) {
+        return (null, 'must be at least $minLength characters');
+      }
+      if (maxLength != null && value.length > maxLength) {
+        return (null, 'must be at most $maxLength characters');
+      }
+      if (pattern != null && !pattern.hasMatch(value)) {
+        return (null, 'does not match required secret format');
+      }
+      return (value, null);
+    },
+  );
+
+  static final RegExp _durationTokenRe = RegExp(
+    r'(\d+)\s*(ms|us|s|m|h|d)',
+    caseSensitive: false,
+  );
+
+  static Duration? _parseDurationString(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final plainMs = int.tryParse(trimmed);
+    if (plainMs != null) return Duration(milliseconds: plainMs);
+    var totalUs = 0;
+    var matchedLen = 0;
+    for (final m in _durationTokenRe.allMatches(trimmed)) {
+      if (trimmed.substring(matchedLen, m.start).trim().isNotEmpty) {
+        return null;
+      }
+      matchedLen = m.end;
+      final amount = int.tryParse(m.group(1)!);
+      if (amount == null) return null;
+      switch (m.group(2)!.toLowerCase()) {
+        case 'us':
+          totalUs += amount;
+        case 'ms':
+          totalUs += amount * Duration.microsecondsPerMillisecond;
+        case 's':
+          totalUs += amount * Duration.microsecondsPerSecond;
+        case 'm':
+          totalUs += amount * Duration.microsecondsPerMinute;
+        case 'h':
+          totalUs += amount * Duration.microsecondsPerHour;
+        case 'd':
+          totalUs += amount * Duration.microsecondsPerDay;
+      }
+    }
+    if (matchedLen == 0 || trimmed.substring(matchedLen).trim().isNotEmpty) {
+      return null;
+    }
+    return Duration(microseconds: totalUs);
+  }
+
+  /// [Duration] configuration field supporting `Duration`, millisecond `int`s,
+  /// or human-readable strings (`'500ms'`, `'30s'`, `'5m'`, `'2h'`, `'1h30m'`, `'1d'`).
+  static ConfigField<Duration> duration(
+    String key, {
+    bool required = true,
+    Duration? defaultValue,
+    Duration? min,
+    Duration? max,
+  }) => ConfigField<Duration>._(
+    key: key,
+    required: required && defaultValue == null,
+    defaultValue: defaultValue,
+    parse: (raw) {
+      final Duration? value = switch (raw) {
+        final Duration d => d,
+        final int ms => Duration(milliseconds: ms),
+        final String s => _parseDurationString(s),
+        _ => null,
+      };
+      if (value == null) {
+        return (
+          null,
+          'expected a duration (e.g. "500ms", "30s", "5m", "1h30m", or integer milliseconds)',
+        );
+      }
+      if (min != null && value < min) return (null, 'must be >= $min');
+      if (max != null && value > max) return (null, 'must be <= $max');
+      return (value, null);
+    },
+  );
+
+  /// List configuration field accepting either a `List` or a delimited string
+  /// (default `','`), with optional per-element parsing and length bounds.
+  static ConfigField<List<E>> list<E>(
+    String key, {
+    bool required = true,
+    List<E>? defaultValue,
+    String separator = ',',
+    bool trimItems = true,
+    bool allowEmptyItems = false,
+    int? minLength,
+    int? maxLength,
+    E Function(Object raw)? itemParser,
+  }) => ConfigField<List<E>>._(
+    key: key,
+    required: required && defaultValue == null,
+    defaultValue: defaultValue,
+    parse: (raw) {
+      final List<Object?> rawItems;
+      if (raw is List) {
+        rawItems = raw;
+      } else if (raw is String) {
+        rawItems = separator.isEmpty ? [raw] : raw.split(separator);
+      } else {
+        return (null, 'expected a list or delimited string');
+      }
+      final out = <E>[];
+      for (final item in rawItems) {
+        if (item == null) continue;
+        final normalized = (item is String && trimItems) ? item.trim() : item;
+        if (!allowEmptyItems && normalized is String && normalized.isEmpty) {
+          continue;
+        }
+        try {
+          if (itemParser != null) {
+            out.add(itemParser(normalized));
+          } else if (normalized is E) {
+            out.add(normalized as E);
+          } else if (E == String && normalized is! Map && normalized is! List) {
+            out.add(normalized.toString() as E);
+          } else {
+            return (null, 'list element has incompatible type (expected $E)');
+          }
+        } on FormatException catch (e) {
+          return (
+            null,
+            e.message.isNotEmpty ? e.message : 'invalid list item format',
+          );
+        } catch (_) {
+          return (null, 'invalid list element');
+        }
+      }
+      if (minLength != null && out.length < minLength) {
+        return (null, 'must contain at least $minLength item(s)');
+      }
+      if (maxLength != null && out.length > maxLength) {
+        return (null, 'must contain at most $maxLength item(s)');
+      }
+      return (List<E>.unmodifiable(out), null);
+    },
+  );
+
   /// Custom typed configuration field parsed via [parse].
   static ConfigField<T> custom<T>(
     String key, {
@@ -201,8 +386,11 @@ final class ConfigField<T> {
     parse: (raw) {
       try {
         return (parse(raw), null);
-      } catch (e) {
-        return (null, e.toString());
+      } on FormatException catch (e) {
+        // Use e.message rather than e.toString() so raw secret sources aren't echoed.
+        return (null, e.message.isNotEmpty ? e.message : 'invalid format');
+      } catch (_) {
+        return (null, 'failed custom validation');
       }
     },
   );
@@ -212,7 +400,8 @@ final class ConfigField<T> {
     String sectionSeparator,
   ) {
     final (found, rawValue) = _lookupNested(rawMap, key, sectionSeparator);
-    if (!found || rawValue == null || (rawValue is String && rawValue.isEmpty)) {
+    final isEmptyString = !allowEmpty && rawValue is String && rawValue.isEmpty;
+    if (!found || rawValue == null || isEmptyString) {
       if (defaultValue != null) {
         return (defaultValue, null);
       }
@@ -249,7 +438,7 @@ final class ConfigField<T> {
     String separator,
   ) {
     if (map.containsKey(key)) return (true, map[key]);
-    if (!key.contains(separator)) return (false, null);
+    if (separator.isEmpty || !key.contains(separator)) return (false, null);
     final parts = key.split(separator);
     Object? current = map;
     for (final part in parts) {

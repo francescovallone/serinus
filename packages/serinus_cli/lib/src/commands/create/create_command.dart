@@ -10,6 +10,42 @@ import 'package:path/path.dart' as path;
 
 final RegExp _identifierRegExp = RegExp('[a-z_][a-z0-9_]*');
 
+const Set<String> _dartReservedWords = {
+  'assert',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'default',
+  'do',
+  'else',
+  'enum',
+  'extends',
+  'false',
+  'final',
+  'finally',
+  'for',
+  'if',
+  'in',
+  'is',
+  'new',
+  'null',
+  'rethrow',
+  'return',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'var',
+  'void',
+  'while',
+  'with',
+};
+
 /// {@template create_command}
 ///
 /// `serinus_cli sample`
@@ -62,6 +98,12 @@ class CreateCommand extends Command<int> {
   Future<int> run() async {
     final outputDirectory = _outputDirectory;
     final projectName = _projectName;
+    if (outputDirectory.existsSync() && !force) {
+      _logger?.err(
+        'Directory already exists at ${outputDirectory.absolute.path}',
+      );
+      return ExitCode.cantCreate.code;
+    }
     if (_template == 'base_plugin') {
       await _createPlugin(outputDirectory, projectName);
     } else if (_template == 'saas') {
@@ -76,6 +118,14 @@ class CreateCommand extends Command<int> {
     Directory outputDirectory,
     String projectName,
   ) async {
+    final vars = <String, dynamic>{
+      'name': projectName,
+      'output': outputDirectory.absolute.path,
+      'description': _logger?.prompt(
+        'Description: ',
+        defaultValue: 'A new Serinus SaaS application',
+      ),
+    };
     final brick = Brick.git(
       const GitPath(
         'https://github.com/francescovallone/serinus-bricks',
@@ -86,20 +136,6 @@ class CreateCommand extends Command<int> {
     final progress = _logger?.progress(
       'Generating a new Serinus SaaS Application [$projectName]',
     );
-    final vars = <String, dynamic>{
-      'name': projectName,
-      'output': outputDirectory.absolute.path,
-      'description': _logger?.prompt(
-        'Description: ',
-        defaultValue: 'A new Serinus SaaS application',
-      ),
-    };
-    if (outputDirectory.existsSync() && !force) {
-      progress?.fail(
-        'Directory already exists at ${outputDirectory.absolute.path}',
-      );
-      return;
-    }
     if (!outputDirectory.existsSync()) {
       outputDirectory.createSync(recursive: true);
     }
@@ -131,16 +167,6 @@ class CreateCommand extends Command<int> {
     Directory outputDirectory,
     String projectName,
   ) async {
-    final brick = Brick.git(
-      const GitPath(
-        'https://github.com/francescovallone/serinus-bricks',
-        path: 'bricks/base_plugin',
-      ),
-    );
-    final generator = await MasonGenerator.fromBrick(brick);
-    final progress = _logger?.progress(
-      'Generating a new Serinus Plugin [$projectName]',
-    );
     final vars = <String, dynamic>{
       'name': projectName,
       'output': outputDirectory.absolute.path,
@@ -157,11 +183,16 @@ class CreateCommand extends Command<int> {
         defaultValue: '',
       ),
     };
-    if (outputDirectory.existsSync() && !force) {
-      _logger
-          ?.err('Directory already exists at ${outputDirectory.absolute.path}');
-      return;
-    }
+    final brick = Brick.git(
+      const GitPath(
+        'https://github.com/francescovallone/serinus-bricks',
+        path: 'bricks/base_plugin',
+      ),
+    );
+    final generator = await MasonGenerator.fromBrick(brick);
+    final progress = _logger?.progress(
+      'Generating a new Serinus Plugin [$projectName]',
+    );
     if (!outputDirectory.existsSync()) {
       outputDirectory.createSync(recursive: true);
     }
@@ -192,6 +223,14 @@ class CreateCommand extends Command<int> {
     Directory outputDirectory,
     String projectName,
   ) async {
+    final vars = <String, dynamic>{
+      'name': projectName,
+      'output': outputDirectory.absolute.path,
+      'description': _logger?.prompt(
+        'Description: ',
+        defaultValue: 'A new Serinus application',
+      ),
+    };
     final brick = Brick.git(
       const GitPath(
         'https://github.com/francescovallone/serinus-bricks',
@@ -202,20 +241,6 @@ class CreateCommand extends Command<int> {
     final progress = _logger?.progress(
       'Generating a new Serinus Application [$projectName]',
     );
-    final vars = <String, dynamic>{
-      'name': projectName,
-      'output': outputDirectory.absolute.path,
-      'description': _logger?.prompt(
-        'Description: ',
-        defaultValue: 'A new Serinus application',
-      ),
-    };
-    if (outputDirectory.existsSync() && !force) {
-      progress?.fail(
-        'Directory already exists at ${outputDirectory.absolute.path}',
-      );
-      return;
-    }
     if (!outputDirectory.existsSync()) {
       outputDirectory.createSync(recursive: true);
     }
@@ -291,22 +316,32 @@ class CreateCommand extends Command<int> {
   }
 
   bool _isValidPackageName(String name) {
+    if (_dartReservedWords.contains(name)) return false;
     final match = _identifierRegExp.matchAsPrefix(name);
     return match != null && match.end == name.length;
   }
 
   Future<String> getSerinusVersion() async {
-    final client = HttpClient();
-    final req =
-        await client.getUrl(Uri.parse('https://pub.dev/api/packages/serinus'));
-    final res = await req.close();
-    if (res.statusCode != 200) {
-      throw Exception('Failed to fetch serinus package');
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client
+          .getUrl(Uri.parse('https://pub.dev/api/packages/serinus'))
+          .timeout(const Duration(seconds: 15));
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) {
+        await res.drain<void>();
+        throw Exception('Failed to fetch serinus package');
+      }
+      final body = await res
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 15));
+      final package = json.decode(body) as Map<String, dynamic>;
+      final version =
+          (package['latest'] as Map<String, dynamic>)['version'] as String;
+      return version;
+    } finally {
+      client.close(force: true);
     }
-    final body = await res.transform(utf8.decoder).join();
-    final package = json.decode(body) as Map<String, dynamic>;
-    final version =
-        (package['latest'] as Map<String, dynamic>)['version'] as String;
-    return version;
   }
 }

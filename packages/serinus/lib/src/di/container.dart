@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import 'errors.dart';
 import 'inject.dart';
 import 'lifecycle.dart';
@@ -36,6 +38,12 @@ final class RequestScope implements DependencyRef {
     (_locals ??= <InjectionKey<Object?>, Object?>{})[token ?? TypeToken<T>()] =
         value;
   }
+
+  @internal
+  bool hasLocal(InjectionKey<Object?> key) => _hasLocal(key);
+
+  @internal
+  T getLocal<T>(InjectionKey<T> key) => _getLocal<T>(key);
 
   bool _hasLocal(InjectionKey<Object?> key) =>
       _locals != null && _locals!.containsKey(key);
@@ -249,6 +257,7 @@ final class ModuleScope implements DependencyRef {
   /// scoped, transient, alias, uninitialized, or absent.
   @pragma('vm:prefer-inline')
   (bool, T?) tryReadInitializedSingleton<T>(InjectionKey<T> key) {
+    if (container._disposed) return (false, null);
     final entry = _visibleBindings[key];
     if (entry != null && entry.hasSingletonValue) {
       return (true, entry.singletonValue as T);
@@ -293,6 +302,11 @@ final class ModuleScope implements DependencyRef {
     RequestScope? requestScope,
     List<InjectionKey<Object?>>? stack,
   }) {
+    if (container._disposed) {
+      throw DiError(
+        'Cannot resolve ${key.debugName} from a disposed DiContainer',
+      );
+    }
     if (requestScope != null && requestScope._hasLocal(key)) {
       return requestScope._getLocal<T>(key);
     }
@@ -386,6 +400,11 @@ final class ModuleScope implements DependencyRef {
     RequestScope? requestScope,
     List<InjectionKey<Object?>>? stack,
   }) async {
+    if (container._disposed) {
+      throw DiError(
+        'Cannot resolve ${key.debugName} from a disposed DiContainer',
+      );
+    }
     if (requestScope != null && requestScope._hasLocal(key)) {
       return requestScope._getLocal<T>(key);
     }
@@ -398,108 +417,105 @@ final class ModuleScope implements DependencyRef {
       return entry.singletonValue as T;
     }
 
-    final activeStack = stack ?? <InjectionKey<Object?>>[];
-    if (activeStack.contains(key)) {
-      final cycleStart = activeStack.indexOf(key);
-      throw CircularDependencyError([...activeStack.sublist(cycleStart), key]);
+    if (stack != null && stack.contains(key)) {
+      final cycleStart = stack.indexOf(key);
+      throw CircularDependencyError([...stack.sublist(cycleStart), key]);
     }
-    activeStack.add(key);
+    final activeStack = stack == null
+        ? <InjectionKey<Object?>>[key]
+        : <InjectionKey<Object?>>[...stack, key];
 
-    try {
-      final binding = entry.binding;
-      switch (binding) {
-        case ValueBinding():
-          entry.setSingletonValue(binding.value);
-          container._recordInitialized(entry, binding.value);
-          return binding.value as T;
+    final binding = entry.binding;
+    switch (binding) {
+      case ValueBinding():
+        entry.setSingletonValue(binding.value);
+        container._recordInitialized(entry, binding.value);
+        return binding.value as T;
 
-        case AliasBinding():
-          final target = await entry.owner._resolveAsync<Object?>(
-            binding.targetKey,
-            requestScope: requestScope,
-            stack: activeStack,
-          );
-          return target as T;
+      case AliasBinding():
+        final target = await entry.owner._resolveAsync<Object?>(
+          binding.targetKey,
+          requestScope: requestScope,
+          stack: activeStack,
+        );
+        return target as T;
 
-        case AsyncFactoryBinding():
-          final ref = _ScopedDependencyRef(
-            scope: entry.owner,
-            requestScope: requestScope,
-            stack: activeStack,
-          );
-          switch (binding.lifetime) {
-            case ProviderLifetime.singleton:
-              if (entry.inFlightAsync != null) {
-                return (await entry.inFlightAsync!) as T;
-              }
-              final future = binding.create(ref);
-              entry.inFlightAsync = future;
-              try {
-                final instance = await future;
-                entry.setSingletonValue(instance);
-                container._recordInitialized(entry, instance);
-                return instance as T;
-              } finally {
-                entry.inFlightAsync = null;
-              }
-
-            case ProviderLifetime.scoped:
-              if (requestScope == null) {
-                throw ScopedProviderAccessError(key);
-              }
-              final instance = await requestScope._getOrCreateScopedAsync(
-                entry,
-                () => binding.create(ref),
-              );
-              return instance as T;
-
-            case ProviderLifetime.transient:
-              final instance = await binding.create(ref);
-              if (requestScope != null && requestScope._disposed) {
-                await requestScope._disposeSingle(entry, instance);
-                throw DiError(
-                  'RequestScope was disposed while resolving ${key.debugName}',
-                );
-              }
-              requestScope?._trackDisposable(entry, instance);
-              return instance as T;
-          }
-
-        case SyncFactoryBinding():
-          final ref = _ScopedDependencyRef(
-            scope: entry.owner,
-            requestScope: requestScope,
-            stack: activeStack,
-          );
-          switch (binding.lifetime) {
-            case ProviderLifetime.singleton:
-              final instance = runWithDependencyRef(
-                ref,
-                () => binding.create(ref),
-              );
+      case AsyncFactoryBinding():
+        final ref = _ScopedDependencyRef(
+          scope: entry.owner,
+          requestScope: requestScope,
+          stack: activeStack,
+        );
+        switch (binding.lifetime) {
+          case ProviderLifetime.singleton:
+            if (entry.inFlightAsync != null) {
+              return (await entry.inFlightAsync!) as T;
+            }
+            final future = binding.create(ref);
+            entry.inFlightAsync = future;
+            try {
+              final instance = await future;
               entry.setSingletonValue(instance);
               container._recordInitialized(entry, instance);
               return instance as T;
-            case ProviderLifetime.scoped:
-              if (requestScope == null) {
-                throw ScopedProviderAccessError(key);
-              }
-              final instance = requestScope._getOrCreateScoped(
-                entry,
-                () => runWithDependencyRef(ref, () => binding.create(ref)),
+            } finally {
+              entry.inFlightAsync = null;
+            }
+
+          case ProviderLifetime.scoped:
+            if (requestScope == null) {
+              throw ScopedProviderAccessError(key);
+            }
+            final instance = await requestScope._getOrCreateScopedAsync(
+              entry,
+              () => binding.create(ref),
+            );
+            return instance as T;
+
+          case ProviderLifetime.transient:
+            final instance = await binding.create(ref);
+            if (requestScope != null && requestScope._disposed) {
+              await requestScope._disposeSingle(entry, instance);
+              throw DiError(
+                'RequestScope was disposed while resolving ${key.debugName}',
               );
-              return instance as T;
-            case ProviderLifetime.transient:
-              final instance = runWithDependencyRef(
-                ref,
-                () => binding.create(ref),
-              );
-              requestScope?._trackDisposable(entry, instance);
-              return instance as T;
-          }
-      }
-    } finally {
-      activeStack.removeLast();
+            }
+            requestScope?._trackDisposable(entry, instance);
+            return instance as T;
+        }
+
+      case SyncFactoryBinding():
+        final ref = _ScopedDependencyRef(
+          scope: entry.owner,
+          requestScope: requestScope,
+          stack: activeStack,
+        );
+        switch (binding.lifetime) {
+          case ProviderLifetime.singleton:
+            final instance = runWithDependencyRef(
+              ref,
+              () => binding.create(ref),
+            );
+            entry.setSingletonValue(instance);
+            container._recordInitialized(entry, instance);
+            return instance as T;
+          case ProviderLifetime.scoped:
+            if (requestScope == null) {
+              throw ScopedProviderAccessError(key);
+            }
+            final instance = requestScope._getOrCreateScoped(
+              entry,
+              () => runWithDependencyRef(ref, () => binding.create(ref)),
+            );
+            return instance as T;
+          case ProviderLifetime.transient:
+            final instance = runWithDependencyRef(
+              ref,
+              () => binding.create(ref),
+            );
+            requestScope?._trackDisposable(entry, instance);
+            return instance as T;
+        }
     }
   }
 }
@@ -557,6 +573,12 @@ final class _BoundEntry {
   void setSingletonValue(Object? value) {
     singletonValue = value;
     hasSingletonValue = true;
+  }
+
+  void clearSingletonValue() {
+    singletonValue = null;
+    hasSingletonValue = false;
+    inFlightAsync = null;
   }
 }
 
@@ -636,20 +658,43 @@ final class DiContainer {
 
     // Phase 3: Run configureAsync on each module (may add dynamic imports/providers/exports)
     final processedAsync = Set<ModuleScope>.identity();
-    var idx = 0;
-    while (idx < _orderedScopes.length) {
-      final scope = _orderedScopes[idx++];
-      if (!processedAsync.add(scope)) continue;
+    while (true) {
+      ModuleScope? nextScope;
+      for (final s in _orderedScopes) {
+        if (!processedAsync.contains(s)) {
+          nextScope = s;
+          break;
+        }
+      }
+      if (nextScope == null) break;
+      final scope = nextScope;
+      processedAsync.add(scope);
 
       final dynamicMod = await scope.module.configureAsync(scope);
       if (dynamicMod != null) {
         if (dynamicMod.isGlobal != null) {
           scope._isGlobal = dynamicMod.isGlobal!;
         }
-        for (final imp in dynamicMod.imports) {
-          final impScope = _registerModule(imp);
-          if (!scope._importedScopes.contains(impScope)) {
-            scope._importedScopes.add(impScope);
+        if (dynamicMod.imports.isNotEmpty) {
+          final beforeLen = _orderedScopes.length;
+          for (final imp in dynamicMod.imports) {
+            final impScope = _registerModule(imp);
+            if (!scope._importedScopes.contains(impScope)) {
+              scope._importedScopes.add(impScope);
+            }
+          }
+          // Keep post-order invariant: newly registered dynamic imports belong
+          // BEFORE the importing parent scope so singletons initialize and
+          // shut down in proper dependency order.
+          if (_orderedScopes.length > beforeLen) {
+            final added = _orderedScopes.sublist(beforeLen);
+            _orderedScopes.removeRange(beforeLen, _orderedScopes.length);
+            final parentIdx = _orderedScopes.indexOf(scope);
+            if (parentIdx >= 0) {
+              _orderedScopes.insertAll(parentIdx, added);
+            } else {
+              _orderedScopes.addAll(added);
+            }
           }
         }
         for (final raw in dynamicMod.providers) {
@@ -674,6 +719,28 @@ final class DiContainer {
         }
       }
       onModuleInitialized?.call(scope);
+    }
+
+    // Phase 5b: Cache resolved singleton targets on AliasBindings so
+    // `ctx.read<Interface>()` hits the zero-allocation singleton fast path.
+    for (final scope in _orderedScopes) {
+      for (final entry in scope._ownBindings.values) {
+        if (entry.binding is! AliasBinding || entry.hasSingletonValue) {
+          continue;
+        }
+        var current = entry;
+        final visited = <InjectionKey<Object?>>{current.binding.key};
+        while (current.binding is AliasBinding) {
+          final targetKey = (current.binding as AliasBinding).targetKey;
+          if (!visited.add(targetKey)) break;
+          final next = current.owner._visibleBindings[targetKey];
+          if (next == null) break;
+          current = next;
+        }
+        if (current.hasSingletonValue) {
+          entry.setSingletonValue(current.singletonValue);
+        }
+      }
     }
 
     // Phase 6: Run OnApplicationInit hooks
@@ -769,6 +836,11 @@ final class DiContainer {
       }
     }
 
+    for (final scope in _orderedScopes) {
+      for (final entry in scope._ownBindings.values) {
+        entry.clearSingletonValue();
+      }
+    }
     _initializedSingletons.clear();
     _recordedEntries.clear();
     if (firstError != null) {
@@ -902,8 +974,13 @@ final class DiContainer {
       if (rawExport is DiModule) {
         // Transitive re-export of an imported module!
         final impScope = scopeOf(rawExport);
-        if (impScope != null) {
+        if (impScope != null && scope._importedScopes.contains(impScope)) {
           scope._exportedBindings.addAll(impScope._exportedBindings);
+        } else if (strictExports) {
+          throw DiError(
+            'Module "${scope.debugName}" cannot re-export module '
+            '"${rawExport.debugName}" because it is not in its imports.',
+          );
         }
         continue;
       }

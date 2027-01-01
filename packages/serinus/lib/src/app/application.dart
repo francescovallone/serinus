@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../../di.dart';
 import '../../http.dart';
@@ -335,11 +336,13 @@ final class SerinusApplication {
         handler: _throwNotFound,
         outerMiddlewares: outerGlobal,
         exceptionFilters: _globalExceptionFilters,
+        onUnhandledError: _handleUnhandledError,
       );
       _unmatchedPipeline = compileRoutePipeline(
         handler: _runUnmatchedLeaf,
         outerMiddlewares: outerGlobal,
         exceptionFilters: _globalExceptionFilters,
+        onUnhandledError: _handleUnhandledError,
       );
     }
 
@@ -351,6 +354,7 @@ final class SerinusApplication {
       innerGlobal: innerGlobal,
       globalInterceptors: _globalInterceptors,
       globalExceptionFilters: _globalExceptionFilters,
+      onUnhandledError: _handleUnhandledError,
       logger: logger,
     );
     _registeredRoutes.addAll(compiled.routes);
@@ -452,16 +456,30 @@ final class SerinusApplication {
 
     logger.info('Shutting down server');
 
-    for (final dispose in _shutdownDisposers) {
-      await dispose();
-    }
-    _shutdownDisposers.clear();
+    Object? firstError;
+    StackTrace? firstStack;
 
-    await _wsHandle.closeDedicatedServers();
+    Future<void> runPhase(FutureOr<void> Function() phase) async {
+      try {
+        await phase();
+      } catch (e, st) {
+        firstError ??= e;
+        firstStack ??= st;
+      }
+    }
+
+    final disposers = List<Future<void> Function()>.of(_shutdownDisposers);
+    _shutdownDisposers.clear();
+    for (final dispose in disposers) {
+      await runPhase(dispose);
+    }
+
+    await runPhase(_wsHandle.closeDedicatedServers);
+
     if (_microservicesStarted) {
       logger.info('Shutting down microservices');
       for (final transport in _microservices) {
-        await transport.close();
+        await runPhase(transport.close);
       }
       _microservicesStarted = false;
     }
@@ -470,12 +488,16 @@ final class SerinusApplication {
     // instead of waiting out the full drainTimeout on open event streams.
     for (final (_, instance) in _container.singletons) {
       if (instance is SseRegistry) {
-        await instance.closeAll();
+        await runPhase(instance.closeAll);
       }
     }
 
-    await engine.close(drainTimeout: drainTimeout);
-    await _container.dispose();
+    await runPhase(() => engine.close(drainTimeout: drainTimeout));
+    await runPhase(_container.dispose);
+
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError!, firstStack!);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -510,18 +532,28 @@ final class SerinusApplication {
           routePattern: compiled.routePattern,
         );
 
-      case OptionsRoute(allowedMethods: final allowed):
+      case OptionsRoute(
+        allowedMethods: final allowed,
+        normalizedPath: final path,
+      ):
         return _dispatchUnmatched(
           request,
-          request.rawPath,
+          path ?? request.rawPath,
           (_) => Response.options(allowed),
         );
 
-      case RedirectRoute(location: final loc, status: final status):
+      case RedirectRoute(
+        location: final loc,
+        status: final status,
+        normalizedPath: final path,
+      ):
+        final target = request.uri.hasQuery
+            ? '$loc?${request.uri.query}'
+            : loc;
         return _dispatchUnmatched(
           request,
-          request.rawPath,
-          (_) => Response.redirect(loc, status: status),
+          path ?? request.rawPath,
+          (_) => Response.redirect(target, status: status),
         );
 
       case MethodNotAllowedRoute(
@@ -541,9 +573,70 @@ final class SerinusApplication {
           (_) => throw BadRequestException(reason),
         );
 
-      case NotFoundRoute():
-        return _dispatchNotFound(request);
+      case NotFoundRoute(normalizedPath: final path):
+        return _dispatchNotFound(request, path ?? request.rawPath);
     }
+  }
+
+  Response _attachDeferredScopeDisposal(
+    Response response,
+    RequestContext<Object?> ctx,
+  ) {
+    final body = response.body;
+    if (body is! StreamBody) return response;
+    var disposed = false;
+    void disposeOnce() {
+      if (disposed) return;
+      disposed = true;
+      _disposeScopeOnSyncError(ctx);
+    }
+
+    late final StreamController<Uint8List> controller;
+    StreamSubscription<Uint8List>? sub;
+    controller = StreamController<Uint8List>(
+      onListen: () {
+        sub = body.stream.listen(
+          controller.add,
+          onError: controller.addError,
+          onDone: () {
+            disposeOnce();
+            unawaited(controller.close());
+          },
+        );
+      },
+      onPause: () => sub?.pause(),
+      onResume: () => sub?.resume(),
+      onCancel: () async {
+        try {
+          await sub?.cancel();
+        } finally {
+          disposeOnce();
+        }
+      },
+    );
+    return response.copyWith(
+      body: ResponseBody.stream(
+        controller.stream,
+        contentLength: body.contentLength,
+        flushEachChunk: body.flushEachChunk,
+      ),
+    );
+  }
+
+  FutureOr<Response> _finalizeResponseScope(
+    Response response,
+    RequestContext<Object?> ctx,
+  ) {
+    final scope = ctx.existingRequestScope;
+    if (scope == null) return response;
+    if (response.body is StreamBody) {
+      return _attachDeferredScopeDisposal(response, ctx);
+    }
+    final cleanup = scope.dispose();
+    if (cleanup is Future<void>) {
+      return cleanup.then((_) => response);
+    }
+    return response;
   }
 
   @pragma('vm:prefer-inline')
@@ -560,16 +653,20 @@ final class SerinusApplication {
       try {
         final result = pipeline(ctx);
         if (result is Future<Response>) {
-          return result.whenComplete(ctx.dispose);
+          return result.then<Response>(
+            (res) => _finalizeResponseScope(res, ctx),
+            onError: (Object error, StackTrace stackTrace) {
+              final cleanup = ctx.dispose();
+              if (cleanup is Future<void>) {
+                return cleanup.then<Response>(
+                  (_) => Error.throwWithStackTrace(error, stackTrace),
+                );
+              }
+              Error.throwWithStackTrace(error, stackTrace);
+            },
+          );
         }
-        final scope = ctx.existingRequestScope;
-        if (scope != null && scope.hasInstances) {
-          final cleanup = scope.dispose();
-          if (cleanup is Future<void>) {
-            return cleanup.then((_) => result);
-          }
-        }
-        return result;
+        return _finalizeResponseScope(result, ctx);
       } catch (_) {
         _disposeScopeOnSyncError(ctx);
         rethrow;
@@ -582,25 +679,25 @@ final class SerinusApplication {
     try {
       final result = pipeline(ctx);
       if (result is Future<Response>) {
-        return result
-            .then(
-              (res) {
-                _finishSpanSuccess(span, res);
-                return res;
-              },
-              onError: (Object error, StackTrace stackTrace) {
-                _finishSpanError(span, error, stackTrace);
-                Error.throwWithStackTrace(error, stackTrace);
-              },
-            )
-            .whenComplete(ctx.dispose);
+        return result.then<Response>(
+          (res) {
+            _finishSpanSuccess(span, res);
+            return _finalizeResponseScope(res, ctx);
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            _finishSpanError(span, error, stackTrace);
+            final cleanup = ctx.dispose();
+            if (cleanup is Future<void>) {
+              return cleanup.then<Response>(
+                (_) => Error.throwWithStackTrace(error, stackTrace),
+              );
+            }
+            Error.throwWithStackTrace(error, stackTrace);
+          },
+        );
       }
       _finishSpanSuccess(span, result);
-      final cleanup = ctx.dispose();
-      if (cleanup is Future<void>) {
-        return cleanup.then((_) => result);
-      }
-      return result;
+      return _finalizeResponseScope(result, ctx);
     } catch (error, stackTrace) {
       _finishSpanError(span, error, stackTrace);
       _disposeScopeOnSyncError(ctx);
@@ -610,7 +707,7 @@ final class SerinusApplication {
 
   void _disposeScopeOnSyncError(RequestContext<Object?> ctx) {
     final scope = ctx.existingRequestScope;
-    if (scope == null || !scope.hasInstances) return;
+    if (scope == null) return;
     final cleanup = scope.dispose();
     if (cleanup is Future<void>) {
       unawaited(
@@ -681,11 +778,42 @@ final class SerinusApplication {
     span.end();
   }
 
-  FutureOr<Response> _dispatchNotFound(Request request) {
+  Response _handleUnhandledError(
+    RequestContext<Object?> ctx,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    final span = ctx.get(activeSpanKey);
+    span?.recordException(error, stackTrace);
+
+    final errorConfig = engine is HttpEngineErrorConfig
+        ? engine as HttpEngineErrorConfig
+        : null;
+    try {
+      errorConfig?.onError?.call(error, stackTrace, ctx.request);
+    } catch (_) {}
+
+    final expose = errorConfig?.exposeErrorDetails ?? false;
+    return Response.problem(
+      ProblemDetails(
+        status: StatusCode.internalServerError,
+        detail: expose
+            ? error.toString()
+            : 'An unexpected internal error occurred.',
+        instance: ctx.normalizedPath,
+      ),
+      codec: ctx.codecs.jsonCodec,
+    );
+  }
+
+  FutureOr<Response> _dispatchNotFound(
+    Request request,
+    String normalizedPath,
+  ) {
     final ctx = RequestContext.untyped(
       request: request,
       params: RouteParams.empty,
-      normalizedPath: request.rawPath,
+      normalizedPath: normalizedPath,
       moduleScope: _rootScope!,
       codecs: _codecs,
       viewEngine: _viewEngine,

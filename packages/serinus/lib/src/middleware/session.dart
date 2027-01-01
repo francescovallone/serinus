@@ -12,18 +12,100 @@ import '../app/request_context.dart';
 /// Typed context key storing the per-request [Session].
 const ContextKey<Session> sessionKey = ContextKey<Session>('serinus.session');
 
-/// Mutable per-request session backed by an HMAC-SHA256 signed cookie.
+/// Pluggable server-side session storage backend for [SessionMiddleware].
+///
+/// When supplied to [SessionMiddleware], session payloads live in [SessionStore]
+/// (e.g. Redis, Postgres, or [InMemorySessionStore]) while the cookie carries
+/// only an HMAC-signed session ID — enabling true server-side revocation on
+/// `session.destroy()` and `session.regenerate()`.
+abstract interface class SessionStore {
+  FutureOr<Map<String, Object?>?> get(String sessionId);
+  FutureOr<void> set(
+    String sessionId,
+    Map<String, Object?> data,
+    Duration ttl,
+  );
+  FutureOr<void> delete(String sessionId);
+}
+
+final class _InMemorySessionEntry {
+  final Map<String, Object?> data;
+  final DateTime expiresAt;
+  const _InMemorySessionEntry(this.data, this.expiresAt);
+}
+
+/// Bounded, TTL-expiring in-memory [SessionStore] suitable for single-process
+/// apps and tests (use Redis/Postgres for multi-isolate or multi-node clusters).
+final class InMemorySessionStore implements SessionStore {
+  final int maxEntries;
+  final DateTime Function() _now;
+  final Map<String, _InMemorySessionEntry> _entries = {};
+
+  InMemorySessionStore({this.maxEntries = 10000, DateTime Function()? clock})
+    : _now = clock ?? _defaultNow {
+    if (maxEntries <= 0) {
+      throw ArgumentError.value(
+        maxEntries,
+        'maxEntries',
+        'must be greater than 0',
+      );
+    }
+  }
+
+  static DateTime _defaultNow() => DateTime.now().toUtc();
+
+  int get length => _entries.length;
+
+  @override
+  Map<String, Object?>? get(String sessionId) {
+    final entry = _entries[sessionId];
+    if (entry == null) return null;
+    if (!entry.expiresAt.isAfter(_now())) {
+      _entries.remove(sessionId);
+      return null;
+    }
+    return Map<String, Object?>.of(entry.data);
+  }
+
+  @override
+  void set(String sessionId, Map<String, Object?> data, Duration ttl) {
+    final now = _now();
+    _entries.remove(sessionId);
+    if (_entries.length >= maxEntries) {
+      _entries.removeWhere((_, e) => !e.expiresAt.isAfter(now));
+      while (_entries.length >= maxEntries && _entries.isNotEmpty) {
+        _entries.remove(_entries.keys.first);
+      }
+    }
+    _entries[sessionId] = _InMemorySessionEntry(
+      Map<String, Object?>.of(data),
+      now.add(ttl),
+    );
+  }
+
+  @override
+  void delete(String sessionId) {
+    _entries.remove(sessionId);
+  }
+
+  void clear() => _entries.clear();
+}
+
+/// Mutable per-request session backed by an HMAC-SHA256 signed cookie (or
+/// optional server-side [SessionStore]).
 ///
 /// Tracks mutations so [SessionMiddleware] only emits `Set-Cookie` when the
 /// session is modified, regenerated, rotated to a newer signing key, or
 /// destroyed.
 ///
-/// **Security note:** Signed cookies guarantee **integrity and authenticity**
-/// (clients cannot forge or tamper with session values), NOT confidentiality
-/// (the base64url JSON payload is readable by the client). Store opaque IDs
-/// and non-secret claims here, never raw secrets or passwords.
+/// **Security note:** Without a [SessionStore], signed cookies guarantee
+/// **integrity and authenticity** (clients cannot forge or tamper with session
+/// values), NOT confidentiality (the base64url JSON payload is readable by the
+/// client). Pass a [SessionStore] when you need server-side revocation or
+/// confidential session state.
 final class Session {
   String? _id;
+  String? _previousId;
   final Map<String, Object?> _data;
   bool _dirty;
   bool _destroyed = false;
@@ -90,6 +172,9 @@ final class Session {
   /// Rotates the session ID (recommended after login/privilege escalation to
   /// prevent session fixation) while preserving existing data.
   void regenerate() {
+    if (_id != null) {
+      _previousId ??= _id;
+    }
     _id = _generateId();
     _destroyed = false;
     _dirty = true;
@@ -98,6 +183,9 @@ final class Session {
   /// Clears all entries and marks the session cookie for immediate deletion
   /// (`Max-Age=0`) at the end of the request.
   void destroy() {
+    if (_id != null) {
+      _previousId ??= _id;
+    }
     _data.clear();
     _destroyed = true;
     _dirty = true;
@@ -142,8 +230,15 @@ final class SessionMiddleware extends Middleware {
   /// back to `dart:convert`'s fused UTF-8 JSON codec).
   final Codec<Object?, List<int>>? jsonCodec;
 
+  /// Optional server-side [SessionStore] enabling true revocation on
+  /// `session.destroy()` and `session.regenerate()`.
+  final SessionStore? store;
+
   final List<List<int>> _secretBytes;
   final DateTime Function() _now;
+
+  /// Maximum serialized cookie size in bytes (RFC 6265 §6.1 recommends 4096).
+  static const int maxCookieBytes = 4096;
 
   SessionMiddleware({
     required this.secrets,
@@ -155,6 +250,7 @@ final class SessionMiddleware extends Middleware {
     this.httpOnly = true,
     this.domain,
     this.jsonCodec,
+    this.store,
     DateTime Function()? clock,
   }) : _secretBytes = secrets
            .map((s) => utf8.encode(s))
@@ -172,6 +268,32 @@ final class SessionMiddleware extends Middleware {
         );
       }
     }
+    if (sameSite == SameSite.none && secure == false) {
+      throw ArgumentError(
+        'SessionMiddleware cookie "$cookieName" with SameSite.none cannot set secure: false.',
+      );
+    }
+    if (cookieName.startsWith('__Secure-') && secure == false) {
+      throw ArgumentError(
+        'SessionMiddleware cookie "$cookieName" with __Secure- prefix cannot set secure: false.',
+      );
+    }
+    if (cookieName.startsWith('__Host-') &&
+        (secure == false || domain != null || path != '/')) {
+      throw ArgumentError(
+        'SessionMiddleware cookie "$cookieName" with __Host- prefix requires secure != false, domain == null, and path == "/".',
+      );
+    }
+    // Validate cookie name and attribute characters eagerly.
+    HttpCookie(
+      cookieName,
+      '',
+      path: path,
+      domain: domain,
+      sameSite: sameSite,
+      secure: secure ?? true,
+      httpOnly: httpOnly,
+    );
   }
 
   static DateTime _defaultNow() => DateTime.now().toUtc();
@@ -195,13 +317,11 @@ final class SessionMiddleware extends Middleware {
     return rem == 0 ? input : '$input${'=' * (4 - rem)}';
   }
 
-  Session _decodeCookie(String? raw, {Codec<Object?, List<int>>? codec}) {
-    if (raw == null || raw.isEmpty) {
-      return Session._(data: {});
-    }
+  Session? _tryDecodeCookie(String raw, {Codec<Object?, List<int>>? codec}) {
+    if (raw.isEmpty) return null;
     final dot = raw.indexOf('.');
     if (dot <= 0 || dot == raw.length - 1 || raw.indexOf('.', dot + 1) != -1) {
-      return Session._(data: {});
+      return null;
     }
     final payloadB64 = raw.substring(0, dot);
     final providedSig = raw.substring(dot + 1);
@@ -214,25 +334,17 @@ final class SessionMiddleware extends Middleware {
         break;
       }
     }
-    if (matchedIndex == -1) {
-      return Session._(data: {});
-    }
+    if (matchedIndex == -1) return null;
 
     try {
       final payloadBytes = base64Url.decode(_padBase64(payloadB64));
       final decoded = decodeJsonUtf8(payloadBytes, codec: codec);
-      if (decoded is! Map<String, Object?>) {
-        return Session._(data: {});
-      }
+      if (decoded is! Map<String, Object?>) return null;
       final expMs = decoded['e'];
-      if (expMs is! int || _now().millisecondsSinceEpoch >= expMs) {
-        return Session._(data: {});
-      }
+      if (expMs is! int || _now().millisecondsSinceEpoch >= expMs) return null;
       final id = decoded['i'];
       final data = decoded['d'];
-      if (id is! String || data is! Map<String, Object?>) {
-        return Session._(data: {});
-      }
+      if (id is! String || data is! Map<String, Object?>) return null;
       // Re-sign automatically when verified with a rotated (older) secret.
       return Session._(
         id: id,
@@ -240,16 +352,33 @@ final class SessionMiddleware extends Middleware {
         dirty: matchedIndex > 0,
       );
     } catch (_) {
-      return Session._(data: {});
+      return null;
     }
   }
 
-  String _encodeSession(Session session, {Codec<Object?, List<int>>? codec}) {
+  Session _decodeCookies(
+    List<String>? rawValues, {
+    Codec<Object?, List<int>>? codec,
+  }) {
+    if (rawValues != null) {
+      for (final raw in rawValues) {
+        final decoded = _tryDecodeCookie(raw, codec: codec);
+        if (decoded != null) return decoded;
+      }
+    }
+    return Session._(data: {});
+  }
+
+  String _encodeSession(
+    Session session, {
+    Codec<Object?, List<int>>? codec,
+    bool includeData = true,
+  }) {
     final expiresAt = _now().add(maxAge).millisecondsSinceEpoch;
     final envelope = <String, Object?>{
       'i': session.id,
       'e': expiresAt,
-      'd': session._data,
+      'd': includeData ? session._data : const <String, Object?>{},
     };
     final payloadB64 = base64Url
         .encode(encodeJsonUtf8(envelope, codec: codec))
@@ -259,72 +388,38 @@ final class SessionMiddleware extends Middleware {
   }
 
   static void _ensurePrivateSetCookieCacheControl(MutableHeaders headers) {
-    final existing = headers.all(HeaderNames.cacheControl);
-    if (existing.isEmpty) {
-      headers.set(HeaderNames.cacheControl, 'private="Set-Cookie"');
-      return;
-    }
-    for (final raw in existing) {
-      for (final part in raw.split(',')) {
-        final trimmed = part.trim().toLowerCase();
-        if (trimmed == 'no-store' ||
-            trimmed == 'private' ||
-            trimmed.startsWith('private=')) {
-          return;
-        }
-      }
-    }
-    headers.set(
-      HeaderNames.cacheControl,
-      '${existing.join(', ')}, private="Set-Cookie"',
-    );
+    ensurePrivateSetCookieCacheControl(headers);
   }
 
   @override
   FutureOr<Response> use(RequestContext<Object?> ctx, Next next) {
     final effectiveCodec = jsonCodec ?? ctx.codecs.jsonCodec;
-    final rawCookie = ctx.request.cookies[cookieName];
-    final hadCookie = rawCookie != null;
-    final session = _decodeCookie(rawCookie, codec: effectiveCodec);
+    final rawCookies = ctx.request.cookiesAll[cookieName];
+    final hadCookie = rawCookies != null && rawCookies.isNotEmpty;
+    final activeStore = store;
+
+    if (activeStore != null) {
+      return _useWithStore(
+        ctx,
+        next,
+        activeStore,
+        rawCookies,
+        hadCookie,
+        effectiveCodec,
+      );
+    }
+
+    final session = _decodeCookies(rawCookies, codec: effectiveCodec);
     ctx.set(sessionKey, session);
 
-    Response commit(Response response) {
-      if (!session.isDirty && !hadCookie) return response;
-      final headers = response.headers.toMutable()..addVary('Cookie');
-      if (!session.isDirty) {
-        return response.copyWith(headers: headers.toImmutable());
-      }
-      final isSecure = secure ?? ctx.request.scheme == 'https';
-      _ensurePrivateSetCookieCacheControl(headers);
-      if (session.isDestroyed) {
-        headers.addCookie(
-          HttpCookie(
-            cookieName,
-            '',
-            path: path,
-            domain: domain,
-            sameSite: sameSite,
-            secure: isSecure,
-            httpOnly: httpOnly,
-            maxAge: Duration.zero,
-          ),
-        );
-      } else {
-        headers.addCookie(
-          HttpCookie(
-            cookieName,
-            _encodeSession(session, codec: effectiveCodec),
-            path: path,
-            domain: domain,
-            sameSite: sameSite,
-            secure: isSecure,
-            httpOnly: httpOnly,
-            maxAge: maxAge,
-          ),
-        );
-      }
-      return response.copyWith(headers: headers.toImmutable());
-    }
+    Response commit(Response response) => _attachSessionHeaders(
+      ctx,
+      response,
+      session,
+      hadCookie: hadCookie,
+      effectiveCodec: effectiveCodec,
+      includeDataInCookie: true,
+    );
 
     final result = next(ctx);
     if (result is Future<Response>) {
@@ -332,10 +427,150 @@ final class SessionMiddleware extends Middleware {
     }
     return commit(result);
   }
+
+  Future<Response> _useWithStore(
+    RequestContext<Object?> ctx,
+    Next next,
+    SessionStore activeStore,
+    List<String>? rawCookies,
+    bool hadCookie,
+    Codec<Object?, List<int>>? effectiveCodec,
+  ) async {
+    final cookieSession = _decodeCookies(rawCookies, codec: effectiveCodec);
+    Session session;
+    if (cookieSession._id != null) {
+      final stored = await activeStore.get(cookieSession._id!);
+      if (stored != null) {
+        session = Session._(
+          id: cookieSession._id,
+          data: Map<String, Object?>.of(stored),
+          dirty: cookieSession.isDirty,
+        );
+      } else {
+        // Revoked or expired on the server — ignore stale cookie.
+        session = Session._(data: {});
+      }
+    } else {
+      session = Session._(data: {});
+    }
+    ctx.set(sessionKey, session);
+
+    final response = await next(ctx);
+
+    if (session.isDirty) {
+      final prevId = session._previousId;
+      if (prevId != null) {
+        await activeStore.delete(prevId);
+      }
+      if (session.isDestroyed) {
+        if (session._id != null && session._id != prevId) {
+          await activeStore.delete(session._id!);
+        }
+      } else {
+        await activeStore.set(session.id, session._data, maxAge);
+      }
+    }
+
+    return _attachSessionHeaders(
+      ctx,
+      response,
+      session,
+      hadCookie: hadCookie,
+      effectiveCodec: effectiveCodec,
+      includeDataInCookie: false,
+    );
+  }
+
+  Response _attachSessionHeaders(
+    RequestContext<Object?> ctx,
+    Response response,
+    Session session, {
+    required bool hadCookie,
+    required Codec<Object?, List<int>>? effectiveCodec,
+    required bool includeDataInCookie,
+  }) {
+    if (!session.isDirty && !hadCookie) return response;
+    final headers = response.headers.toMutable()..addVary('Cookie');
+    if (!session.isDirty) {
+      return response.copyWith(headers: headers.toImmutable());
+    }
+    final isSecure = secure ?? ctx.request.scheme == 'https';
+    _ensurePrivateSetCookieCacheControl(headers);
+    if (session.isDestroyed) {
+      headers.addCookie(
+        HttpCookie.delete(
+          cookieName,
+          path: path,
+          domain: domain,
+          sameSite: sameSite,
+          secure: isSecure,
+          httpOnly: httpOnly,
+        ),
+      );
+    } else {
+      final cookie = HttpCookie(
+        cookieName,
+        _encodeSession(
+          session,
+          codec: effectiveCodec,
+          includeData: includeDataInCookie,
+        ),
+        path: path,
+        domain: domain,
+        sameSite: sameSite,
+        secure: isSecure,
+        httpOnly: httpOnly,
+        maxAge: maxAge,
+      );
+      final serialized = cookie.toSetCookieHeader();
+      if (serialized.length > maxCookieBytes) {
+        throw StateError(
+          'Serialized session cookie "$cookieName" (${serialized.length} bytes) '
+          'exceeds RFC 6265 4096-byte limit.',
+        );
+      }
+      headers.addCookie(cookie);
+    }
+    return response.copyWith(headers: headers.toImmutable());
+  }
 }
 
 /// Convenience getter for accessing the active [Session] on [RequestContext].
 extension SessionRequestContext on RequestContext<Object?> {
   Session get session => require(sessionKey);
   Session? get trySession => get(sessionKey);
+}
+
+/// Ensures responses emitting `Set-Cookie` cannot have that cookie cached and
+/// served to other users by shared caches (RFC 9111 §5.2.2.7).
+void ensurePrivateSetCookieCacheControl(MutableHeaders headers) {
+  final existing = headers.all(HeaderNames.cacheControl);
+  if (existing.isEmpty) {
+    headers.set(HeaderNames.cacheControl, 'private="Set-Cookie"');
+    return;
+  }
+  for (final raw in existing) {
+    for (final part in raw.split(',')) {
+      final trimmed = part.trim().toLowerCase();
+      if (trimmed == 'no-store' || trimmed == 'private') {
+        return;
+      }
+      if (trimmed.startsWith('private=')) {
+        final val = trimmed.substring(8).trim();
+        final unquoted =
+            val.length >= 2 && val.startsWith('"') && val.endsWith('"')
+            ? val.substring(1, val.length - 1)
+            : val;
+        if (unquoted
+            .split(RegExp(r'[\s,]+'))
+            .any((token) => token == 'set-cookie')) {
+          return;
+        }
+      }
+    }
+  }
+  headers.set(
+    HeaderNames.cacheControl,
+    '${existing.join(', ')}, private="Set-Cookie"',
+  );
 }

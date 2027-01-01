@@ -221,6 +221,62 @@ final class Endpoint<TParams, TQuery, TBody, TRes, TErr> {
     deprecated: deprecated,
   );
 
+  /// Defines a `HEAD` endpoint (`TBody = void`, `TRes = void`, default `200`).
+  static Endpoint<TParams, TQuery, void, void, TErr>
+  head<TParams, TQuery, TErr>(
+    String path, {
+    MapCodec<TParams>? params,
+    MapCodec<TQuery>? query,
+    ErrorCodec<TErr>? error,
+    int? successStatus,
+    String? operationId,
+    String? summary,
+    String? description,
+    List<String> tags = const [],
+    bool deprecated = false,
+  }) => Endpoint<TParams, TQuery, void, void, TErr>(
+    method: ContractMethod.head,
+    path: path,
+    params: params,
+    query: query,
+    error: error,
+    successStatus: successStatus ?? 200,
+    operationId: operationId,
+    summary: summary,
+    description: description,
+    tags: tags,
+    deprecated: deprecated,
+  );
+
+  /// Defines an `OPTIONS` endpoint (`TBody = void`, default `204`).
+  static Endpoint<TParams, TQuery, void, TRes, TErr>
+  options<TParams, TQuery, TRes, TErr>(
+    String path, {
+    MapCodec<TParams>? params,
+    MapCodec<TQuery>? query,
+    PayloadCodec<TRes>? response,
+    ErrorCodec<TErr>? error,
+    int? successStatus,
+    String? operationId,
+    String? summary,
+    String? description,
+    List<String> tags = const [],
+    bool deprecated = false,
+  }) => Endpoint<TParams, TQuery, void, TRes, TErr>(
+    method: ContractMethod.options,
+    path: path,
+    params: params,
+    query: query,
+    response: response,
+    error: error,
+    successStatus: successStatus,
+    operationId: operationId,
+    summary: summary,
+    description: description,
+    tags: tags,
+    deprecated: deprecated,
+  );
+
   bool get hasParams => !_isVoidType<TParams>();
   bool get hasQuery => !_isVoidType<TQuery>();
   bool get hasBody => !_isVoidType<TBody>();
@@ -260,7 +316,16 @@ final class Endpoint<TParams, TQuery, TBody, TRes, TErr> {
             'Missing required path parameter ":$name" for route "$path"',
           );
         }
-        out.write(Uri.encodeComponent('$raw'));
+        final str = '$raw';
+        if (str.isEmpty || str == '.' || str == '..') {
+          throw ArgumentError.value(
+            raw,
+            name,
+            'Invalid path parameter ":$name" for route "$path": '
+            'must not be empty, ".", or ".."',
+          );
+        }
+        out.write(Uri.encodeComponent(str));
       } else {
         out.write(seg);
       }
@@ -424,6 +489,57 @@ final class ContractGroup {
     params: params,
     query: query,
     body: body,
+    response: response,
+    error: error,
+    successStatus: successStatus,
+    operationId: operationId,
+    summary: summary,
+    description: description,
+    tags: _mergeTags(tags),
+    deprecated: deprecated,
+  );
+
+  Endpoint<TParams, TQuery, void, void, TErr> head<TParams, TQuery, TErr>(
+    String path, {
+    MapCodec<TParams>? params,
+    MapCodec<TQuery>? query,
+    ErrorCodec<TErr>? error,
+    int? successStatus,
+    String? operationId,
+    String? summary,
+    String? description,
+    List<String> tags = const [],
+    bool deprecated = false,
+  }) => Endpoint.head<TParams, TQuery, TErr>(
+    _join(path),
+    params: params,
+    query: query,
+    error: error,
+    successStatus: successStatus,
+    operationId: operationId,
+    summary: summary,
+    description: description,
+    tags: _mergeTags(tags),
+    deprecated: deprecated,
+  );
+
+  Endpoint<TParams, TQuery, void, TRes, TErr>
+  options<TParams, TQuery, TRes, TErr>(
+    String path, {
+    MapCodec<TParams>? params,
+    MapCodec<TQuery>? query,
+    PayloadCodec<TRes>? response,
+    ErrorCodec<TErr>? error,
+    int? successStatus,
+    String? operationId,
+    String? summary,
+    String? description,
+    List<String> tags = const [],
+    bool deprecated = false,
+  }) => Endpoint.options<TParams, TQuery, TRes, TErr>(
+    _join(path),
+    params: params,
+    query: query,
     response: response,
     error: error,
     successStatus: successStatus,

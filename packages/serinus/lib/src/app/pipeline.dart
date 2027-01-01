@@ -93,10 +93,16 @@ HandlerNext compileInterceptorChain(
 
 /// Flattens middlewares, guards, and hooks into canonical onion order (zero
 /// allocation when all lists are empty).
+///
+/// When [separateOnResponse] is `true`, inner hooks emit only their
+/// `OnRequest`/`OnBeforeHandle`/`OnAfterHandle` phases here (without catching
+/// exceptions before `ExceptionFilter`s run), while their `OnResponse` phase is
+/// collected separately via [collectResponseHookMiddlewares].
 List<MiddlewareFn> collectPipelineMiddlewares({
   List<MiddlewareFn> middlewares = const [],
   List<Guard> guards = const [],
   List<Hook> hooks = const [],
+  bool separateOnResponse = false,
 }) {
   if (middlewares.isEmpty && guards.isEmpty && hooks.isEmpty) {
     return const [];
@@ -104,8 +110,24 @@ List<MiddlewareFn> collectPipelineMiddlewares({
   return <MiddlewareFn>[
     ...middlewares,
     for (final g in guards) g.toMiddlewareFn(),
-    for (final h in hooks) h.toMiddlewareFn(),
+    for (final h in hooks)
+      if (!separateOnResponse)
+        h.toMiddlewareFn()
+      else if (h is OnRequest || h is OnBeforeHandle || h is OnAfterHandle)
+        h.toMiddlewareFn(convertErrors: false, includeOnResponse: false),
   ];
+}
+
+/// Collects only the [OnResponse] phase of [hooks] so they can wrap outside
+/// [ExceptionFilter]s and error-to-response conversion.
+List<MiddlewareFn> collectResponseHookMiddlewares(List<Hook> hooks) {
+  if (hooks.isEmpty) return const [];
+  final result = <MiddlewareFn>[];
+  for (final h in hooks) {
+    final fn = h.toResponseMiddlewareFn();
+    if (fn != null) result.add(fn);
+  }
+  return result;
 }
 
 /// Polymorphic exception filter matching any error `E` via Dart's sound `is E`
@@ -154,14 +176,31 @@ abstract class ExceptionFilter<E extends Object> {
 abstract class Hook {
   const Hook();
 
+  /// Compiles only this hook's [OnResponse] phase (or `null` if it does not mix
+  /// in [OnResponse]).
+  MiddlewareFn? toResponseMiddlewareFn() {
+    final self = this;
+    if (self is! OnResponse) return null;
+    return (ctx, next) {
+      final result = next(ctx);
+      if (result is Future<Response>) {
+        return result.then((res) => self.onResponse(ctx, res));
+      }
+      return self.onResponse(ctx, result);
+    };
+  }
+
   /// Compiles this hook into a sync-first onion [MiddlewareFn] (zero `Future`
   /// allocations when hook callbacks and downstream handler are synchronous).
-  MiddlewareFn toMiddlewareFn() {
+  MiddlewareFn toMiddlewareFn({
+    bool convertErrors = true,
+    bool includeOnResponse = true,
+  }) {
     final self = this;
     final reqHook = self is OnRequest ? self : null;
     final beforeHook = self is OnBeforeHandle ? self : null;
     final afterHook = self is OnAfterHandle ? self : null;
-    final resHook = self is OnResponse ? self : null;
+    final resHook = includeOnResponse && self is OnResponse ? self : null;
 
     if (reqHook == null &&
         beforeHook == null &&
@@ -170,17 +209,28 @@ abstract class Hook {
       return (ctx, next) => next(ctx);
     }
 
-    FutureOr<Response> handleHttpException(
+    FutureOr<Response> handleError(
       RequestContext<Object?> ctx,
-      HttpException e,
+      Object err,
       StackTrace st,
     ) {
-      if (resHook == null) Error.throwWithStackTrace(e, st);
-      final errRes = Response.fromException(
-        e,
-        instance: ctx.normalizedPath,
-        codec: ctx.codecs.jsonCodec,
-      );
+      if (resHook == null || !convertErrors) {
+        Error.throwWithStackTrace(err, st);
+      }
+      final errRes = err is HttpException
+          ? Response.fromException(
+              err,
+              instance: ctx.normalizedPath,
+              codec: ctx.codecs.jsonCodec,
+            )
+          : Response.problem(
+              ProblemDetails(
+                status: StatusCode.internalServerError,
+                detail: 'An unexpected internal error occurred.',
+                instance: ctx.normalizedPath,
+              ),
+              codec: ctx.codecs.jsonCodec,
+            );
       return resHook.onResponse(ctx, errRes);
     }
 
@@ -192,15 +242,7 @@ abstract class Hook {
         final after = afterHook.afterHandle(ctx, response);
         if (after is Future<Response>) {
           return resHook != null
-              ? after.then<Response>(
-                  (r) => resHook.onResponse(ctx, r),
-                  onError: (Object err, StackTrace st) {
-                    if (err is HttpException) {
-                      return handleHttpException(ctx, err, st);
-                    }
-                    Error.throwWithStackTrace(err, st);
-                  },
-                )
+              ? after.then<Response>((r) => resHook.onResponse(ctx, r))
               : after;
         }
         response = after;
@@ -211,20 +253,8 @@ abstract class Hook {
     FutureOr<Response> runDownstream(RequestContext<Object?> ctx, Next next) {
       final result = next(ctx);
       if (result is Future<Response>) {
-        if (resHook == null) {
-          return afterHook != null
-              ? result.then((r) => afterHook.afterHandle(ctx, r))
-              : result;
-        }
-        return result.then<Response>(
-          (r) => finishSuccess(ctx, r),
-          onError: (Object err, StackTrace st) {
-            if (err is HttpException) {
-              return handleHttpException(ctx, err, st);
-            }
-            Error.throwWithStackTrace(err, st);
-          },
-        );
+        if (resHook == null && afterHook == null) return result;
+        return result.then<Response>((r) => finishSuccess(ctx, r));
       }
       return finishSuccess(ctx, result);
     }
@@ -236,20 +266,12 @@ abstract class Hook {
       if (beforeHook == null) return runDownstream(ctx, next);
       final early = beforeHook.beforeHandle(ctx);
       if (early is Future<Response?>) {
-        return early.then<Response>(
-          (r) {
-            if (r != null) {
-              return resHook != null ? resHook.onResponse(ctx, r) : r;
-            }
-            return runDownstream(ctx, next);
-          },
-          onError: (Object err, StackTrace st) {
-            if (err is HttpException) {
-              return handleHttpException(ctx, err, st);
-            }
-            Error.throwWithStackTrace(err, st);
-          },
-        );
+        return early.then<Response>((r) {
+          if (r != null) {
+            return resHook != null ? resHook.onResponse(ctx, r) : r;
+          }
+          return runDownstream(ctx, next);
+        });
       }
       if (early != null) {
         return resHook != null ? resHook.onResponse(ctx, early) : early;
@@ -257,33 +279,39 @@ abstract class Hook {
       return runDownstream(ctx, next);
     }
 
+    FutureOr<Response> runAll(RequestContext<Object?> ctx, Next next) {
+      if (reqHook != null) {
+        final early = reqHook.onRequest(ctx);
+        if (early is Future<Response?>) {
+          return early.then<Response>((r) {
+            if (r != null) {
+              return resHook != null ? resHook.onResponse(ctx, r) : r;
+            }
+            return runBeforeAndDownstream(ctx, next);
+          });
+        }
+        if (early != null) {
+          return resHook != null ? resHook.onResponse(ctx, early) : early;
+        }
+      }
+      return runBeforeAndDownstream(ctx, next);
+    }
+
+    if (resHook == null || !convertErrors) {
+      return runAll;
+    }
+
     return (ctx, next) {
       try {
-        if (reqHook != null) {
-          final early = reqHook.onRequest(ctx);
-          if (early is Future<Response?>) {
-            return early.then<Response>(
-              (r) {
-                if (r != null) {
-                  return resHook != null ? resHook.onResponse(ctx, r) : r;
-                }
-                return runBeforeAndDownstream(ctx, next);
-              },
-              onError: (Object err, StackTrace st) {
-                if (err is HttpException) {
-                  return handleHttpException(ctx, err, st);
-                }
-                Error.throwWithStackTrace(err, st);
-              },
-            );
-          }
-          if (early != null) {
-            return resHook != null ? resHook.onResponse(ctx, early) : early;
-          }
+        final result = runAll(ctx, next);
+        if (result is Future<Response>) {
+          return result.catchError(
+            (Object err, StackTrace st) => handleError(ctx, err, st),
+          );
         }
-        return runBeforeAndDownstream(ctx, next);
-      } on HttpException catch (e, st) {
-        return handleHttpException(ctx, e, st);
+        return result;
+      } catch (err, st) {
+        return handleError(ctx, err, st);
       }
     };
   }
@@ -317,6 +345,14 @@ mixin OnResponse on Hook {
 // Precompiled Monomorphic Pipeline Compiler
 // =============================================================================
 
+/// Callback converting an unhandled non-[HttpException] error into a `500`
+/// [Response] inside the canonical pipeline error boundary.
+typedef UnhandledErrorResponder = Response Function(
+  RequestContext<Object?> ctx,
+  Object error,
+  StackTrace stackTrace,
+);
+
 /// Compiles a route's complete middleware + guard + filter + handler stack at
 /// bootstrap time into a single flat [RouteHandler].
 ///
@@ -326,8 +362,10 @@ mixin OnResponse on Hook {
 RouteHandler compileRoutePipeline({
   required RouteHandler handler,
   List<MiddlewareFn> outerMiddlewares = const [],
+  List<MiddlewareFn> responseMiddlewares = const [],
   List<MiddlewareFn> innerMiddlewares = const [],
   List<ExceptionFilter<Object>> exceptionFilters = const [],
+  UnhandledErrorResponder? onUnhandledError,
 }) {
   RouteHandler pipeline = handler;
 
@@ -338,27 +376,47 @@ RouteHandler compileRoutePipeline({
     pipeline = (ctx) => mw(ctx, next);
   }
 
-  // Wrap polymorphic ExceptionFilter boundary INSIDE outer global middlewares
-  // so outer CORS, tracing, rate-limit, and logging headers ALWAYS attach to
-  // filtered error responses too!
-  if (exceptionFilters.isNotEmpty) {
-    final filters = List<ExceptionFilter<Object>>.unmodifiable(
-      exceptionFilters,
-    );
+  // Wrap canonical ExceptionFilter + error-to-response boundary INSIDE
+  // responseMiddlewares (inner OnResponse hooks) and outer global middlewares
+  // (CORS, rate-limit, request-logger, global OnResponse hooks) so ALL error
+  // responses (4xx & 5xx) pass through ExceptionFilters FIRST and STILL receive
+  // CORS / response-hook / logging headers on unwind!
+  final needsErrorBoundary =
+      exceptionFilters.isNotEmpty ||
+      responseMiddlewares.isNotEmpty ||
+      outerMiddlewares.isNotEmpty;
+  if (needsErrorBoundary) {
+    final filters = exceptionFilters.isEmpty
+        ? const <ExceptionFilter<Object>>[]
+        : List<ExceptionFilter<Object>>.unmodifiable(exceptionFilters);
     final inner = pipeline;
     pipeline = (ctx) {
       try {
         final result = inner(ctx);
         if (result is Future<Response>) {
           return result.catchError(
-            (Object err, StackTrace st) => _runFilters(ctx, filters, err, st),
+            (Object err, StackTrace st) => _handlePipelineError(
+              ctx,
+              filters,
+              err,
+              st,
+              onUnhandledError,
+            ),
           );
         }
         return result;
       } catch (err, st) {
-        return _runFilters(ctx, filters, err, st);
+        return _handlePipelineError(ctx, filters, err, st, onUnhandledError);
       }
     };
+  }
+
+  // Wrap inner OnResponse hooks (route -> controller -> module) outside
+  // ExceptionFilters so they observe both success and filtered/default errors.
+  for (var i = responseMiddlewares.length - 1; i >= 0; i--) {
+    final mw = responseMiddlewares[i];
+    final next = pipeline;
+    pipeline = (ctx) => mw(ctx, next);
   }
 
   // Wrap outer global middlewares (request-id, trace, CORS, compression, etc.)
@@ -371,15 +429,54 @@ RouteHandler compileRoutePipeline({
   return pipeline;
 }
 
-Future<Response> _runFilters(
+FutureOr<Response> _handlePipelineError(
   RequestContext<Object?> ctx,
   List<ExceptionFilter<Object>> filters,
   Object error,
   StackTrace stackTrace,
+  UnhandledErrorResponder? onUnhandledError,
+) {
+  if (filters.isNotEmpty) {
+    return _runFiltersThenConvert(
+      ctx,
+      filters,
+      error,
+      stackTrace,
+      onUnhandledError,
+    );
+  }
+  return _convertUnhandledError(ctx, error, stackTrace, onUnhandledError);
+}
+
+Future<Response> _runFiltersThenConvert(
+  RequestContext<Object?> ctx,
+  List<ExceptionFilter<Object>> filters,
+  Object error,
+  StackTrace stackTrace,
+  UnhandledErrorResponder? onUnhandledError,
 ) async {
   for (var i = 0; i < filters.length; i++) {
     final handled = await filters[i].tryHandle(ctx, error, stackTrace);
     if (handled != null) return handled;
+  }
+  return _convertUnhandledError(ctx, error, stackTrace, onUnhandledError);
+}
+
+Response _convertUnhandledError(
+  RequestContext<Object?> ctx,
+  Object error,
+  StackTrace stackTrace,
+  UnhandledErrorResponder? onUnhandledError,
+) {
+  if (error is HttpException) {
+    return Response.fromException(
+      error,
+      instance: ctx.normalizedPath,
+      codec: ctx.codecs.jsonCodec,
+    );
+  }
+  if (onUnhandledError != null) {
+    return onUnhandledError(ctx, error, stackTrace);
   }
   Error.throwWithStackTrace(error, stackTrace);
 }

@@ -651,5 +651,129 @@ void main() {
         isFalse,
       );
     });
+
+    test('supports staleTtl, OIDC discovery, maxTokenAge, multi-iss/aud, and async HS256 secret resolver', () async {
+      // 1) Stale-on-error JWKS serves cached keys during brief IdP outage
+      var now = DateTime.utc(2026, 6, 1, 12, 0, 0);
+      var failUpstream = false;
+      final staleStore = JwksKeyStore(
+        jwksUri: Uri.parse('https://idp.example.com/.well-known/jwks.json'),
+        transport: _MockJwksTransport((_) async {
+          if (failUpstream) {
+            return ContractTransportResponse(
+              status: 503,
+              headers: const {},
+              bodyBytes: Uint8List(0),
+            );
+          }
+          return ContractTransportResponse(
+            status: 200,
+            headers: const {'content-type': 'application/json'},
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(jsonEncode({'keys': [_rsaJwkJson]})),
+            ),
+          );
+        }),
+        cacheTtl: const Duration(minutes: 5),
+        staleTtl: const Duration(minutes: 30),
+        clock: () => now,
+      );
+      expect(
+        (await staleStore.resolveKeys(kid: 'rsa-k1', algorithm: 'RS256')).single.kid,
+        'rsa-k1',
+      );
+      failUpstream = true;
+      now = now.add(const Duration(minutes: 10)); // past cacheTtl, within staleTtl
+      expect(
+        (await staleStore.resolveKeys(kid: 'rsa-k1', algorithm: 'RS256')).single.kid,
+        'rsa-k1',
+      );
+
+      // 2) OIDC discovery discovers jwks_uri from /.well-known/openid-configuration
+      final oidcStore = JwksKeyStore.fromOidcIssuer(
+        Uri.parse('https://auth.example.com/tenant1'),
+        transport: _MockJwksTransport((req) async {
+          if (req.uri.path == '/tenant1/.well-known/openid-configuration') {
+            return ContractTransportResponse(
+              status: 200,
+              headers: const {'content-type': 'application/json'},
+              bodyBytes: Uint8List.fromList(
+                utf8.encode(
+                  jsonEncode({
+                    'jwks_uri': 'https://auth.example.com/tenant1/keys.json',
+                  }),
+                ),
+              ),
+            );
+          }
+          expect(req.uri.toString(), 'https://auth.example.com/tenant1/keys.json');
+          return ContractTransportResponse(
+            status: 200,
+            headers: const {'content-type': 'application/json'},
+            bodyBytes: Uint8List.fromList(
+              utf8.encode(jsonEncode({'keys': [_rsaJwkJson]})),
+            ),
+          );
+        }),
+      );
+      expect(
+        (await oidcStore.resolveKeys(kid: 'rsa-k1', algorithm: 'RS256')).single.kid,
+        'rsa-k1',
+      );
+
+      // 3) Async HS256 secretResolver + maxTokenAge + multi-iss/aud
+      final fixedNow = DateTime.utc(2026, 6, 1, 12, 0, 0);
+      final fixedSec = fixedNow.millisecondsSinceEpoch ~/ 1000;
+      final secretBytes = utf8.encode('async-kms-secret-key-32-bytes-ok');
+      final hsApp = serinus.createTestApplication(
+        entrypoint: Module(
+          imports: [
+            FrontierModule([
+              JwtHs256AuthStrategy(
+                name: 'oidc',
+                secretResolver: (kid) async {
+                  await Future<void>.delayed(Duration.zero);
+                  return kid == 'kms-1' ? secretBytes : null;
+                },
+                issuers: const {'https://iss-a', 'https://iss-b'},
+                audiences: const {'api-a', 'api-b'},
+                maxTokenAge: const Duration(minutes: 5),
+                clock: () => fixedNow,
+              ),
+            ]),
+          ],
+          controllers: [_ProtectedController.new],
+        ),
+      );
+      addTearDown(hsApp.close);
+
+      final freshToken = JwtHs256AuthStrategy.sign(
+        {
+          'sub': 'u1',
+          'iss': 'https://iss-b',
+          'aud': 'api-b',
+          'iat': fixedSec - 60,
+          'exp': fixedSec + 300,
+        },
+        secret: secretBytes,
+        kid: 'kms-1',
+      );
+      (await hsApp.get('/me', headers: {'Authorization': 'Bearer $freshToken'}))
+          .expectStatus(StatusCode.ok);
+
+      final staleToken = JwtHs256AuthStrategy.sign(
+        {
+          'sub': 'u1',
+          'iss': 'https://iss-b',
+          'aud': 'api-b',
+          'iat': fixedSec - 600,
+          'exp': fixedSec + 300,
+        },
+        secret: secretBytes,
+        kid: 'kms-1',
+      );
+      (await hsApp.get('/me', headers: {'Authorization': 'Bearer $staleToken'}))
+          .expectStatus(StatusCode.unauthorized);
+    });
   });
 }

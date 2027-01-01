@@ -23,9 +23,13 @@ final class WebSocketMountHandle {
 }
 
 /// Creates the default `dart:io` [DartIoHttpEngine] on VM / Native platforms.
+///
+/// When [host] or [port] is omitted, falls back to the `HOST` / `PORT`
+/// environment variables (set by `serinus run --host / --port` or PaaS hosts)
+/// before defaulting to `127.0.0.1:3000`.
 HttpEngine createDefaultHttpEngine({
   Object? host,
-  int port = 3000,
+  int? port,
   Object? securityContext,
   bool shared = false,
   int maxBodySize = RequestBody.defaultMaxBytes,
@@ -41,9 +45,21 @@ HttpEngine createDefaultHttpEngine({
       'Expected a dart:io SecurityContext instance',
     );
   }
+  final env = io.Platform.environment;
+  final envHost = env['HOST']?.trim();
+  final resolvedHost =
+      host ??
+      (envHost != null && envHost.isNotEmpty
+          ? envHost
+          : io.InternetAddress.loopbackIPv4);
+  final envPortRaw = env['PORT']?.trim();
+  final envPort = envPortRaw == null ? null : int.tryParse(envPortRaw);
+  final resolvedPort =
+      port ??
+      (envPort != null && envPort >= 0 && envPort <= 65535 ? envPort : 3000);
   return DartIoHttpEngine(
-    host: host ?? io.InternetAddress.loopbackIPv4,
-    port: port,
+    host: resolvedHost,
+    port: resolvedPort,
     securityContext: securityContext as io.SecurityContext?,
     shared: shared,
     maxBodySize: maxBodySize,
@@ -69,6 +85,7 @@ WebSocketMountHandle mountWebSocketGateways({
   final sharedByPath = <String, (ModuleScope, WebSocketGateway)>{};
   final dedicatedByPort = <int, Map<String, (ModuleScope, WebSocketGateway)>>{};
   final dedicatedHostByPort = <int, Object>{};
+  final ephemeralGateways = <(Object, String, ModuleScope, WebSocketGateway)>[];
   final routes = <(ModuleScope, RegisteredRoute)>[];
   final wsLogger = logger?.child('WebSocketRegistry');
 
@@ -82,18 +99,27 @@ WebSocketMountHandle mountWebSocketGateways({
         instance.path,
         trailingSlash: trailingSlashPolicy,
       );
-      final portMap = dedicatedByPort.putIfAbsent(gwPort, () => {});
-      if (portMap.containsKey(normalized)) {
-        throw StateError(
-          'Duplicate WebSocketGateway path "$normalized" on port $gwPort '
-          '(${portMap[normalized]!.$2.runtimeType} and ${instance.runtimeType}).',
+      if (gwPort == 0) {
+        ephemeralGateways.add((
+          instance.host ?? io.InternetAddress.loopbackIPv4,
+          normalized,
+          scope,
+          instance,
+        ));
+      } else {
+        final portMap = dedicatedByPort.putIfAbsent(gwPort, () => {});
+        if (portMap.containsKey(normalized)) {
+          throw StateError(
+            'Duplicate WebSocketGateway path "$normalized" on port $gwPort '
+            '(${portMap[normalized]!.$2.runtimeType} and ${instance.runtimeType}).',
+          );
+        }
+        portMap[normalized] = (scope, instance);
+        dedicatedHostByPort.putIfAbsent(
+          gwPort,
+          () => instance.host ?? io.InternetAddress.loopbackIPv4,
         );
       }
-      portMap[normalized] = (scope, instance);
-      dedicatedHostByPort.putIfAbsent(
-        gwPort,
-        () => instance.host ?? io.InternetAddress.loopbackIPv4,
-      );
       wsLogger?.info('Mapped {$normalized, $gwPort} WebSocket Gateway');
       routes.add((
         scope,
@@ -166,7 +192,7 @@ WebSocketMountHandle mountWebSocketGateways({
               await gatewayHandler(req, raw) || await previous(req, raw);
   }
 
-  if (dedicatedByPort.isEmpty) {
+  if (dedicatedByPort.isEmpty && ephemeralGateways.isEmpty) {
     return WebSocketMountHandle(routes: routes);
   }
 
@@ -175,87 +201,110 @@ WebSocketMountHandle mountWebSocketGateways({
       ? engine.trustedProxies
       : TrustedProxies.none;
 
+  Future<void> bindDedicatedServer(
+    Object bindHost,
+    int port,
+    Map<String, (ModuleScope, WebSocketGateway)> gateways,
+  ) async {
+    final server = await io.HttpServer.bind(bindHost, port);
+    activeServers.add(server);
+    for (final (_, gw) in gateways.values) {
+      gw.attachBoundPort(server.port);
+    }
+
+    server.listen(
+      (raw) => unawaited(() async {
+        try {
+          final headers = _headersFromIo(raw.headers);
+          final method = HttpMethod.tryParse(raw.method) ?? HttpMethod.get;
+          final conn = raw.connectionInfo;
+          final request = Request(
+            method: method,
+            uri: raw.uri,
+            headers: headers,
+            protocolVersion: raw.protocolVersion,
+            connectionInfo: ConnectionInfo(
+              remoteAddress: conn?.remoteAddress.address,
+              remotePort: conn?.remotePort,
+              localPort: conn?.localPort,
+            ),
+            trustedProxies: trustedProxies,
+          );
+          final parsed = PathNormalizer.normalize(
+            request.rawPath,
+            trailingSlash: trailingSlashPolicy,
+          );
+          final match = parsed is NormalizedPath
+              ? gateways[parsed.path]
+              : null;
+          if (match == null) {
+            raw.response.statusCode = StatusCode.notFound.code;
+            await raw.response.close();
+            return;
+          }
+          if (!io.WebSocketTransformer.isUpgradeRequest(raw)) {
+            raw.response.statusCode = StatusCode.upgradeRequired.code;
+            raw.response.headers.set(HeaderNames.upgrade, 'websocket');
+            raw.response.headers.set(HeaderNames.connection, 'Upgrade');
+            await raw.response.close();
+            return;
+          }
+          final (scope, gateway) = match;
+          try {
+            await upgradeWebSocketGateway(
+              gateway,
+              request,
+              raw,
+              moduleScope: scope,
+              codecs: codecs,
+              jsonCodec: jsonCodec,
+            );
+          } on HttpException catch (e) {
+            await writeIoResponse(
+              raw.response,
+              Response.fromException(
+                e,
+                instance: request.rawPath,
+                codec: jsonCodec,
+              ),
+            );
+          }
+        } catch (err, st) {
+          wsLogger?.error(
+            'Unhandled error in dedicated WebSocket server on port ${server.port}',
+            error: err,
+            stackTrace: st,
+          );
+          try {
+            raw.response.statusCode = StatusCode.internalServerError.code;
+            await raw.response.close();
+          } catch (_) {
+            // Socket already closed or upgraded.
+          }
+        }
+      }()),
+      onError: (Object err, StackTrace st) {
+        wsLogger?.error(
+          'Dedicated WebSocket server error on port ${server.port}',
+          error: err,
+          stackTrace: st,
+        );
+      },
+      cancelOnError: false,
+    );
+  }
+
   Future<void> startDedicated() async {
     if (activeServers.isNotEmpty) return;
     for (final entry in dedicatedByPort.entries) {
-      final port = entry.key;
-      final gateways = entry.value;
-      final bindHost = dedicatedHostByPort[port]!;
-      final server = await io.HttpServer.bind(bindHost, port);
-      activeServers.add(server);
-      for (final (_, gw) in gateways.values) {
-        gw.attachBoundPort(server.port);
-      }
-
-      server.listen(
-        (raw) => unawaited(() async {
-          try {
-            final headers = _headersFromIo(raw.headers);
-            final method = HttpMethod.tryParse(raw.method) ?? HttpMethod.get;
-            final conn = raw.connectionInfo;
-            final request = Request(
-              method: method,
-              uri: raw.uri,
-              headers: headers,
-              protocolVersion: raw.protocolVersion,
-              connectionInfo: ConnectionInfo(
-                remoteAddress: conn?.remoteAddress.address,
-                remotePort: conn?.remotePort,
-                localPort: conn?.localPort,
-              ),
-              trustedProxies: trustedProxies,
-            );
-            final parsed = PathNormalizer.normalize(
-              request.rawPath,
-              trailingSlash: trailingSlashPolicy,
-            );
-            final match = parsed is NormalizedPath
-                ? gateways[parsed.path]
-                : null;
-            if (match == null) {
-              raw.response.statusCode = StatusCode.notFound.code;
-              await raw.response.close();
-              return;
-            }
-            if (!io.WebSocketTransformer.isUpgradeRequest(raw)) {
-              raw.response.statusCode = StatusCode.upgradeRequired.code;
-              raw.response.headers.set(HeaderNames.upgrade, 'websocket');
-              raw.response.headers.set(HeaderNames.connection, 'Upgrade');
-              await raw.response.close();
-              return;
-            }
-            final (scope, gateway) = match;
-            try {
-              await upgradeWebSocketGateway(
-                gateway,
-                request,
-                raw,
-                moduleScope: scope,
-                codecs: codecs,
-                jsonCodec: jsonCodec,
-              );
-            } on HttpException catch (e) {
-              await writeIoResponse(
-                raw.response,
-                Response.fromException(
-                  e,
-                  instance: request.rawPath,
-                  codec: jsonCodec,
-                ),
-              );
-            }
-          } catch (_) {
-            try {
-              raw.response.statusCode = StatusCode.internalServerError.code;
-              await raw.response.close();
-            } catch (_) {
-              // Socket already closed or upgraded.
-            }
-          }
-        }()),
-        onError: (Object _) {},
-        cancelOnError: false,
+      await bindDedicatedServer(
+        dedicatedHostByPort[entry.key]!,
+        entry.key,
+        entry.value,
       );
+    }
+    for (final (bindHost, normalized, scope, gateway) in ephemeralGateways) {
+      await bindDedicatedServer(bindHost, 0, {normalized: (scope, gateway)});
     }
   }
 
@@ -266,6 +315,9 @@ WebSocketMountHandle mountWebSocketGateways({
       for (final (_, gw) in entry.values) {
         gw.attachBoundPort(null);
       }
+    }
+    for (final (_, _, _, gw) in ephemeralGateways) {
+      gw.attachBoundPort(null);
     }
     await Future.wait(snapshot.map((s) => s.close(force: true)));
   }

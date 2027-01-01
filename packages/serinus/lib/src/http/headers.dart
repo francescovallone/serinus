@@ -469,30 +469,38 @@ final class MutableHeaders {
   /// Appends [fieldName] to the `Vary` header deduplicated case-insensitively
   /// (or keeps `*` if already present) per RFC 9110 §12.5.5.
   void addVary(String fieldName) {
-    final trimmed = fieldName.trim();
-    if (trimmed.isEmpty) return;
-    final existing = _values[HeaderNames.vary];
-    if (existing == null || existing.isEmpty) {
-      set(HeaderNames.vary, trimmed);
-      return;
+    final incoming = <String>[];
+    for (final part in fieldName.split(',')) {
+      final t = part.trim();
+      if (t.isNotEmpty) incoming.add(t);
     }
+    if (incoming.isEmpty) return;
+
+    final existing = _values[HeaderNames.vary];
     final tokens = <String>[];
     final seen = <String>{};
-    for (final v in existing) {
-      for (final part in v.split(',')) {
-        final t = part.trim();
-        if (t.isEmpty) continue;
-        if (t == '*') return; // Vary: * already covers everything
-        final lc = t.toLowerCase();
-        if (seen.add(lc)) tokens.add(t);
+    if (existing != null) {
+      for (final v in existing) {
+        for (final part in v.split(',')) {
+          final t = part.trim();
+          if (t.isEmpty) continue;
+          if (t == '*') return; // Vary: * already covers everything
+          if (seen.add(t.toLowerCase())) tokens.add(t);
+        }
       }
     }
-    if (trimmed == '*') {
-      set(HeaderNames.vary, '*');
-      return;
+    var changed = existing == null || existing.isEmpty;
+    for (final t in incoming) {
+      if (t == '*') {
+        set(HeaderNames.vary, '*');
+        return;
+      }
+      if (seen.add(t.toLowerCase())) {
+        tokens.add(t);
+        changed = true;
+      }
     }
-    if (seen.add(trimmed.toLowerCase())) {
-      tokens.add(trimmed);
+    if (changed && tokens.isNotEmpty) {
       set(HeaderNames.vary, tokens.join(', '));
     }
   }
@@ -567,18 +575,41 @@ String _validateHeaderName(String raw) {
   final lower = raw.toLowerCase();
   for (var i = 0; i < lower.length; i++) {
     final c = lower.codeUnitAt(i);
-    if (c <= 0x20 || c >= 0x7F || c == 0x3A) {
+    if (!_isHeaderTchar(c)) {
       throw FormatException('Invalid HTTP header name: "$raw"');
     }
   }
   return lower;
 }
 
+bool _isHeaderTchar(int c) {
+  if ((c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39)) return true;
+  return switch (c) {
+    0x21 || // !
+    0x23 || // #
+    0x24 || // $
+    0x25 || // %
+    0x26 || // &
+    0x27 || // '
+    0x2A || // *
+    0x2B || // +
+    0x2D || // -
+    0x2E || // .
+    0x5E || // ^
+    0x5F || // _
+    0x60 || // `
+    0x7C || // |
+    0x7E => true, // ~
+    _ => false,
+  };
+}
+
 void _validateHeaderValue(String name, String value) {
-  // Reject CR/LF/NUL to prevent HTTP Response Splitting (CRLF injection).
+  // Reject CTLs (except HTAB 0x09) and DEL (0x7F) per RFC 9110 §5.5 to prevent
+  // HTTP Response Splitting (CRLF injection) and terminal escape injection.
   for (var i = 0; i < value.length; i++) {
     final c = value.codeUnitAt(i);
-    if (c == 0x0D || c == 0x0A || c == 0x00) {
+    if ((c < 0x20 && c != 0x09) || c == 0x7F) {
       throw FormatException(
         'Invalid control character in value for HTTP header "$name"',
       );

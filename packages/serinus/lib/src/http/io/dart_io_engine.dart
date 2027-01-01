@@ -34,7 +34,7 @@ typedef DartIoUpgradeHandler = FutureOr<bool> Function(
 /// - Pre-allocated `dart:io` [io.ContentType] fast paths for standard responses.
 /// - `Date` header maintained once per second on `server.defaultResponseHeaders`.
 /// - Full per-request panic isolation & true graceful drain shutdown.
-final class DartIoHttpEngine implements HttpEngine {
+final class DartIoHttpEngine implements HttpEngine, HttpEngineErrorConfig {
   static const String _ctJson = 'application/json; charset=utf-8';
   static const String _ctProblemJson =
       'application/problem+json; charset=utf-8';
@@ -52,9 +52,11 @@ final class DartIoHttpEngine implements HttpEngine {
   final Duration? idleTimeout;
   final int maxBodySize;
   final TrustedProxies trustedProxies;
+  @override
   final bool exposeErrorDetails;
   final String? serverHeader;
   final Codec<Object?, List<int>>? jsonCodec;
+  @override
   final EngineErrorLogger? onError;
   DartIoUpgradeHandler? onUpgrade;
 
@@ -93,7 +95,11 @@ final class DartIoHttpEngine implements HttpEngine {
   bool get isSecure => securityContext != null;
 
   @override
-  String get host => _server?.address.address ?? bindAddress.toString();
+  String get host =>
+      _server?.address.address ??
+      (bindAddress is io.InternetAddress
+          ? (bindAddress as io.InternetAddress).address
+          : bindAddress.toString());
 
   @override
   int get port => _server?.port ?? bindPort;
@@ -244,8 +250,7 @@ final class DartIoHttpEngine implements HttpEngine {
         result.then<void>(
           (response) {
             try {
-              reqBacking.finishingResponse = true;
-              _finishResponse(ioReq, req, response, reqBacking.abortController);
+              _finishResponse(ioReq, req, response, reqBacking);
             } catch (e, st) {
               _handleRequestError(ioReq, req, reqBacking, e, st);
             }
@@ -257,8 +262,7 @@ final class DartIoHttpEngine implements HttpEngine {
         return;
       }
 
-      reqBacking.finishingResponse = true;
-      _finishResponse(ioReq, request, result, reqBacking.abortController);
+      _finishResponse(ioReq, request, result, reqBacking);
     } catch (e, st) {
       _handleRequestError(ioReq, request, backing, e, st);
     }
@@ -279,7 +283,7 @@ final class DartIoHttpEngine implements HttpEngine {
           ioReq,
           request,
           Response.fromException(error, instance: instance, codec: jsonCodec),
-          backing?.abortController,
+          backing,
         );
         return;
       }
@@ -299,7 +303,7 @@ final class DartIoHttpEngine implements HttpEngine {
           ),
           codec: jsonCodec,
         ),
-        backing?.abortController,
+        backing,
       );
     } catch (_) {
       try {
@@ -324,8 +328,7 @@ final class DartIoHttpEngine implements HttpEngine {
         return;
       }
       final response = await handler(request);
-      backing.finishingResponse = true;
-      _finishResponse(ioReq, request, response, backing.abortController);
+      _finishResponse(ioReq, request, response, backing);
     } catch (e, st) {
       _handleRequestError(ioReq, request, backing, e, st);
     }
@@ -335,7 +338,7 @@ final class DartIoHttpEngine implements HttpEngine {
     io.HttpRequest ioReq,
     Request? request,
     Response response, [
-    AbortController? abortController,
+    _DartIoRequestBacking? backing,
   ]) {
     final ioRes = ioReq.response;
     final isHead = request != null
@@ -406,18 +409,21 @@ final class DartIoHttpEngine implements HttpEngine {
       ioRes.headers.set(HeaderNames.connection, 'close');
     }
 
+    final abortController = backing?.abortController;
     final body = effective.body;
     switch (body) {
       case EmptyBody():
         if (!effective.status.forbidsBody && !isHead && !hasContentLength) {
           ioRes.contentLength = 0;
         }
+        backing?.finishingResponse = true;
         _closeAndComplete(ioRes, abortController);
       case BytesBody(bytes: final bytes):
         if (!hasContentLength) {
           ioRes.contentLength = bytes.length;
         }
         ioRes.add(bytes);
+        backing?.finishingResponse = true;
         _closeAndComplete(ioRes, abortController);
       case StreamBody():
         unawaited(
@@ -425,7 +431,7 @@ final class DartIoHttpEngine implements HttpEngine {
             ioRes,
             body,
             hasContentLength,
-            abortController,
+            backing,
           ),
         );
     }
@@ -445,11 +451,6 @@ final class DartIoHttpEngine implements HttpEngine {
     io.HttpResponse ioRes, [
     AbortController? abortController,
   ]) {
-    if (abortController == null && !_draining) {
-      _inFlightRequests--;
-      ioRes.close().ignore();
-      return;
-    }
     if (abortController == null) {
       unawaited(
         ioRes.close().then<void>(
@@ -474,12 +475,13 @@ final class DartIoHttpEngine implements HttpEngine {
     io.HttpResponse ioRes,
     StreamBody body,
     bool hasContentLength, [
-    AbortController? abortController,
+    _DartIoRequestBacking? backing,
   ]) async {
+    final abortController = backing?.abortController;
     try {
       if (body.contentLength != null && !hasContentLength) {
         ioRes.contentLength = body.contentLength!;
-      } else if (body.contentLength == null) {
+      } else if (body.contentLength == null && !hasContentLength) {
         ioRes.headers.chunkedTransferEncoding = true;
       }
       if (body.flushEachChunk) {
@@ -491,6 +493,7 @@ final class DartIoHttpEngine implements HttpEngine {
       } else {
         await ioRes.addStream(body.stream);
       }
+      backing?.finishingResponse = true;
       await ioRes.close();
     } on io.SocketException {
       abortController?.abort(const AbortException('Client disconnected'));
@@ -667,7 +670,7 @@ Future<void> writeIoResponse(io.HttpResponse ioRes, Response response) async {
     case StreamBody():
       if (body.contentLength != null && !hasContentLength) {
         ioRes.contentLength = body.contentLength!;
-      } else if (body.contentLength == null) {
+      } else if (body.contentLength == null && !hasContentLength) {
         ioRes.headers.chunkedTransferEncoding = true;
       }
       if (body.flushEachChunk) {

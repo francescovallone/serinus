@@ -19,8 +19,23 @@ abstract class Pipe<TIn, TOut> {
   ) = _FnPipe<TIn, TOut>;
 
   /// Chains this pipe into [next], creating a composed `Pipe<TIn, TNext>`.
-  Pipe<TIn, TNext> then<TNext>(Pipe<TOut?, TNext> next) =>
-      _ChainedPipe<TIn, TOut, TNext>(this, next);
+  ///
+  /// Throws [ArgumentError] eagerly if [next] cannot accept every value of
+  /// type [TOut] (for example chaining a nullable-output pipe into a pipe that
+  /// requires a non-null input).
+  Pipe<TIn, TNext> then<TNext>(Pipe<TOut?, TNext> next) {
+    final Object transformFn = next.transform;
+    if (transformFn
+        is! FutureOr<TNext> Function(TOut, RequestContext<Object?>)) {
+      throw ArgumentError.value(
+        next,
+        'next',
+        'Cannot chain $runtimeType (outputs $TOut) into ${next.runtimeType}: '
+            'next pipe does not accept all values of type $TOut.',
+      );
+    }
+    return _ChainedPipe<TIn, TOut, TNext>(this, next);
+  }
 }
 
 final class _FnPipe<TIn, TOut> extends Pipe<TIn, TOut> {

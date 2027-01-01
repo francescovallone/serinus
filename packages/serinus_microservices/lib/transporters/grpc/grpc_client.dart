@@ -27,7 +27,9 @@ final class SerinusGrpcClientInterceptor extends grpc.ClientInterceptor {
   grpc.CallOptions _enrichOptions(grpc.CallOptions options) {
     final extra = <String, String>{};
     if (metadataProvider != null) {
-      extra.addAll(metadataProvider!());
+      for (final entry in metadataProvider!().entries) {
+        extra[entry.key.toLowerCase()] = entry.value;
+      }
     }
     if (traceHeadersProvider != null) {
       for (final entry in traceHeadersProvider!().entries) {
@@ -79,9 +81,12 @@ final class GrpcClientOptions {
 /// Disposable gRPC channel wrapper managing W3C trace/metadata interceptors and
 /// cached typed gRPC stub instantiation via [use].
 final class GrpcClient implements Disposable {
+  static const int _maxFactoryMappings = 64;
+
   final GrpcClientOptions options;
   grpc.ClientChannel? _channel;
-  final Map<Object, grpc.Client> _cachedStubs = {};
+  final Map<Type, grpc.Client> _cachedStubs = {};
+  final Map<Object, Type> _factoryToType = {};
 
   GrpcClient(this.options);
 
@@ -121,8 +126,11 @@ final class GrpcClient implements Disposable {
       throw StateError('GrpcClient is not connected. Call connect() first.');
     }
     if (cache && callOptions == null && interceptors == null) {
-      final cached = _cachedStubs[factory];
-      if (cached is T) return cached;
+      final typeKey = T != grpc.Client ? T : _factoryToType[factory];
+      if (typeKey != null) {
+        final cached = _cachedStubs[typeKey];
+        if (cached is T) return cached;
+      }
     }
 
     final mergedOptions = options.defaultCallOptions != null
@@ -146,7 +154,13 @@ final class GrpcClient implements Disposable {
       interceptors: mergedInterceptors,
     );
     if (cache && callOptions == null && interceptors == null) {
-      _cachedStubs[factory] = stub;
+      final stubType = stub.runtimeType;
+      _cachedStubs[stubType] = stub;
+      if (!_factoryToType.containsKey(factory) &&
+          _factoryToType.length >= _maxFactoryMappings) {
+        _factoryToType.remove(_factoryToType.keys.first);
+      }
+      _factoryToType[factory] = stubType;
     }
     return stub;
   }
@@ -156,6 +170,7 @@ final class GrpcClient implements Disposable {
     await _channel?.shutdown();
     _channel = null;
     _cachedStubs.clear();
+    _factoryToType.clear();
   }
 
   @override

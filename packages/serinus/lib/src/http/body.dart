@@ -329,8 +329,11 @@ final class RequestBody {
   final int? _declaredLength;
   final void Function(Object error)? _streamErrorHandler;
   final Headers headers;
-  final int maxBytes;
+  int _maxBytes;
   final Codec<Object?, List<int>>? jsonCodec;
+
+  /// Effective maximum number of body bytes allowed on this request.
+  int get maxBytes => _maxBytes;
 
   bool _streamTaken = false;
   Future<Uint8List>? _bytesFuture;
@@ -339,12 +342,14 @@ final class RequestBody {
   RequestBody.stream(
     Stream<Uint8List> stream, {
     required this.headers,
-    this.maxBytes = defaultMaxBytes,
+    int maxBytes = defaultMaxBytes,
     this.jsonCodec,
     int? knownContentLength,
     void Function(Object error)? onStreamError,
   }) : _rawStream = stream,
        _prebuffered = null,
+       // ignore: prefer_initializing_formals
+       _maxBytes = maxBytes,
        _declaredLength = knownContentLength,
        _streamErrorHandler = onStreamError;
 
@@ -352,20 +357,24 @@ final class RequestBody {
   RequestBody.bytes(
     Uint8List bytes, {
     this.headers = Headers.empty,
-    this.maxBytes = defaultMaxBytes,
+    int maxBytes = defaultMaxBytes,
     this.jsonCodec,
   }) : _rawStream = null,
        _prebuffered = bytes,
+       // ignore: prefer_initializing_formals
+       _maxBytes = maxBytes,
        _declaredLength = bytes.length,
        _streamErrorHandler = null;
 
   /// Empty request body with zero allocations.
   RequestBody.empty({
     this.headers = Headers.empty,
-    this.maxBytes = defaultMaxBytes,
+    int maxBytes = defaultMaxBytes,
     this.jsonCodec,
   }) : _rawStream = null,
        _prebuffered = _emptyBytes,
+       // ignore: prefer_initializing_formals
+       _maxBytes = maxBytes,
        _declaredLength = 0,
        _streamErrorHandler = null;
 
@@ -376,10 +385,19 @@ final class RequestBody {
   /// consumed.
   bool get isConsumed => _streamTaken || _bytesFuture != null;
 
+  /// Monotonically tightens [maxBytes] in-place to [limit] (no-op if already
+  /// `<= limit`). Used by [BodySizeLimitMiddleware] so direct `request.body.*`
+  /// reads enforce route-level caps on chunked transfer encodings too.
+  void applyLimit(int limit) {
+    if (limit < _maxBytes) {
+      _maxBytes = limit;
+    }
+  }
+
   /// Returns a view of this body capped to [limit] bytes (returns `this` when
   /// [maxBytes] is already `<= limit`).
   RequestBody withMaxBytes(int limit) {
-    if (limit >= maxBytes) return this;
+    if (limit >= _maxBytes) return this;
     final prebuffered = _prebuffered;
     if (prebuffered != null) {
       return RequestBody.bytes(
@@ -388,6 +406,10 @@ final class RequestBody {
         maxBytes: limit,
         jsonCodec: jsonCodec,
       );
+    }
+    if (isConsumed) {
+      applyLimit(limit);
+      return this;
     }
     return RequestBody.stream(
       _rawStream!,

@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:serinus/serinus.dart';
+import 'package:serinus_client/serinus_client.dart';
 import 'package:test/test.dart';
 
 /// Wraps an [InMemoryResponse] with ergonomic `package:test` assertions.
@@ -296,6 +297,23 @@ final class SerinusTestApplication {
   /// v2-compatible alias for [tryRead<T>()].
   T? getProvider<T extends Object>() => tryRead<T>();
 
+  /// Creates an Eden-style [SerinusClient] dispatching directly into this test
+  /// application's [InMemoryHttpEngine] (auto-booting [serve] on first call).
+  SerinusClient createClient({
+    Map<String, String> defaultHeaders = const {},
+    FutureOr<Map<String, String>> Function()? headersProvider,
+    Duration? timeout,
+  }) => SerinusClient(
+    transport: _AutoBootTestTransport(this),
+    closeTransport: false,
+    defaultHeaders: defaultHeaders,
+    headersProvider: headersProvider,
+    timeout: timeout,
+  );
+
+  /// Creates a stateful [TestCookieJar] for multi-step cookie/session/CSRF tests.
+  TestCookieJar createCookieJar() => TestCookieJar();
+
   /// Dispatches a synthetic HTTP request through the full Serinus v3 pipeline.
   Future<TestResponse> request(
     HttpMethod method,
@@ -330,16 +348,17 @@ final class SerinusTestApplication {
       );
     }
 
-    final (existingBody, rawBytes, inferredType) = await _prepareBody(
+    final (existingBody, rawBytes, rawStream, inferredType) = _prepareBody(
       body,
       encoding,
     );
 
-    final effectiveType = contentType ?? inferredType;
-    if (effectiveType != null) {
+    if (contentType != null) {
+      mutableHeaders.set(HeaderNames.contentType, contentType.toHeaderValue());
+    } else if (inferredType != null) {
       mutableHeaders.setIfAbsent(
         HeaderNames.contentType,
-        effectiveType.toHeaderValue(),
+        inferredType.toHeaderValue(),
       );
     }
     if (rawBytes != null) {
@@ -352,13 +371,19 @@ final class SerinusTestApplication {
     final immutableHeaders = mutableHeaders.toImmutable();
     final requestBody =
         existingBody ??
-        (rawBytes != null
-            ? RequestBody.bytes(
-                rawBytes,
+        (rawStream != null
+            ? RequestBody.stream(
+                rawStream,
                 headers: immutableHeaders,
                 maxBytes: engine.maxBodySize,
               )
-            : RequestBody.empty(headers: immutableHeaders));
+            : (rawBytes != null
+                  ? RequestBody.bytes(
+                      rawBytes,
+                      headers: immutableHeaders,
+                      maxBytes: engine.maxBodySize,
+                    )
+                  : RequestBody.empty(headers: immutableHeaders)));
 
     final req = Request(
       method: method,
@@ -527,18 +552,28 @@ final class SerinusTestApplication {
       for (final e in queryParameters.entries)
         if (e.value != null)
           e.key: e.value is Iterable
-              ? [for (final item in e.value! as Iterable) '$item']
+              ? [
+                  for (final item in e.value! as Iterable)
+                    if (item != null) '$item',
+                ]
               : '${e.value}',
     };
     return parsed.replace(queryParameters: merged);
   }
 
-  Future<(RequestBody?, Uint8List?, MediaType?)> _prepareBody(
+  (RequestBody?, Uint8List?, Stream<Uint8List>?, MediaType?) _prepareBody(
     Object? body,
     Encoding encoding,
-  ) async {
-    if (body == null) return (null, null, null);
-    if (body is RequestBody) return (body, null, null);
+  ) {
+    if (body == null) return (null, null, null, null);
+    if (body is RequestBody) return (body, null, null, null);
+
+    if (body is Stream<List<int>>) {
+      final stream = body.map(
+        (chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+      );
+      return (null, null, stream, MediaType.octetStream);
+    }
 
     Uint8List bytes;
     MediaType inferred;
@@ -548,13 +583,6 @@ final class SerinusTestApplication {
       inferred = MediaType.octetStream;
     } else if (body is List<int>) {
       bytes = Uint8List.fromList(body);
-      inferred = MediaType.octetStream;
-    } else if (body is Stream<List<int>>) {
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in body) {
-        builder.add(chunk);
-      }
-      bytes = builder.takeBytes();
       inferred = MediaType.octetStream;
     } else if (body is String) {
       bytes = Uint8List.fromList(encoding.encode(body));
@@ -576,7 +604,83 @@ final class SerinusTestApplication {
       }
     }
 
-    return (null, bytes, inferred);
+    return (null, bytes, null, inferred);
+  }
+}
+
+final class _AutoBootTestTransport implements ContractTransport {
+  final SerinusTestApplication _testApp;
+  late final InMemoryContractTransport _delegate = InMemoryContractTransport(
+    _testApp.engine,
+  );
+
+  _AutoBootTestTransport(this._testApp);
+
+  @override
+  Future<ContractTransportResponse> send(
+    ContractTransportRequest request,
+  ) async {
+    await _testApp.serve();
+    return _delegate.send(request);
+  }
+
+  @override
+  void close() => _delegate.close();
+}
+
+/// Stateful in-memory cookie jar for multi-request session, auth, and CSRF
+/// tests against [SerinusTestApplication].
+final class TestCookieJar {
+  final Map<String, String> _cookies = {};
+
+  /// Current cookies ready to pass to `testApp.get(..., cookies: jar.cookies)`.
+  List<HttpCookie> get cookies => [
+    for (final e in _cookies.entries) HttpCookie(e.key, e.value),
+  ];
+
+  /// Reads the stored cookie value for [name], or `null` if absent.
+  String? operator [](String name) => _cookies[name];
+
+  /// Whether [name] is currently stored in the jar.
+  bool contains(String name) => _cookies.containsKey(name);
+
+  /// Clears all cookies from the jar.
+  void clear() => _cookies.clear();
+
+  /// Captures `Set-Cookie` headers from [response], removing cookies expired
+  /// via `Max-Age=0` or a past `Expires` date.
+  TestResponse capture(TestResponse response) {
+    final now = DateTime.now().toUtc();
+    for (final raw in response.setCookies) {
+      final parts = raw.split(';');
+      if (parts.isEmpty) continue;
+      final first = parts.first.trim();
+      final eq = first.indexOf('=');
+      if (eq <= 0) continue;
+      final name = first.substring(0, eq).trim();
+      final value = first.substring(eq + 1).trim();
+      var deleted = false;
+      for (var i = 1; i < parts.length; i++) {
+        final attr = parts[i].trim();
+        final aEq = attr.indexOf('=');
+        if (aEq <= 0) continue;
+        final key = attr.substring(0, aEq).trim().toLowerCase();
+        final val = attr.substring(aEq + 1).trim();
+        if (key == 'max-age') {
+          final secs = int.tryParse(val);
+          if (secs != null && secs <= 0) deleted = true;
+        } else if (key == 'expires') {
+          final dt = HttpDateCodec.tryParse(val);
+          if (dt != null && !dt.isAfter(now)) deleted = true;
+        }
+      }
+      if (deleted) {
+        _cookies.remove(name);
+      } else {
+        _cookies[name] = value;
+      }
+    }
+    return response;
   }
 }
 

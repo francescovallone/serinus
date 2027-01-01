@@ -29,6 +29,8 @@ final class BodySizeLimitMiddleware extends Middleware {
       throw ContentTooLargeException(maxBytes: maxBytes);
     }
 
+    ctx.request.body.applyLimit(maxBytes);
+
     final existing = ctx.get(maxBodyBytesKey);
     if (existing == null || maxBytes < existing) {
       ctx.set(maxBodyBytesKey, maxBytes);

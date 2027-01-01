@@ -59,9 +59,12 @@ class Module extends DiModule {
 
   /// Collects module-level middlewares, guards, and hooks (interceptors are
   /// compiled separately around the handler).
-  List<MiddlewareFn> collectModuleMiddlewares() => collectPipelineMiddlewares(
+  List<MiddlewareFn> collectModuleMiddlewares({
+    bool separateOnResponse = false,
+  }) => collectPipelineMiddlewares(
     middlewares: middlewares,
     guards: guards,
     hooks: hooks,
+    separateOnResponse: separateOnResponse,
   );
 }

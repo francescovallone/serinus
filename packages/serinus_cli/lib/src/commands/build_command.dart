@@ -62,13 +62,20 @@ class BuildCommand extends Command<int> {
   }
 
   /// Resolves the default output path inside `dist/` for [name] and [target].
+  ///
+  /// Appends `.exe` for `exe` targets on Windows.
   @visibleForTesting
-  static String defaultOutputPath(String name, String target) {
+  static String defaultOutputPath(
+    String name,
+    String target, {
+    bool? isWindows,
+  }) {
+    final windows = isWindows ?? Platform.isWindows;
     return switch (target) {
       'wasm' => 'dist/$name.wasm',
       'js' => 'dist/$name.js',
       'aot-snapshot' => 'dist/$name.aot',
-      _ => 'dist/$name',
+      _ => windows ? 'dist/$name.exe' : 'dist/$name',
     };
   }
 
@@ -87,9 +94,12 @@ class BuildCommand extends Command<int> {
       );
     }
 
+    final canonicalOut = p.canonicalize(outputFile.path);
     final files = <File>[];
     await for (final entity in sourceDir.list(recursive: true, followLinks: false)) {
-      if (entity is File) files.add(entity);
+      if (entity is File && p.canonicalize(entity.path) != canonicalOut) {
+        files.add(entity);
+      }
     }
     files.sort((a, b) => a.path.compareTo(b.path));
 
@@ -105,8 +115,9 @@ class BuildCommand extends Command<int> {
       final rel = p.posix.joinAll(
         p.split(p.relative(file.path, from: sourceDir.path)),
       );
+      final escapedRel = _escapeDartStringLiteral(rel);
       final encoded = base64.encode(await file.readAsBytes());
-      buf.writeln("  '$rel': base64Decode('$encoded'),");
+      buf.writeln("  '$escapedRel': base64Decode('$encoded'),");
     }
     buf.writeln('};');
 
@@ -115,6 +126,15 @@ class BuildCommand extends Command<int> {
     }
     await outputFile.writeAsString(buf.toString());
     return files.length;
+  }
+
+  static String _escapeDartStringLiteral(String value) {
+    return value
+        .replaceAll(r'\', r'\\')
+        .replaceAll("'", r"\'")
+        .replaceAll(r'$', r'\$')
+        .replaceAll('\r', r'\r')
+        .replaceAll('\n', r'\n');
   }
 
   @override

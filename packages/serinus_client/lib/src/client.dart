@@ -21,12 +21,13 @@ final class SerinusClient {
   SerinusClient({
     String? baseUrl,
     ContractTransport? transport,
+    bool closeTransport = true,
     this.defaultHeaders = const {},
     this.headersProvider,
     this.timeout,
   }) : baseUri = _parseBaseUri(baseUrl, transport),
        _transport = transport ?? transport_factory.createDefaultTransport(),
-       _ownsTransport = true;
+       _ownsTransport = transport == null || closeTransport;
 
   SerinusClient._scoped(
     this._transport, {
@@ -62,7 +63,8 @@ final class SerinusClient {
       return Uri.parse('http://localhost');
     }
     final parsed = Uri.parse(baseUrl);
-    if (!parsed.hasScheme || parsed.host.isEmpty) {
+    if ((parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
       throw ArgumentError.value(
         baseUrl,
         'baseUrl',
@@ -70,6 +72,17 @@ final class SerinusClient {
       );
     }
     return parsed;
+  }
+
+  static void _mergeHeadersCaseInsensitive(
+    Map<String, String> target,
+    Map<String, String> additions,
+  ) {
+    for (final entry in additions.entries) {
+      final lower = entry.key.toLowerCase();
+      target.removeWhere((k, _) => k.toLowerCase() == lower);
+      target[entry.key] = entry.value;
+    }
   }
 
   /// Executes [endpoint] and returns a discriminated [ApiResponse] (`ApiOk`,
@@ -82,20 +95,23 @@ final class SerinusClient {
     Map<String, String>? headers,
     Duration? timeout,
   }) async {
+    ContractTransportResponse? response;
+    Object? rawBody;
     try {
       final resolvedPath = _resolvePath(endpoint, params);
       final encodedQuery = _encodeQuery(endpoint, query);
       final uri = _buildUri(baseUri, resolvedPath, encodedQuery);
 
-      final mergedHeaders = <String, String>{...defaultHeaders};
+      final mergedHeaders = <String, String>{};
+      _mergeHeadersCaseInsensitive(mergedHeaders, defaultHeaders);
       final dynamicHeaders = headersProvider != null
           ? await headersProvider!()
           : null;
       if (dynamicHeaders != null) {
-        mergedHeaders.addAll(dynamicHeaders);
+        _mergeHeadersCaseInsensitive(mergedHeaders, dynamicHeaders);
       }
       if (headers != null) {
-        mergedHeaders.addAll(headers);
+        _mergeHeadersCaseInsensitive(mergedHeaders, headers);
       }
 
       Uint8List? bodyBytes;
@@ -109,7 +125,7 @@ final class SerinusClient {
         _setHeaderIfAbsent(mergedHeaders, 'accept', accept.split(';').first);
       }
 
-      final response = await _transport.send(
+      response = await _transport.send(
         ContractTransportRequest(
           method: endpoint.method,
           uri: uri,
@@ -130,6 +146,7 @@ final class SerinusClient {
       }
 
       final looseBody = decodeLooseBody(response.bodyBytes, contentType);
+      rawBody = looseBody;
       final errCodec = endpoint.effectiveErrorCodec;
       if (errCodec != null) {
         final decodedError = errCodec.decode(
@@ -162,7 +179,19 @@ final class SerinusClient {
         rawBody: looseBody,
       );
     } catch (error, stackTrace) {
-      return ApiFailure<TRes, TErr>(error: error, stackTrace: stackTrace);
+      return ApiFailure<TRes, TErr>(
+        error: error,
+        stackTrace: stackTrace,
+        status: response?.status,
+        rawBody:
+            rawBody ??
+            (response != null
+                ? decodeLooseBody(
+                    response.bodyBytes,
+                    response.header('content-type'),
+                  )
+                : null),
+      );
     }
   }
 
@@ -279,17 +308,26 @@ final class SerinusClient {
     String encodedPath,
     Map<String, Object?>? query,
   ) {
+    final qIdx = encodedPath.indexOf('?');
+    final rawRoutePath =
+        qIdx == -1 ? encodedPath : encodedPath.substring(0, qIdx);
+    final embeddedQuery =
+        qIdx == -1 ? null : encodedPath.substring(qIdx + 1);
+
     final basePath = base.path;
     final cleanBase = basePath.endsWith('/')
         ? basePath.substring(0, basePath.length - 1)
         : basePath;
-    final cleanRoute = encodedPath.startsWith('/')
-        ? encodedPath
-        : '/$encodedPath';
-    final fullPath = '$cleanBase$cleanRoute';
+    final cleanRoute = rawRoutePath.startsWith('/')
+        ? rawRoutePath
+        : '/$rawRoutePath';
+    final fullPath = (cleanBase.isNotEmpty && cleanRoute == '/')
+        ? cleanBase
+        : '$cleanBase$cleanRoute';
 
     final queryParts = <String>[
       if (base.hasQuery && base.query.isNotEmpty) base.query,
+      if (embeddedQuery != null && embeddedQuery.isNotEmpty) embeddedQuery,
     ];
     if (query != null) {
       for (final entry in query.entries) {

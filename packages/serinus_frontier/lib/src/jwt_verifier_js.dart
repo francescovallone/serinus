@@ -39,6 +39,7 @@ Future<bool> verifyJwtSignature({
   required Uint8List signature,
 }) async {
   if (!jwk.supportsAlgorithm(algorithm)) return false;
+  if (algorithm.startsWith('RS') && !jwk.hasValidRsaParams()) return false;
   final (importAlg, verifyAlg, publicJwk) = _webCryptoParams(algorithm, jwk);
   final cryptoKey = await _getOrImportKey(jwk, algorithm, importAlg, publicJwk);
   final ok = await _subtleCrypto
@@ -111,4 +112,49 @@ Future<JSObject> _getOrImportKey(
     default:
       throw UnsupportedError('Unsupported WebCrypto JWT algorithm "$alg".');
   }
+}
+
+/// Synchronous pure-Dart RSA verification is intentionally tree-shaken out of
+/// JS/Wasm bundles; use [JwtAuthStrategy] (backed by hardware WebCrypto) on
+/// web/edge targets.
+bool verifyRsaPkcs1v15({
+  required String algorithm,
+  required Jwk jwk,
+  required Uint8List signingInput,
+  required Uint8List signature,
+  int minKeyBits = 2048,
+}) {
+  throw UnsupportedError(
+    'Synchronous verifyRsaPkcs1v15 is unavailable on JS/Wasm targets; '
+    'use JwtAuthStrategy with WebCrypto instead.',
+  );
+}
+
+/// Synchronous pure-Dart RS256 verification stub for JS/Wasm bundles.
+bool verifyRsaPkcs1v15Sha256({
+  required Jwk jwk,
+  required Uint8List signingInput,
+  required Uint8List signature,
+  int minKeyBits = 2048,
+}) => verifyRsaPkcs1v15(
+  algorithm: 'RS256',
+  jwk: jwk,
+  signingInput: signingInput,
+  signature: signature,
+  minKeyBits: minKeyBits,
+);
+
+/// Synchronous pure-Dart ECDSA verification is intentionally tree-shaken out
+/// of JS/Wasm bundles; use [JwtAuthStrategy] (backed by hardware WebCrypto) on
+/// web/edge targets.
+bool verifyEcdsa({
+  required String algorithm,
+  required Jwk jwk,
+  required Uint8List signingInput,
+  required Uint8List signature,
+}) {
+  throw UnsupportedError(
+    'Synchronous verifyEcdsa is unavailable on JS/Wasm targets; '
+    'use JwtAuthStrategy with WebCrypto instead.',
+  );
 }

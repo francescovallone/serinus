@@ -77,10 +77,13 @@ abstract final class OpenApiPathTemplates {
       final isLast = i == segments.length - 1;
 
       if (seg == '**') {
-        const name = 'wildcard';
+        final name = wildcardCounter == 0
+            ? 'wildcard'
+            : 'wildcard$wildcardCounter';
+        wildcardCounter++;
         renderedSegments.add('{$name}');
         params.add(
-          const ExtractedPathParam(name: name, isWildcard: true),
+          ExtractedPathParam(name: name, isWildcard: true),
         );
         continue;
       }

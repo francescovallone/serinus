@@ -48,15 +48,17 @@ final class W3cTraceContext {
     if (rawTp == null) return null;
     final match = _traceparentRe.firstMatch(rawTp);
     if (match == null) return null;
+    final version = match.group(1)!;
     final traceId = match.group(2)!;
     final parentId = match.group(3)!;
-    // W3C spec forbids all-zero trace-id or parent-id.
-    if (traceId == '00000000000000000000000000000000' ||
+    // W3C Trace Context forbids version 'ff' and all-zero trace-id or parent-id.
+    if (version == 'ff' ||
+        traceId == '00000000000000000000000000000000' ||
         parentId == '0000000000000000') {
       return null;
     }
     return W3cTraceContext(
-      version: match.group(1)!,
+      version: version,
       traceId: traceId,
       parentId: parentId,
       traceFlags: match.group(4)!,

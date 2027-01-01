@@ -8,6 +8,7 @@ workspace:
   - packages/serinus_contract
   - packages/serinus_client
   - packages/serinus_openapi
+  - packages/serinus_openapi_analyzer
   - packages/serinus_cli
   - packages/serinus_config
   - packages/serinus_frontier

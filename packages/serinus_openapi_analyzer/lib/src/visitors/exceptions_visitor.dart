@@ -3,9 +3,9 @@ import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:serinus/serinus.dart';
+import 'package:serinus_openapi/serinus_openapi.dart';
 
 import '../analyzer.dart';
-import '../models.dart';
 
 /// Public map of built-in Serinus v3 [HttpException] class names to their
 /// default HTTP status code and RFC 9457 Problem Details example JSON body.
@@ -218,11 +218,6 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
         constructor,
       );
       if (fromArgs != null) return fromArgs;
-      final fromElement = _statusCodeFromConstructorElement(
-        expression.constructorName.element,
-        visited: <ConstructorElement>{},
-      );
-      if (fromElement != null) return fromElement;
     }
     return _statusCodeFromClassDeclaration(
       classDeclaration,
@@ -306,30 +301,6 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
         final fromSuper = _statusCodeFromSuperInvocation(initializer);
         if (fromSuper != null) return fromSuper;
       }
-    }
-    return null;
-  }
-
-  int? _statusCodeFromConstructorElement(
-    ConstructorElement? element, {
-    required Set<ConstructorElement> visited,
-  }) {
-    if (element == null || !visited.add(element)) return null;
-    final redirected = element.redirectedConstructor;
-    if (redirected != null) {
-      final value = _statusCodeFromConstructorElement(
-        redirected,
-        visited: visited,
-      );
-      if (value != null) return value;
-    }
-    final superConstructor = element.superConstructor;
-    if (superConstructor != null) {
-      final value = _statusCodeFromConstructorElement(
-        superConstructor,
-        visited: visited,
-      );
-      if (value != null) return value;
     }
     return null;
   }
@@ -556,11 +527,93 @@ class ExceptionCollectorVisitor extends RecursiveAstVisitor<void> {
     return null;
   }
 
+  static const Map<String, int> _statusCodeConstants = {
+    'continue_': 100,
+    'switchingProtocols': 101,
+    'processing': 102,
+    'earlyHints': 103,
+    'ok': 200,
+    'created': 201,
+    'accepted': 202,
+    'nonAuthoritativeInformation': 203,
+    'noContent': 204,
+    'resetContent': 205,
+    'partialContent': 206,
+    'multiStatus': 207,
+    'alreadyReported': 208,
+    'imUsed': 226,
+    'multipleChoices': 300,
+    'movedPermanently': 301,
+    'found': 302,
+    'seeOther': 303,
+    'notModified': 304,
+    'temporaryRedirect': 307,
+    'permanentRedirect': 308,
+    'badRequest': 400,
+    'unauthorized': 401,
+    'paymentRequired': 402,
+    'forbidden': 403,
+    'notFound': 404,
+    'methodNotAllowed': 405,
+    'notAcceptable': 406,
+    'proxyAuthenticationRequired': 407,
+    'requestTimeout': 408,
+    'conflict': 409,
+    'gone': 410,
+    'lengthRequired': 411,
+    'preconditionFailed': 412,
+    'contentTooLarge': 413,
+    'payloadTooLarge': 413,
+    'uriTooLong': 414,
+    'unsupportedMediaType': 415,
+    'rangeNotSatisfiable': 416,
+    'expectationFailed': 417,
+    'imATeapot': 418,
+    'misdirectedRequest': 421,
+    'unprocessableContent': 422,
+    'unprocessableEntity': 422,
+    'locked': 423,
+    'failedDependency': 424,
+    'tooEarly': 425,
+    'upgradeRequired': 426,
+    'preconditionRequired': 428,
+    'tooManyRequests': 429,
+    'requestHeaderFieldsTooLarge': 431,
+    'unavailableForLegalReasons': 451,
+    'internalServerError': 500,
+    'notImplemented': 501,
+    'badGateway': 502,
+    'serviceUnavailable': 503,
+    'gatewayTimeout': 504,
+    'httpVersionNotSupported': 505,
+    'insufficientStorage': 507,
+    'loopDetected': 508,
+  };
+
   int? _evaluateIntConstant(Argument expression) {
     final expr = expression is NamedArgument
         ? expression.argumentExpression
         : expression as Expression;
     if (expr is IntegerLiteral) return expr.value;
+    // Serinus v3 `StatusCode.badRequest` / `serinus.StatusCode.notFound`
+    if (expr is PrefixedIdentifier && expr.prefix.name == 'StatusCode') {
+      return _statusCodeConstants[expr.identifier.name];
+    }
+    if (expr is PropertyAccess &&
+        expr.target?.toSource().endsWith('StatusCode') == true) {
+      return _statusCodeConstants[expr.propertyName.name];
+    }
+    // Serinus v3 `StatusCode(418)` / `const StatusCode(418)`
+    if (expr is InstanceCreationExpression &&
+        expr.constructorName.type.name.lexeme == 'StatusCode' &&
+        expr.argumentList.arguments.isNotEmpty) {
+      return _evaluateIntConstant(expr.argumentList.arguments.first);
+    }
+    if (expr is MethodInvocation &&
+        expr.methodName.name == 'StatusCode' &&
+        expr.argumentList.arguments.isNotEmpty) {
+      return _evaluateIntConstant(expr.argumentList.arguments.first);
+    }
     return null;
   }
 

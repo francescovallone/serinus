@@ -16,6 +16,7 @@ import 'dart_subset.dart';
 final class PlaygroundRuntime {
   SerinusApplication? _app;
   InMemoryHttpEngine? _engine;
+  PlaygroundEvaluator? _evaluator;
   final List<String> _logs = [];
   final Map<String, Map<String, Object?>> _routeMeta = {};
 
@@ -43,6 +44,7 @@ final class PlaygroundRuntime {
       }
       _app = build.app;
       _engine = engine;
+      _evaluator = evaluator;
 
       final graph = GraphInspector.inspect(build.app);
       final prefixStr = build.app.globalPrefix?.prefix ?? '';
@@ -119,6 +121,7 @@ final class PlaygroundRuntime {
     }
 
     final reqLogsStart = _logs.length;
+    _evaluator?.resetBudget();
     final methodStr = (rawReq['method']?.toString() ?? 'GET').toUpperCase();
     final method = HttpMethod.tryParse(methodStr) ?? HttpMethod.get;
 
@@ -126,18 +129,37 @@ final class PlaygroundRuntime {
     if (rawPath.isEmpty) rawPath = '/';
     if (!rawPath.startsWith('/')) rawPath = '/$rawPath';
 
-    final uri = Uri.parse('http://serinus.wasm$rawPath');
+    final Uri uri;
+    final Headers headers;
+    try {
+      uri = Uri.parse('http://serinus.wasm$rawPath');
 
-    final rawHeaders = rawReq['headers'];
-    final headerMap = <String, String>{};
-    if (rawHeaders is Map) {
-      for (final e in rawHeaders.entries) {
-        final k = e.key.toString().trim();
-        final v = e.value?.toString() ?? '';
-        if (k.isNotEmpty) headerMap[k] = v;
+      final rawHeaders = rawReq['headers'];
+      final headerMap = <String, String>{};
+      if (rawHeaders is Map) {
+        for (final e in rawHeaders.entries) {
+          final k = e.key.toString().trim();
+          final v = e.value?.toString() ?? '';
+          if (k.isNotEmpty) headerMap[k] = v;
+        }
       }
+      headers = Headers.from(headerMap);
+    } on FormatException catch (e) {
+      return {
+        'ok': false,
+        'status': 400,
+        'reasonPhrase': 'Bad Request',
+        'headers': <String, List<String>>{},
+        'body': jsonEncode({
+          'title': 'Bad Request',
+          'status': 400,
+          'detail': e.message,
+        }),
+        'sizeBytes': 0,
+        'durationMs': 0.0,
+        'logs': const <String>[],
+      };
     }
-    final headers = Headers.from(headerMap);
 
     final rawBody = rawReq['body']?.toString();
     final body = (rawBody != null && rawBody.isNotEmpty)
@@ -190,6 +212,7 @@ final class PlaygroundRuntime {
     final app = _app;
     _app = null;
     _engine = null;
+    _evaluator = null;
     _logs.clear();
     _routeMeta.clear();
     if (app != null) {

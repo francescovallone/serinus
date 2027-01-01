@@ -283,5 +283,41 @@ void main() {
       );
       expect((v2 as FoundRoute<String>).handler, 'orders-v2');
     });
+
+    test('AtlasRouter restores wildcardCounter on backtrack and PathNormalizer rejects %00', () {
+      final router = AtlasRouter<String>()
+        ..add(HttpMethod.post, '/a/*/end', 'post-end')
+        ..add(HttpMethod.get, '/:first/*', 'get-wild');
+
+      final match = router.lookup(HttpMethod.get, '/a/hello');
+      expect(match, isA<FoundRoute<String>>());
+      final found = match as FoundRoute<String>;
+      expect(found.handler, 'get-wild');
+      expect(found.params['first'], 'a');
+      expect(found.params['*'], 'hello');
+      expect(found.params['*1'], isNull);
+
+      final nul = PathNormalizer.normalize('/files/report.txt%00.png');
+      expect(nul, isA<MalformedPath>());
+    });
+
+    test('VersionedRouter falls back to versionNeutral routes instead of false 405', () {
+      final router =
+          VersionedRouter<String>(
+              versioning: const HeaderVersioning(header: 'X-API-Version'),
+            )
+            ..add(HttpMethod.get, '/users', 'neutral-get', versions: [versionNeutral])
+            ..add(HttpMethod.post, '/users', 'v2-post', versions: ['2']);
+
+      final match = router.lookupRequest(
+        Request(
+          method: HttpMethod.get,
+          uri: Uri.parse('/users'),
+          headers: Headers.from(const {'x-api-version': '2'}),
+        ),
+      );
+      expect(match, isA<FoundRoute<String>>());
+      expect((match as FoundRoute<String>).handler, 'neutral-get');
+    });
   });
 }

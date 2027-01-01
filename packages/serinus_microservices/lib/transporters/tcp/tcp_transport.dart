@@ -20,11 +20,23 @@ final class TcpOptions {
   /// Maximum allowed NDJSON frame size in bytes.
   final int maxFrameBytes;
 
+  /// Maximum concurrent in-flight frames processed per TCP connection.
+  final int maxInFlightPerConnection;
+
+  /// Maximum simultaneous active TCP client connections (default `1024`).
+  final int maxConnections;
+
+  /// Optional idle timeout closing inactive TCP connections.
+  final Duration? idleTimeout;
+
   const TcpOptions({
     this.host = '127.0.0.1',
     required this.port,
     this.shared = false,
     this.maxFrameBytes = NdjsonFramer.defaultMaxFrameBytes,
+    this.maxInFlightPerConnection = 64,
+    this.maxConnections = 1024,
+    this.idleTimeout,
   });
 }
 
@@ -76,7 +88,19 @@ final class TcpTransport implements TransportAdapter {
   }
 
   void _handleConnection(Socket socket) {
-    final clientId = '${socket.remoteAddress.address}:${socket.remotePort}';
+    if (options.maxConnections > 0 &&
+        _connections.length >= options.maxConnections) {
+      socket.destroy();
+      return;
+    }
+    final String clientId;
+    try {
+      clientId = '${socket.remoteAddress.address}:${socket.remotePort}';
+    } on SocketException {
+      socket.destroy();
+      return;
+    }
+    unawaited(socket.done.catchError((Object _) {}));
     _connections[clientId] = socket;
     if (!_events.isClosed) {
       _events.add(TransportEvent('connected', clientId: clientId));
@@ -93,42 +117,165 @@ final class TcpTransport implements TransportAdapter {
     );
   }
 
-  Future<void> _processSocket(Socket socket, String clientId) async {
+  void _safeWritePacket(Socket socket, ResponsePacket packet, String clientId) {
     try {
-      await for (final jsonMsg in _framer.decodeStream(socket)) {
-        if (!_events.isClosed) {
-          _events.add(TransportEvent('data', clientId: clientId));
-        }
-        final pattern = jsonMsg['pattern'];
-        if (pattern is! String || pattern.isEmpty) {
-          final errPacket = ResponsePacket(
-            pattern: pattern?.toString() ?? '',
-            id: jsonMsg['id'] as String?,
-            isError: true,
-            payload: {'message': 'Missing required "pattern" field.'},
-          );
-          socket.add(_framer.encode(errPacket.toJson()));
-          continue;
-        }
-
-        final packet = MessagePacket.fromJson(jsonMsg);
-        final dispatcher = _dispatcher;
-        if (dispatcher == null) continue;
-
-        switch (packet) {
-          case RequestPacket():
-            final response = await dispatcher.dispatchMessage(packet);
-            socket.add(_framer.encode(response.toJson()));
-          case EventPacket():
-            await dispatcher.dispatchEvent(packet);
-          case ResponsePacket():
-            break;
-        }
-      }
+      socket.add(_framer.encode(packet.toJson()));
     } catch (error) {
       if (!_events.isClosed) {
         _events.add(TransportEvent('error', clientId: clientId, error: error));
       }
+      final fallback = ResponsePacket(
+        pattern: packet.pattern,
+        id: packet.id,
+        isError: true,
+        payload: {'message': 'Failed to serialize RPC response.'},
+      );
+      try {
+        socket.add(_framer.encode(fallback.toJson()));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _processSocket(Socket socket, String clientId) async {
+    final done = Completer<void>();
+    final maxInFlight = options.maxInFlightPerConnection < 1
+        ? 1
+        : options.maxInFlightPerConnection;
+    var inFlight = 0;
+    var streamDone = false;
+    late StreamSubscription<Map<String, Object?>> sub;
+    Timer? idleTimer;
+
+    void resetIdleTimer() {
+      final timeout = options.idleTimeout;
+      if (timeout == null) return;
+      idleTimer?.cancel();
+      idleTimer = Timer(timeout, () {
+        streamDone = true;
+        if (!done.isCompleted) done.complete();
+        socket.destroy();
+      });
+    }
+
+    resetIdleTimer();
+
+    void maybeComplete() {
+      if (streamDone && inFlight == 0 && !done.isCompleted) {
+        done.complete();
+      }
+    }
+
+    Future<void> handleFrame(Map<String, Object?> jsonMsg) async {
+      try {
+        if (!_events.isClosed) {
+          _events.add(TransportEvent('data', clientId: clientId));
+        }
+        final rawId = jsonMsg['id'];
+        final stringId = rawId is String ? rawId : rawId?.toString();
+        final pattern = jsonMsg['pattern'];
+        if (pattern is! String || pattern.isEmpty) {
+          _safeWritePacket(
+            socket,
+            ResponsePacket(
+              pattern: pattern?.toString() ?? '',
+              id: stringId,
+              isError: true,
+              payload: {'message': 'Missing required "pattern" field.'},
+            ),
+            clientId,
+          );
+          return;
+        }
+
+        final MessagePacket packet;
+        try {
+          packet = MessagePacket.fromJson(jsonMsg);
+        } catch (error) {
+          _safeWritePacket(
+            socket,
+            ResponsePacket(
+              pattern: pattern,
+              id: stringId,
+              isError: true,
+              payload: {'message': 'Malformed RPC packet.'},
+            ),
+            clientId,
+          );
+          if (!_events.isClosed) {
+            _events.add(
+              TransportEvent('error', clientId: clientId, error: error),
+            );
+          }
+          return;
+        }
+
+        final dispatcher = _dispatcher;
+        if (dispatcher == null) return;
+
+        switch (packet) {
+          case RequestPacket():
+            final response = await dispatcher.dispatchMessage(packet);
+            _safeWritePacket(socket, response, clientId);
+          case EventPacket():
+            try {
+              await dispatcher.dispatchEvent(packet);
+            } catch (error) {
+              if (!_events.isClosed) {
+                _events.add(
+                  TransportEvent('error', clientId: clientId, error: error),
+                );
+              }
+            }
+          case ResponsePacket():
+            break;
+        }
+      } catch (error) {
+        if (!_events.isClosed) {
+          _events.add(
+            TransportEvent('error', clientId: clientId, error: error),
+          );
+        }
+      } finally {
+        inFlight--;
+        if (sub.isPaused && inFlight < maxInFlight) {
+          sub.resume();
+        }
+        maybeComplete();
+      }
+    }
+
+    sub = _framer
+        .decodeStream(socket)
+        .listen(
+          (jsonMsg) {
+            resetIdleTimer();
+            inFlight++;
+            if (inFlight >= maxInFlight) {
+              sub.pause();
+            }
+            unawaited(handleFrame(jsonMsg));
+          },
+          onError: (Object error) {
+            if (!_events.isClosed) {
+              _events.add(
+                TransportEvent('error', clientId: clientId, error: error),
+              );
+            }
+            streamDone = true;
+            maybeComplete();
+          },
+          onDone: () {
+            streamDone = true;
+            maybeComplete();
+          },
+          cancelOnError: true,
+        );
+
+    try {
+      await done.future;
+    } finally {
+      idleTimer?.cancel();
+      await sub.cancel();
     }
   }
 

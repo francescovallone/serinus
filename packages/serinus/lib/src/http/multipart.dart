@@ -223,6 +223,16 @@ Stream<MultipartPart> parseMultipartStream({
   }
 
   out = StreamController<MultipartPart>(
+    onPause: () {
+      // Never pause `outerSub` while an inner part is actively being read
+      // (or is the sole pending part about to be read in `await for`):
+      // MimeMultipartTransformer pumps inner part bytes and truncation errors
+      // through the outer subscription.
+      if (activePartSubs.isEmpty && openParts.length != 1) {
+        outerSub?.pause();
+      }
+    },
+    onResume: () => outerSub?.resume(),
     onListen: () {
       final transformer = MimeMultipartTransformer(boundary);
       outerSub = transformer
@@ -314,6 +324,7 @@ Stream<MultipartPart> parseMultipartStream({
               partCtrl = StreamController<Uint8List>(
                 onListen: () {
                   if (partCtrl.isClosed) return;
+                  outerSub?.resume();
                   final sub = mimePart.listen(
                     (chunk) {
                       partBytes += chunk.length;

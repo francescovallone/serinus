@@ -8,6 +8,8 @@ final class FetchHttpEngine extends BaseFetchHttpEngine {
     super.exposeErrorDetails,
     super.jsonCodec,
     super.onError,
+    super.trustedProxies,
+    super.clientIpHeaders,
   });
 
   /// WinterCG `fetch(Request)` handler is only available on JS/Wasm targets.

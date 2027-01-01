@@ -18,12 +18,13 @@ final class EnvFile implements ConfigSource {
 
   @override
   Future<Map<String, Object?>> load() async {
-    final file = File(path);
-    if (!await file.exists()) {
+    final String content;
+    try {
+      content = await File(path).readAsString();
+    } on PathNotFoundException {
       if (optional) return const {};
       throw FileSystemException('Config file not found', path);
     }
-    final content = await file.readAsString();
     return parser.parseString(content);
   }
 }
@@ -37,14 +38,20 @@ final class JsonFile implements ConfigSource {
 
   @override
   Future<Map<String, Object?>> load() async {
-    final file = File(path);
-    if (!await file.exists()) {
+    final String content;
+    try {
+      content = await File(path).readAsString();
+    } on PathNotFoundException {
       if (optional) return const {};
       throw FileSystemException('Config file not found', path);
     }
-    final content = await file.readAsString();
     if (content.trim().isEmpty) return const {};
-    final decoded = jsonDecode(content);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(content);
+    } on FormatException {
+      throw FormatException('Invalid JSON syntax in config file: $path');
+    }
     if (decoded is! Map) {
       throw FormatException('Invalid JSON object in config file: $path');
     }
@@ -60,12 +67,12 @@ final class SystemEnv implements ConfigSource {
   /// When `true` and [prefix] is set, strips [prefix] from loaded keys.
   final bool stripPrefix;
 
-  final ConfigValueConverter _converter;
+  final ConfigValueConverter converter;
 
   const SystemEnv({
     this.prefix,
     this.stripPrefix = false,
-    this._converter = const ConfigValueConverter(),
+    this.converter = const ConfigValueConverter(),
   });
 
   @override
@@ -78,7 +85,7 @@ final class SystemEnv implements ConfigSource {
       final key = (p != null && stripPrefix)
           ? entry.key.substring(p.length)
           : entry.key;
-      out[key] = _converter.convertValue(entry.value);
+      out[key] = converter.convertValue(entry.value);
     }
     return out;
   }

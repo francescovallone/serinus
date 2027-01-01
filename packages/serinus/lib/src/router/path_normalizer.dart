@@ -80,6 +80,10 @@ abstract final class PathNormalizer {
             'Malformed percent-encoding in path at index $i',
           );
         }
+        if (rawPath.codeUnitAt(i + 1) == 0x30 &&
+            rawPath.codeUnitAt(i + 2) == 0x30) {
+          return const MalformedPath('Path contains encoded NUL byte');
+        }
         i += 2;
       }
     }

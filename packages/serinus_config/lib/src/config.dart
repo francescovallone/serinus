@@ -97,9 +97,6 @@ final class ConfigBuilder {
   }
 }
 
-final RegExp _interpolationRegex = RegExp(r'\$\{([^}]+)\}');
-final RegExp _wholeInterpolationRegex = RegExp(r'^\$\{([^}]+)\}$');
-
 /// Immutable, transport-agnostic configuration container.
 final class Config {
   final Map<String, Object?> _values;
@@ -109,15 +106,15 @@ final class Config {
   final List<ResolvedConfigExtension> _extensions;
 
   Config._(
-    this._values,
+    Map<String, Object?> values,
     this._useSectionKeys,
     this._sectionSeparator,
     this._extensionValues,
     this._extensions,
-  );
+  ) : _values = _deepFreezeMap(values);
 
-  /// Unmodifiable view of the loaded configuration values.
-  Map<String, Object?> get values => Map.unmodifiable(_values);
+  /// Deeply unmodifiable view of the loaded configuration values.
+  Map<String, Object?> get values => _values;
 
   /// All resolved typed extension instances.
   List<Object> get extensions =>
@@ -137,16 +134,24 @@ final class Config {
     ConfigValidationSchema? schema,
     List<ConfigExtension> extensions = const [],
   }) async {
-    final merged = <String, Object?>{};
-    for (final source in sources) {
-      _deepMerge(merged, await source.load());
+    if (useSectionKeys && sectionSeparator.isEmpty) {
+      throw ArgumentError.value(
+        sectionSeparator,
+        'sectionSeparator',
+        'must not be empty when useSectionKeys is true',
+      );
     }
 
-    // Nest sections before interpolation when enabled so later nested JSON
-    // overrides and earlier dotted keys share one canonical value.
-    final structured = useSectionKeys
-        ? _nestSections(merged, sectionSeparator)
-        : merged;
+    final merged = <String, Object?>{};
+    for (final source in sources) {
+      final raw = await source.load();
+      final normalized = useSectionKeys
+          ? _nestSections(raw, sectionSeparator)
+          : raw;
+      _deepMerge(merged, normalized);
+    }
+
+    final structured = merged;
 
     // Resolve ${VAR} and ${VAR:-default} interpolation with cycle detection
     // and fail-fast undefined-variable checks.
@@ -189,15 +194,49 @@ final class Config {
     );
   }
 
+  static Map<String, Object?> _deepFreezeMap(Map<String, Object?> raw) {
+    final out = <String, Object?>{};
+    for (final entry in raw.entries) {
+      out[entry.key] = _deepFreezeValue(entry.value);
+    }
+    return Map<String, Object?>.unmodifiable(out);
+  }
+
+  static Object? _deepFreezeValue(Object? value) {
+    if (value is Map<String, Object?>) return _deepFreezeMap(value);
+    if (value is Map) {
+      return Map<String, Object?>.unmodifiable({
+        for (final e in value.entries)
+          e.key.toString(): _deepFreezeValue(e.value),
+      });
+    }
+    if (value is List) {
+      return List<Object?>.unmodifiable([
+        for (final item in value) _deepFreezeValue(item),
+      ]);
+    }
+    return value;
+  }
+
   static Map<String, Object?> _deepCopyMap(Map<Object?, Object?> raw) {
     final out = <String, Object?>{};
     for (final entry in raw.entries) {
       final k = entry.key.toString();
       final v = entry.value;
-      out[k] = v is Map ? _deepCopyMap(v) : v;
+      out[k] = v is Map ? _deepCopyMap(v) : (v is List ? _deepCopyList(v) : v);
     }
     return out;
   }
+
+  static List<Object?> _deepCopyList(List<Object?> raw) => [
+    for (final item in raw)
+      if (item is Map)
+        _deepCopyMap(item)
+      else if (item is List)
+        _deepCopyList(item)
+      else
+        item,
+  ];
 
   static void _deepMerge(
     Map<String, Object?> target,
@@ -225,7 +264,7 @@ final class Config {
 
     (bool, Object?) lookupRaw(String path) {
       if (root.containsKey(path)) return (true, root[path]);
-      if (!path.contains(separator)) return (false, null);
+      if (separator.isEmpty || !path.contains(separator)) return (false, null);
       final parts = path.split(separator);
       Object? cur = root;
       for (final part in parts) {
@@ -239,12 +278,113 @@ final class Config {
     }
 
     (String, String?) parseExpression(String expr) {
-      final sepIdx = expr.indexOf(':-');
-      if (sepIdx == -1) return (expr.trim(), null);
-      return (expr.substring(0, sepIdx).trim(), expr.substring(sepIdx + 2));
+      var depth = 0;
+      for (var i = 0; i < expr.length - 1; i++) {
+        final c = expr.codeUnitAt(i);
+        if (c == 0x24 && expr.codeUnitAt(i + 1) == 0x7B) {
+          depth++;
+          i++;
+          continue;
+        }
+        if (c == 0x7D && depth > 0) {
+          depth--;
+          continue;
+        }
+        if (depth == 0 && c == 0x3A && expr.codeUnitAt(i + 1) == 0x2D) {
+          return (expr.substring(0, i).trim(), expr.substring(i + 2));
+        }
+      }
+      return (expr.trim(), null);
     }
 
-    Object? resolveValue(String keyPath, Object? raw) {
+    int findMatchingBrace(String input, int openBraceIdx) {
+      var depth = 1;
+      var i = openBraceIdx + 1;
+      while (i < input.length && depth > 0) {
+        final c = input.codeUnitAt(i);
+        if (c == 0x24 && i + 1 < input.length && input.codeUnitAt(i + 1) == 0x7B) {
+          depth++;
+          i += 2;
+          continue;
+        }
+        if (c == 0x7D) {
+          depth--;
+          if (depth == 0) return i;
+        }
+        i++;
+      }
+      return -1;
+    }
+
+    late Object? Function(String keyPath, String raw) resolveString;
+    late Object? Function(String keyPath, Object? raw) resolveValue;
+
+    Object? resolveRef(String keyPath, String expr) {
+      final (target, fallback) = parseExpression(expr);
+      final (found, targetRaw) = lookupRaw(target);
+      if (!found) {
+        if (fallback != null) {
+          return fallback.contains(r'${')
+              ? resolveString(keyPath, fallback)
+              : fallback;
+        }
+        throw ConfigException(
+          'Undefined configuration variable "\${$target}" referenced by "$keyPath".',
+        );
+      }
+      final value = resolved.containsKey(target)
+          ? resolved[target]
+          : resolveValue(target, targetRaw);
+      // POSIX ${VAR:-default} also falls back when value is null or empty string.
+      if (fallback != null &&
+          (value == null || (value is String && value.isEmpty))) {
+        return fallback.contains(r'${')
+            ? resolveString(keyPath, fallback)
+            : fallback;
+      }
+      return value;
+    }
+
+    resolveString = (String keyPath, String raw) {
+      final firstStart = raw.indexOf(r'${');
+      if (firstStart == -1) return raw;
+      if (firstStart == 0) {
+        final end = findMatchingBrace(raw, 1);
+        if (end == raw.length - 1) {
+          // Exact ${VAR} reference preserves the referenced value's exact type.
+          return resolveRef(keyPath, raw.substring(2, end));
+        }
+      }
+      final out = StringBuffer();
+      var i = 0;
+      while (i < raw.length) {
+        final start = raw.indexOf(r'${', i);
+        if (start == -1) {
+          out.write(raw.substring(i));
+          break;
+        }
+        // Support escaped `\${...}` literal without interpolation.
+        if (start > i && raw.codeUnitAt(start - 1) == 0x5C /* \ */) {
+          out
+            ..write(raw.substring(i, start - 1))
+            ..write(r'${');
+          i = start + 2;
+          continue;
+        }
+        out.write(raw.substring(i, start));
+        final end = findMatchingBrace(raw, start + 1);
+        if (end == -1) {
+          out.write(raw.substring(start));
+          break;
+        }
+        final val = resolveRef(keyPath, raw.substring(start + 2, end));
+        out.write(val?.toString() ?? '');
+        i = end + 1;
+      }
+      return out.toString();
+    };
+
+    resolveValue = (String keyPath, Object? raw) {
       if (raw is Map<String, Object?>) {
         for (final k in raw.keys.toList()) {
           final childPath = keyPath.isEmpty ? k : '$keyPath$separator$k';
@@ -252,7 +392,15 @@ final class Config {
         }
         return raw;
       }
-      if (raw is! String || !_interpolationRegex.hasMatch(raw)) {
+      if (raw is List) {
+        final updated = <Object?>[
+          for (var i = 0; i < raw.length; i++)
+            resolveValue('$keyPath[$i]', raw[i]),
+        ];
+        resolved[keyPath] = updated;
+        return updated;
+      }
+      if (raw is! String || !raw.contains(r'${')) {
         resolved[keyPath] = raw;
         return raw;
       }
@@ -263,42 +411,11 @@ final class Config {
         );
       }
 
-      Object? resolveRef(String expr) {
-        final (target, fallback) = parseExpression(expr);
-        final (found, targetRaw) = lookupRaw(target);
-        if (!found) {
-          if (fallback != null) return fallback;
-          throw ConfigException(
-            'Undefined configuration variable "\${$target}" referenced by "$keyPath".',
-          );
-        }
-        final value = resolved.containsKey(target)
-            ? resolved[target]
-            : resolveValue(target, targetRaw);
-        // POSIX ${VAR:-default} also falls back when value is null or empty string.
-        if (fallback != null &&
-            (value == null || (value is String && value.isEmpty))) {
-          return fallback;
-        }
-        return value;
-      }
-
-      final Object? result;
-      final wholeMatch = _wholeInterpolationRegex.firstMatch(raw);
-      if (wholeMatch != null) {
-        // Exact ${VAR} reference preserves the referenced value's exact type.
-        result = resolveRef(wholeMatch.group(1)!);
-      } else {
-        result = raw.replaceAllMapped(_interpolationRegex, (m) {
-          final val = resolveRef(m.group(1)!);
-          return val?.toString() ?? '';
-        });
-      }
-
+      final result = resolveString(keyPath, raw);
       visiting.remove(keyPath);
       resolved[keyPath] = result;
       return result;
-    }
+    };
 
     for (final key in root.keys.toList()) {
       root[key] = resolveValue(key, root[key]);
@@ -427,6 +544,7 @@ final class Config {
       throw ConfigException('Required config key not found: "$key".');
     }
     final value = res.value;
+    if (value == null && fallbackValue != null) return fallbackValue;
     if (value is T) return value;
     throw ConfigException(
       'Config key "$key" has invalid type. Expected $T, found ${value.runtimeType}.',
@@ -453,7 +571,9 @@ final class Config {
   ({bool found, Object? value, String? missingSection}) _lookupRawValue(
     String key,
   ) {
-    if (!_useSectionKeys || !key.contains(_sectionSeparator)) {
+    if (!_useSectionKeys ||
+        _sectionSeparator.isEmpty ||
+        !key.contains(_sectionSeparator)) {
       if (_values.containsKey(key)) {
         return (found: true, value: _values[key], missingSection: null);
       }

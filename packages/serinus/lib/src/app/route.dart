@@ -3,6 +3,7 @@ import 'package:serinus_contract/serinus_contract.dart';
 
 import '../../http.dart';
 
+import 'codecs.dart';
 import 'input.dart';
 import 'pipeline.dart';
 
@@ -245,44 +246,58 @@ final class Route {
 
   /// Collects this route's middlewares, guards, and hooks in canonical onion
   /// order (interceptors are compiled separately around the handler).
-  List<MiddlewareFn> collectInnerMiddlewares() => collectPipelineMiddlewares(
+  List<MiddlewareFn> collectInnerMiddlewares({
+    bool separateOnResponse = false,
+  }) => collectPipelineMiddlewares(
     middlewares: middlewares,
     guards: guards,
     hooks: hooks,
+    separateOnResponse: separateOnResponse,
   );
 }
+
+/// Bootstrap compiler callback building a [RouteHandler] with final
+/// [Interceptor]s and populated [CodecRegistry] bound up front.
+typedef RouteHandlerCompiler = RouteHandler Function(
+  List<Interceptor> interceptors, {
+  CodecRegistry? codecs,
+});
 
 /// Internal entry pairing a [Route] with its compiled handler and typed
 /// input/OpenAPI metadata.
 final class RouteEntry {
   final Route route;
   final RouteHandler handler;
-  final RouteHandler Function(List<Interceptor> interceptors)?
-  _buildWithInterceptors;
+  final RouteHandlerCompiler? _buildHandler;
   final Type? bodyType;
   final Type? responseType;
   final MediaType? bodyMediaType;
   final OpenApiSchemaDescribable? bodySchema;
-  final bool isStatic;
+  final bool requiresBodyCodec;
 
   const RouteEntry({
     required this.route,
     required this.handler,
-    this._buildWithInterceptors,
+    this._buildHandler,
     this.bodyType,
     this.responseType,
     this.bodyMediaType,
     this.bodySchema,
-    this.isStatic = false,
+    this.requiresBodyCodec = false,
   });
 
-  /// Returns [handler] directly when [interceptors] is empty (zero overhead),
-  /// or builds a compiled handler with [interceptors] wrapping the raw handler
-  /// result after body decoding/validation and before response encoding.
-  RouteHandler resolveHandler(List<Interceptor> interceptors) {
-    if (interceptors.isEmpty) return handler;
-    final builder = _buildWithInterceptors;
-    return builder != null ? builder(interceptors) : handler;
+  /// Compiles the final [RouteHandler] at application bootstrap with resolved
+  /// [interceptors] and [codecs] baked in (zero per-request codec lookups and
+  /// eager `onStatic` pre-encoding).
+  RouteHandler resolveHandler(
+    List<Interceptor> interceptors, {
+    CodecRegistry? codecs,
+  }) {
+    final builder = _buildHandler;
+    if (builder != null && (interceptors.isNotEmpty || codecs != null)) {
+      return builder(interceptors, codecs: codecs);
+    }
+    return handler;
   }
 }
 

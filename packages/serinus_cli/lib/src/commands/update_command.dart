@@ -41,7 +41,10 @@ class UpdateCommand extends Command<int> {
     }
     updateCheckProgress.complete('Checked for updates');
 
-    final isUpToDate = packageVersion == latestVersion;
+    final isUpToDate = !SerinusCliCommandRunner.isNewerVersion(
+      latestVersion,
+      packageVersion,
+    );
     if (isUpToDate) {
       _logger.info('CLI is already at the latest version.');
       return ExitCode.success.code;

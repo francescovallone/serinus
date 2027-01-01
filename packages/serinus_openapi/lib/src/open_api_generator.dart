@@ -35,18 +35,14 @@ final class _SerializableOperationObjectV31 extends OperationObjectV31 {
 /// Pure, reflection-free OpenAPI document generator for Serinus v3 applications
 /// and `serinus_contract` [Endpoint] definitions.
 ///
-/// Generates OpenAPI 2.0, 3.0.x, and 3.1.x documents directly from runtime
-/// [RegisteredRoute] metadata, [Endpoint] contracts (`params`, `query`, `body`,
-/// `response`, `error`), [RouteOpenApi], [ApiRouteSpec], and optional static
-/// analyzer enrichments.
+/// Builds a single JSON Schema intermediate representation (parameters,
+/// request bodies, and responses) and feeds thin OAS 2.0 / 3.0.x / 3.1.x
+/// emitters so schema and route resolution logic never drifts across versions.
 abstract final class OpenApiGenerator {
   static const String problemDetailsSchemaName = 'ProblemDetails';
 
   /// Generates an [OpenAPIDocument] from an initialized [SerinusApplication]
   /// (and optional additional [contracts]).
-  ///
-  /// Supply either [baseDocument] or [info] (when [baseDocument] is omitted, a
-  /// minimal document is created for [version] using [info]).
   static OpenAPIDocument<Map<String, dynamic>> fromApplication(
     SerinusApplication app, {
     OpenApiVersion version = OpenApiVersion.v3_1,
@@ -231,10 +227,40 @@ final class _OpenApiDocumentBuilder {
       ? '#/definitions/${OpenApiGenerator.problemDetailsSchemaName}'
       : '#/components/schemas/${OpenApiGenerator.problemDetailsSchemaName}';
 
+  static const Set<String> _oas2Methods = {
+    'get',
+    'put',
+    'post',
+    'delete',
+    'options',
+    'head',
+    'patch',
+  };
+
+  static const Set<String> _oas3Methods = {
+    'get',
+    'put',
+    'post',
+    'delete',
+    'options',
+    'head',
+    'patch',
+    'trace',
+  };
+
+  bool _isSupportedMethod(String methodKey) => version == OpenApiVersion.v2
+      ? _oas2Methods.contains(methodKey)
+      : _oas3Methods.contains(methodKey);
+
   void addRegisteredRoute(RegisteredRoute route) {
+    final methodKey = route.method.value.toLowerCase();
+    if (!_isSupportedMethod(methodKey)) return;
+
     final spec = ApiRoute.specOf(route.metadata);
-    if (spec != null && spec.openApiVersion != version) {
-      return;
+    if (spec != null) {
+      final specIsV2 = spec.openApiVersion == OpenApiVersion.v2;
+      final docIsV2 = version == OpenApiVersion.v2;
+      if (specIsV2 != docIsV2) return;
     }
 
     final analyzed = _matchAnalyzedRoute(route);
@@ -245,14 +271,21 @@ final class _OpenApiDocumentBuilder {
       versions: route.versions,
     );
 
-    final methodKey = route.method.value.toLowerCase();
     for (final mountedPath in mountedPaths) {
       final parsedTemplates = OpenApiPathTemplates.parse(mountedPath);
       for (final template in parsedTemplates) {
-        final operation = _buildOperation(
+        final pathOps = _operationsByPath.putIfAbsent(
+          template.template,
+          () => <String, OpenApiOperation<Map<String, dynamic>>>{},
+        );
+        final mergedVersions = _mergeHeaderVersions(
+          pathOps[methodKey],
+          route.versions,
+        );
+        pathOps[methodKey] = _buildOperation(
           method: route.method,
           template: template,
-          versions: route.versions,
+          versions: mergedVersions,
           defaultTag: _defaultTagForController(route.controllerName),
           routeOpenApi: route.openApi,
           contract: route.contract,
@@ -263,26 +296,59 @@ final class _OpenApiDocumentBuilder {
           responseType: route.responseType,
           analyzed: analyzed,
         );
-        final pathOps = _operationsByPath.putIfAbsent(
-          template.template,
-          () => <String, OpenApiOperation<Map<String, dynamic>>>{},
-        );
-        pathOps[methodKey] = operation;
       }
     }
+  }
+
+  List<String> _mergeHeaderVersions(
+    OpenApiOperation<Map<String, dynamic>>? existing,
+    List<String> incoming,
+  ) {
+    final strategy = versioning;
+    if (existing == null ||
+        (strategy is! HeaderVersioning && strategy is! MediaTypeVersioning)) {
+      return incoming;
+    }
+    final seen = <String>{};
+    final merged = <String>[];
+    void addAll(Iterable<String> values) {
+      for (final v in values) {
+        if (seen.add(v)) merged.add(v);
+      }
+    }
+
+    if (strategy is HeaderVersioning && existing is OperationObjectV3) {
+      for (final p in existing.parameters ?? const []) {
+        if (p is ParameterObjectV3 &&
+            p.in_ == 'header' &&
+            p.name == strategy.header) {
+          final schema = p.schema;
+          final rawEnum = schema is SchemaObjectV3
+              ? schema.enumValues
+              : (schema is SchemaObjectV31 ? schema.enumValues : null);
+          if (rawEnum != null) {
+            addAll(rawEnum.whereType<String>());
+          }
+        }
+      }
+    }
+    addAll(incoming);
+    return merged;
   }
 
   void addStandaloneContract(
     Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic> endpoint,
   ) {
     final method = HttpMethod.parse(endpoint.method.value);
+    final methodKey = method.value.toLowerCase();
+    if (!_isSupportedMethod(methodKey)) return;
+
     final mountedPaths = OpenApiPathTemplates.expandMountedPaths(
       endpoint.path,
       globalPrefix: globalPrefix,
       versioning: versioning,
     );
 
-    final methodKey = method.value.toLowerCase();
     for (final mountedPath in mountedPaths) {
       final parsedTemplates = OpenApiPathTemplates.parse(mountedPath);
       for (final template in parsedTemplates) {
@@ -328,11 +394,6 @@ final class _OpenApiDocumentBuilder {
               },
             ),
         };
-        final mergedPaths = pathsV2.isNotEmpty ? pathsV2 : docV2.paths;
-        final mergedDefinitions = <String, SchemaObjectV2>{
-          ..._definitionsV2,
-          ...docV2.definitions,
-        };
         return DocumentV2(
           info: docV2.info,
           host: docV2.host,
@@ -340,8 +401,8 @@ final class _OpenApiDocumentBuilder {
           schemes: docV2.schemes,
           consumes: docV2.consumes,
           produces: docV2.produces,
-          definitions: mergedDefinitions,
-          paths: mergedPaths,
+          definitions: {..._definitionsV2, ...docV2.definitions},
+          paths: pathsV2.isNotEmpty ? pathsV2 : docV2.paths,
           parameters: docV2.parameters,
           responses: docV2.responses,
           externalDocs: docV2.externalDocs,
@@ -372,9 +433,8 @@ final class _OpenApiDocumentBuilder {
           ..._componentSchemasV3,
           ...?docV3.components?.schemas,
         };
-        final hasComponents =
-            mergedSchemas.isNotEmpty || docV3.components != null;
-        final mergedComponents = hasComponents
+        final mergedComponents =
+            (mergedSchemas.isNotEmpty || docV3.components != null)
             ? ComponentsObjectV3(
                 schemas: mergedSchemas.isEmpty ? null : mergedSchemas,
                 responses: docV3.components?.responses,
@@ -419,9 +479,8 @@ final class _OpenApiDocumentBuilder {
           ..._componentSchemasV3,
           ...?docV31.components?.schemas,
         };
-        final hasComponents =
-            mergedSchemas.isNotEmpty || docV31.components != null;
-        final mergedComponents = hasComponents
+        final mergedComponents =
+            (mergedSchemas.isNotEmpty || docV31.components != null)
             ? ComponentsObjectV31(
                 schemas: mergedSchemas.isEmpty ? null : mergedSchemas,
                 responses: docV31.components?.responses,
@@ -452,6 +511,10 @@ final class _OpenApiDocumentBuilder {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Unified JSON Schema IR Collection -> Thin OAS 2.0 / 3.0 / 3.1 Emitters
+  // ---------------------------------------------------------------------------
+
   OpenApiOperation<Map<String, dynamic>> _buildOperation({
     required HttpMethod method,
     required ResolvedPathTemplate template,
@@ -466,7 +529,6 @@ final class _OpenApiDocumentBuilder {
     required Type? responseType,
     required RouteDescription? analyzed,
   }) {
-    // 1. Metadata: tags, summary, description, deprecated, operationId, security
     final tags = _resolveTags(
       contractTags: contract?.tags,
       routeOpenApiTags: routeOpenApi?.tags,
@@ -484,139 +546,66 @@ final class _OpenApiDocumentBuilder {
         ? _allocateUniqueOperationId(rawOperationId)
         : null;
 
-    // 2. Parameters (path + contract params/query + versioning header + ApiRoute + analyzer)
     final pathParamSchemas = _extractMapCodecProperties(contract?.params);
     final (queryParamSchemas, requiredQueryParams) = _extractMapCodecObject(
       contract?.query,
     );
 
-    // 3. Request body
+    final resolvedParams = _collectParameters(
+      template: template,
+      versions: versions,
+      pathParamSchemas: pathParamSchemas,
+      queryParamSchemas: queryParamSchemas,
+      requiredQueryParams: requiredQueryParams,
+      apiRouteSpec: apiRouteSpec,
+      analyzed: analyzed,
+    );
     final resolvedBody = _resolveRequestBody(
       method: method,
       contract: contract,
-      apiRouteSpec: apiRouteSpec,
       bodyType: bodyType,
       bodyMediaType: bodyMediaType,
       bodySchema: bodySchema,
       analyzed: analyzed,
     );
-
-    // 4. Security
+    final resolvedResponses = _collectResponses(
+      method: method,
+      contract: contract,
+      routeOpenApi: routeOpenApi,
+      apiRouteSpec: apiRouteSpec,
+      responseType: responseType,
+      analyzed: analyzed,
+    );
     final securitySchemes = routeOpenApi?.securitySchemes ?? const <String>[];
 
-    switch (version) {
-      case OpenApiVersion.v2:
-        final paramsV2 = _buildParametersV2(
-          template: template,
-          versions: versions,
-          pathParamSchemas: pathParamSchemas,
-          queryParamSchemas: queryParamSchemas,
-          requiredQueryParams: requiredQueryParams,
-          apiRouteSpec: apiRouteSpec,
-          analyzed: analyzed,
-        );
-        final consumes = <String>{};
-        if (resolvedBody != null) {
-          paramsV2.removeWhere((p) => p.in_ == 'body');
-          paramsV2.add(
-            ParameterObjectV2(
-              name: 'body',
-              in_: 'body',
-              required: resolvedBody.required,
-              schema: resolvedBody.schemaV2,
-            ),
-          );
-          consumes.add(resolvedBody.mediaType);
-        }
-        final responsesV2 = _buildResponsesV2(
-          method: method,
-          contract: contract,
-          routeOpenApi: routeOpenApi,
-          apiRouteSpec: apiRouteSpec,
-          responseType: responseType,
-          analyzed: analyzed,
-        );
-        final securityV2 = securitySchemes.isEmpty
-            ? null
-            : [
-                for (final scheme in securitySchemes)
-                  <String, List<String>>{scheme: const []},
-              ];
-        return OperationObjectV2(
-          tags: tags.isEmpty ? null : tags,
-          summary: summary,
-          description: description,
-          operationId: operationId,
-          parameters: paramsV2.isEmpty ? null : paramsV2,
-          responses: responsesV2,
-          consumes: consumes.isEmpty ? null : consumes.toList(),
-          security: securityV2,
-        );
-
-      case OpenApiVersion.v3_0:
-      case OpenApiVersion.v3_1:
-        final paramsV3 = _buildParametersV3(
-          template: template,
-          versions: versions,
-          pathParamSchemas: pathParamSchemas,
-          queryParamSchemas: queryParamSchemas,
-          requiredQueryParams: requiredQueryParams,
-          apiRouteSpec: apiRouteSpec,
-          analyzed: analyzed,
-        );
-        final responsesV3 = _buildResponsesV3(
-          method: method,
-          contract: contract,
-          routeOpenApi: routeOpenApi,
-          apiRouteSpec: apiRouteSpec,
-          responseType: responseType,
-          analyzed: analyzed,
-        );
-        final requestBodyV3 =
-            apiRouteSpec?.requestBodyV3 ??
-            (resolvedBody == null
-                ? null
-                : RequestBodyV3(
-                    required: resolvedBody.required,
-                    content: {
-                      resolvedBody.mediaType: MediaTypeObjectV3(
-                        schema: resolvedBody.schemaV3,
-                      ),
-                    },
-                  ));
-        final securityV3 = _buildSecurityV3(
-          securitySchemes: securitySchemes,
-          apiRouteSecurity: apiRouteSpec?.securityV3,
-        );
-
-        if (_use31) {
-          return _SerializableOperationObjectV31(
-            tags: tags.isEmpty ? null : tags,
-            summary: summary,
-            description: description,
-            operationId: operationId,
-            parameters: paramsV3.isEmpty ? null : paramsV3,
-            requestBody: requestBodyV3,
-            responses: ResponsesV31(responsesV3),
-            deprecated: deprecated ? true : null,
-            security: securityV3,
-          );
-        }
-        return OperationObjectV3(
-          tags: tags.isEmpty ? null : tags,
-          summary: summary,
-          description: description,
-          operationId: operationId,
-          parameters: paramsV3.isEmpty ? null : paramsV3,
-          requestBody: requestBodyV3,
-          responses: ResponsesV3<String>(responsesV3),
-          deprecated: deprecated ? true : null,
-          security: securityV3,
-        );
+    if (version == OpenApiVersion.v2) {
+      return _emitOperationV2(
+        tags: tags,
+        summary: summary,
+        description: description,
+        operationId: operationId,
+        parameters: resolvedParams,
+        body: resolvedBody,
+        responses: resolvedResponses,
+        securitySchemes: securitySchemes,
+      );
     }
+
+    return _emitOperationV3(
+      tags: tags,
+      summary: summary,
+      description: description,
+      operationId: operationId,
+      deprecated: deprecated,
+      parameters: resolvedParams,
+      body: resolvedBody,
+      apiRouteSpec: apiRouteSpec,
+      responses: resolvedResponses,
+      securitySchemes: securitySchemes,
+    );
   }
 
-  List<ParameterObjectV2> _buildParametersV2({
+  List<_ResolvedParameter> _collectParameters({
     required ResolvedPathTemplate template,
     required List<String> versions,
     required Map<String, Map<String, Object?>> pathParamSchemas,
@@ -625,239 +614,118 @@ final class _OpenApiDocumentBuilder {
     required ApiRouteSpec? apiRouteSpec,
     required RouteDescription? analyzed,
   }) {
-    final params = <ParameterObjectV2>[];
+    final params = <_ResolvedParameter>[];
 
-    void upsert(ParameterObjectV2 param) {
-      params.removeWhere((p) => p.in_ == param.in_ && p.name == param.name);
+    void upsert(_ResolvedParameter param) {
+      if (param.name != null && param.in_ != null) {
+        params.removeWhere(
+          (p) => p.in_ == param.in_ && p.name == param.name,
+        );
+      }
       params.add(param);
     }
 
-    // 1. Path parameters
+    // 1. Path parameters (preserving regex constraints & contract schemas)
     for (final p in template.params) {
-      final schemaMap = pathParamSchemas[p.name];
-      final openApiType = _parameterTypeFromSchemaMap(schemaMap);
+      final rawSchema = pathParamSchemas[p.name];
+      final schema = <String, Object?>{
+        'type': 'string',
+        ...?rawSchema,
+        if (p.pattern != null &&
+            (rawSchema == null || !rawSchema.containsKey('pattern')))
+          'pattern': p.pattern,
+      };
+      final description = schema.remove('description') as String?;
+      final deprecated = schema.remove('deprecated') as bool?;
       upsert(
-        ParameterObjectV2(
+        _ResolvedParameter(
           name: p.name,
           in_: 'path',
           required: true,
-          description: schemaMap?['description'] as String?,
-          type: openApiType.type == 'object' ? 'string' : openApiType.type,
-          format: openApiType.type == 'object' ? null : openApiType.format,
+          description: description,
+          deprecated: deprecated,
+          example: schema['example'],
+          jsonSchema: schema,
         ),
       );
     }
 
-    // 2. Versioning header parameter
-    final headerVersioning = versioning;
-    if (headerVersioning is HeaderVersioning) {
+    // 2. Versioning header parameter (skip versionNeutral routes)
+    final isNeutral = versions.contains(versionNeutral);
+    final vStrategy = versioning;
+    if (vStrategy is HeaderVersioning && !isNeutral) {
       final effectiveVersions = versions
           .where((v) => v != versionNeutral)
           .toList();
       upsert(
-        ParameterObjectV2(
-          name: headerVersioning.header,
+        _ResolvedParameter(
+          name: vStrategy.header,
           in_: 'header',
-          required: headerVersioning.defaultVersion == null,
-          description: effectiveVersions.isNotEmpty
+          required: vStrategy.defaultVersion == null,
+          description: version == OpenApiVersion.v2 &&
+                  effectiveVersions.isNotEmpty
               ? 'API version (${effectiveVersions.join(', ')})'
               : 'API version header',
-          type: 'string',
+          jsonSchema: <String, Object?>{
+            'type': 'string',
+            if (effectiveVersions.isNotEmpty) 'enum': effectiveVersions,
+            if (vStrategy.defaultVersion != null)
+              'default': vStrategy.defaultVersion,
+          },
+        ),
+      );
+    } else if (vStrategy is MediaTypeVersioning && !isNeutral) {
+      final effectiveVersions = versions
+          .where((v) => v != versionNeutral)
+          .toList();
+      upsert(
+        _ResolvedParameter(
+          name: 'Accept',
+          in_: 'header',
+          required: vStrategy.defaultVersion == null,
+          description: effectiveVersions.isNotEmpty
+              ? 'Media-type API version via "${vStrategy.parameterName}" parameter (${effectiveVersions.join(', ')})'
+              : 'Media-type API version via "${vStrategy.parameterName}" parameter',
+          jsonSchema: const {'type': 'string'},
         ),
       );
     }
 
     // 3. Contract query parameters
     for (final entry in queryParamSchemas.entries) {
-      final openApiType = _parameterTypeFromSchemaMap(entry.value);
-      final typeStr = openApiType.type == 'object'
-          ? 'string'
-          : openApiType.type;
-      ItemsObjectV2? v2Items;
-      if (typeStr == 'array') {
-        final rawItems = entry.value['items'];
-        final itemMap = rawItems is Map
-            ? {for (final e in rawItems.entries) e.key.toString(): e.value}
-            : null;
-        final itemType = _parameterTypeFromSchemaMap(itemMap);
-        v2Items = ItemsObjectV2(
-          type: itemType.type == 'object' ? OpenApiType.string() : itemType,
-        );
-      }
+      final schema = Map<String, Object?>.of(entry.value);
+      final description = schema.remove('description') as String?;
+      final deprecated = schema.remove('deprecated') as bool?;
       upsert(
-        ParameterObjectV2(
+        _ResolvedParameter(
           name: entry.key,
           in_: 'query',
           required: requiredQueryParams.contains(entry.key),
-          description: entry.value['description'] as String?,
-          type: typeStr,
-          format: typeStr == 'string' || typeStr == 'array'
-              ? null
-              : openApiType.format,
-          items: v2Items,
-          collectionFormat: typeStr == 'array' ? 'multi' : null,
+          description: description,
+          deprecated: deprecated,
+          explode: schema['type'] == 'array' ? true : null,
+          jsonSchema: schema,
         ),
       );
     }
 
     // 4. ApiRoute explicit parameters & queryParameters
-    if (apiRouteSpec?.parametersV2 != null) {
+    if (version == OpenApiVersion.v2 && apiRouteSpec?.parametersV2 != null) {
       for (final param in apiRouteSpec!.parametersV2!) {
-        upsert(param);
-      }
-    }
-    if (apiRouteSpec != null) {
-      for (final entry in apiRouteSpec.queryParameters.entries) {
-        final openApiType = OpenApiSchemaConverter.openApiTypeFromRuntimeType(
-          entry.value,
-        );
         upsert(
-          ParameterObjectV2(
-            name: entry.key,
-            in_: 'query',
-            required: false,
-            type: openApiType.type == 'object' ? 'string' : openApiType.type,
-            format: openApiType.type == 'object' ? null : openApiType.format,
-          ),
+          _ResolvedParameter.rawV2(param, name: param.name, in_: param.in_),
         );
       }
-    }
-
-    // 5. Analyzer annotated query parameters
-    if (analyzed != null) {
-      for (final entry in analyzed.annotatedQueryParameters.entries) {
-        final openApiType = entry.value.schema.type;
-        final typeStr = openApiType.type == 'object'
-            ? 'string'
-            : openApiType.type;
-        ItemsObjectV2? v2Items;
-        if (typeStr == 'array') {
-          final itemType = entry.value.schema.items?.type;
-          v2Items = ItemsObjectV2(
-            type: (itemType == null || itemType.type == 'object')
-                ? OpenApiType.string()
-                : itemType,
-          );
-        }
-        upsert(
-          ParameterObjectV2(
-            name: entry.key,
-            in_: 'query',
-            required: entry.value.required,
-            type: typeStr,
-            format: typeStr == 'string' || typeStr == 'array'
-                ? null
-                : openApiType.format,
-            items: v2Items,
-            collectionFormat: typeStr == 'array' ? 'multi' : null,
-          ),
-        );
-      }
-    }
-
-    return params;
-  }
-
-  List<OpenApiObject<Map<dynamic, dynamic>>> _buildParametersV3({
-    required ResolvedPathTemplate template,
-    required List<String> versions,
-    required Map<String, Map<String, Object?>> pathParamSchemas,
-    required Map<String, Map<String, Object?>> queryParamSchemas,
-    required Set<String> requiredQueryParams,
-    required ApiRouteSpec? apiRouteSpec,
-    required RouteDescription? analyzed,
-  }) {
-    final params = <OpenApiObject<Map<dynamic, dynamic>>>[];
-
-    void upsert(OpenApiObject<Map<dynamic, dynamic>> param) {
-      if (param is ParameterObjectV3) {
-        params.removeWhere(
-          (p) =>
-              p is ParameterObjectV3 &&
-              p.in_ == param.in_ &&
-              p.name == param.name,
-        );
-      }
-      params.add(param);
-    }
-
-    // 1. Path parameters (preserving regex pattern constraints & contract schemas)
-    for (final p in template.params) {
-      final rawSchema = pathParamSchemas[p.name];
-      final effectiveMap = <String, Object?>{
-        'type': 'string',
-        ...?rawSchema,
-        if (p.pattern != null && (rawSchema == null || !rawSchema.containsKey('pattern')))
-          'pattern': p.pattern,
-      };
-      final paramDescription = effectiveMap.remove('description') as String?;
-      final paramDeprecated = effectiveMap.remove('deprecated') as bool?;
-      final paramExample = effectiveMap['example'];
-      upsert(
-        ParameterObjectV3(
-          name: p.name,
-          in_: 'path',
-          required: true,
-          description: paramDescription,
-          deprecated: paramDeprecated,
-          example: paramExample,
-          schema: OpenApiSchemaConverter.jsonSchemaToV3(
-            effectiveMap,
-            use31: _use31,
-          ),
-        ),
-      );
-    }
-
-    // 2. Versioning header parameter
-    final headerVersioning = versioning;
-    if (headerVersioning is HeaderVersioning) {
-      final effectiveVersions = versions
-          .where((v) => v != versionNeutral)
-          .toList();
-      final schemaMap = <String, Object?>{
-        'type': 'string',
-        if (effectiveVersions.isNotEmpty) 'enum': effectiveVersions,
-        if (headerVersioning.defaultVersion != null)
-          'default': headerVersioning.defaultVersion,
-      };
-      upsert(
-        ParameterObjectV3(
-          name: headerVersioning.header,
-          in_: 'header',
-          required: headerVersioning.defaultVersion == null,
-          description: 'API version header',
-          schema: OpenApiSchemaConverter.jsonSchemaToV3(
-            schemaMap,
-            use31: _use31,
-          ),
-        ),
-      );
-    }
-
-    // 3. Contract query parameters
-    for (final entry in queryParamSchemas.entries) {
-      final copy = Map<String, Object?>.of(entry.value);
-      final paramDescription = copy.remove('description') as String?;
-      final paramDeprecated = copy.remove('deprecated') as bool?;
-      final isArray = copy['type'] == 'array';
-      upsert(
-        ParameterObjectV3(
-          name: entry.key,
-          in_: 'query',
-          required: requiredQueryParams.contains(entry.key),
-          description: paramDescription,
-          deprecated: paramDeprecated,
-          explode: isArray ? true : null,
-          schema: OpenApiSchemaConverter.jsonSchemaToV3(copy, use31: _use31),
-        ),
-      );
-    }
-
-    // 4. ApiRoute explicit parameters & queryParameters (now preserved for BOTH v3.0 & v3.1!)
-    if (apiRouteSpec?.parametersV3 != null) {
+    } else if (version != OpenApiVersion.v2 &&
+        apiRouteSpec?.parametersV3 != null) {
       for (final param in apiRouteSpec!.parametersV3!) {
-        upsert(param);
+        upsert(
+          _ResolvedParameter.rawV3(
+            param,
+            name: param is ParameterObjectV3 ? param.name : null,
+            in_: param is ParameterObjectV3 ? param.in_ : null,
+          ),
+        );
       }
     }
     if (apiRouteSpec != null) {
@@ -866,13 +734,14 @@ final class _OpenApiDocumentBuilder {
           entry.value,
         );
         upsert(
-          ParameterObjectV3(
+          _ResolvedParameter(
             name: entry.key,
             in_: 'query',
             required: false,
-            schema: _use31
-                ? SchemaObjectV31(type: openApiType)
-                : SchemaObjectV3(type: openApiType),
+            jsonSchema: <String, Object?>{
+              'type': openApiType.type,
+              if (openApiType.format != null) 'format': openApiType.format,
+            },
           ),
         );
       }
@@ -882,11 +751,11 @@ final class _OpenApiDocumentBuilder {
     if (analyzed != null) {
       for (final entry in analyzed.annotatedQueryParameters.entries) {
         upsert(
-          ParameterObjectV3(
+          _ResolvedParameter(
             name: entry.key,
             in_: 'query',
             required: entry.value.required,
-            schema: entry.value.schema.toV3(use31: _use31),
+            jsonSchema: entry.value.schema.toJsonSchema(),
           ),
         );
       }
@@ -898,48 +767,43 @@ final class _OpenApiDocumentBuilder {
   _ResolvedRequestBody? _resolveRequestBody({
     required HttpMethod method,
     required Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>? contract,
-    required ApiRouteSpec? apiRouteSpec,
     required Type? bodyType,
     required MediaType? bodyMediaType,
     required OpenApiSchemaDescribable? bodySchema,
     required RouteDescription? analyzed,
   }) {
-    // 1. Contract body codec (highest precedence when schema is provided)
+    // 1. Contract body codec
     final contractBody = contract?.body;
-    final contractJsonSchema = contractBody?.toJsonSchema?.call();
-    if (contractJsonSchema != null) {
-      final mediaType = OpenApiSchemaConverter.normalizeMediaType(
-        contractBody!.contentType,
+    final rawContractJsonSchema = contractBody?.toJsonSchema?.call();
+    if (rawContractJsonSchema != null) {
+      final contractJsonSchema = _registerNamedCodecSchema(
+        contractBody!,
+        rawContractJsonSchema,
       );
       return _ResolvedRequestBody(
-        mediaType: mediaType,
-        required: true,
-        schemaV2: OpenApiSchemaConverter.jsonSchemaToV2(contractJsonSchema),
-        schemaV3: OpenApiSchemaConverter.jsonSchemaToV3(
-          contractJsonSchema,
-          use31: _use31,
+        mediaType: OpenApiSchemaConverter.normalizeMediaType(
+          contractBody.contentType,
         ),
+        required: true,
+        jsonSchema: contractJsonSchema,
       );
     }
 
     // 2. Route BodyDecoder / validator OpenApiSchemaDescribable
     final decoderJsonSchema = bodySchema?.toJsonSchema();
     if (decoderJsonSchema != null) {
-      final mediaType = bodyMediaType != null
-          ? bodyMediaType.mimeType
-          : OpenApiSchemaConverter.inferMediaTypeFromSchema(decoderJsonSchema);
       return _ResolvedRequestBody(
-        mediaType: mediaType,
+        mediaType: bodyMediaType != null
+            ? bodyMediaType.mimeType
+            : OpenApiSchemaConverter.inferMediaTypeFromSchema(
+                decoderJsonSchema,
+              ),
         required: true,
-        schemaV2: OpenApiSchemaConverter.jsonSchemaToV2(decoderJsonSchema),
-        schemaV3: OpenApiSchemaConverter.jsonSchemaToV3(
-          decoderJsonSchema,
-          use31: _use31,
-        ),
+        jsonSchema: decoderJsonSchema,
       );
     }
 
-    // 3. Analyzer-detected request body (@Body / RequestContext<T> / bodyAs<T>)
+    // 3. Analyzer-detected request body
     if (analyzed?.requestBody != null) {
       final reqInfo = analyzed!.requestBody!;
       return _ResolvedRequestBody(
@@ -947,12 +811,12 @@ final class _OpenApiDocumentBuilder {
           reqInfo.contentType,
         ),
         required: reqInfo.required,
-        schemaV2: reqInfo.schema.toV2(),
-        schemaV3: reqInfo.schema.toV3(use31: _use31),
+        jsonSchema: reqInfo.schema.toJsonSchema(),
+        descriptor: reqInfo.schema,
       );
     }
 
-    // 4. Runtime bodyType (from RequestContext<TBody>, BodyDecoder<T>, or Endpoint<..., TBody, ...>)
+    // 4. Runtime bodyType
     if (bodyType != null && method.allowsRequestBody) {
       final inferred = OpenApiSchemaConverter.jsonSchemaFromRuntimeType(
         bodyType,
@@ -971,11 +835,7 @@ final class _OpenApiDocumentBuilder {
         return _ResolvedRequestBody(
           mediaType: mediaType,
           required: !isNullable,
-          schemaV2: OpenApiSchemaConverter.jsonSchemaToV2(inferred),
-          schemaV3: OpenApiSchemaConverter.jsonSchemaToV3(
-            inferred,
-            use31: _use31,
-          ),
+          jsonSchema: inferred,
         );
       }
     }
@@ -983,7 +843,7 @@ final class _OpenApiDocumentBuilder {
     return null;
   }
 
-  Map<String, ResponseObjectV2> _buildResponsesV2({
+  Map<String, _ResolvedResponse> _collectResponses({
     required HttpMethod method,
     required Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>? contract,
     required RouteOpenApi? routeOpenApi,
@@ -991,119 +851,28 @@ final class _OpenApiDocumentBuilder {
     required Type? responseType,
     required RouteDescription? analyzed,
   }) {
-    final responses = <String, ResponseObjectV2>{
-      ...?apiRouteSpec?.responsesV2,
-    };
+    final responses = <String, _ResolvedResponse>{};
 
-    // RouteOpenApi responses
-    if (routeOpenApi != null) {
-      for (final meta in routeOpenApi.responses) {
-        final statusKey = '${meta.status.code}';
-        final rawSchema = meta.status.forbidsBody
-            ? null
-            : (meta.schema?.toJsonSchema() ??
-                  OpenApiSchemaConverter.jsonSchemaFromRuntimeType(
-                    meta.bodyType,
-                    knownSchemaNames: _knownSchemaNames,
-                    version: OpenApiVersion.v2,
-                  ));
-        responses[statusKey] = ResponseObjectV2(
-          description: meta.description,
-          schema: rawSchema == null
-              ? null
-              : OpenApiSchemaConverter.jsonSchemaToV2(rawSchema),
-        );
+    // 1. ApiRoute explicit responses
+    if (version == OpenApiVersion.v2 && apiRouteSpec?.responsesV2 != null) {
+      for (final entry in apiRouteSpec!.responsesV2!.entries) {
+        responses[entry.key] = _ResolvedResponse.rawV2(entry.value);
       }
-    }
-
-    // Standalone contract success response (if RouteOpenApi didn't already add it)
-    if (contract != null) {
-      final statusCode = StatusCode(contract.successStatus);
-      final statusKey = '${statusCode.code}';
-      responses.putIfAbsent(statusKey, () {
-        if (!contract.hasResponse || statusCode.forbidsBody) {
-          return ResponseObjectV2(description: statusCode.reasonPhrase);
-        }
-        final rawSchema =
-            contract.response?.toJsonSchema?.call() ??
-            OpenApiSchemaConverter.jsonSchemaFromRuntimeType(
-              contract.responseType,
-              knownSchemaNames: _knownSchemaNames,
-              version: OpenApiVersion.v2,
-            );
-        return ResponseObjectV2(
-          description: statusCode.reasonPhrase,
-          schema: rawSchema == null
-              ? null
-              : OpenApiSchemaConverter.jsonSchemaToV2(rawSchema),
-        );
-      });
-
-      // Contract error responses
-      _applyContractErrorsV2(responses, contract);
-    }
-
-    // Analyzer inferred returnType, exceptions, and annotated responses
-    if (analyzed != null) {
-      final defaultKey = _defaultSuccessStatusKey(method, contract);
-      if (analyzed.returnType is ResponseObjectV2 &&
-          !responses.containsKey(defaultKey)) {
-        responses[defaultKey] = analyzed.returnType! as ResponseObjectV2;
-      }
-      for (final entry in analyzed.exceptions.entries) {
-        responses.putIfAbsent(
-          '${entry.key}',
-          () => _buildExceptionResponseV2(entry.value),
-        );
-      }
-      for (final entry in analyzed.annotatedResponses.entries) {
-        if (entry.value is ResponseObjectV2) {
-          responses['${entry.key}'] = entry.value as ResponseObjectV2;
-        }
-      }
-    }
-
-    // Fallback: derive from runtime responseType or synthesize default response
-    if (responses.isEmpty) {
-      final defaultCode = _defaultSuccessStatus(method, contract);
-      final rawSchema = defaultCode.forbidsBody
-          ? null
-          : OpenApiSchemaConverter.jsonSchemaFromRuntimeType(
-              responseType,
-              knownSchemaNames: _knownSchemaNames,
-              version: OpenApiVersion.v2,
-            );
-      responses['${defaultCode.code}'] = ResponseObjectV2(
-        description: defaultCode.reasonPhrase,
-        schema: rawSchema == null
-            ? null
-            : OpenApiSchemaConverter.jsonSchemaToV2(rawSchema),
-      );
-    }
-
-    return responses;
-  }
-
-  Map<String, OpenApiObject<Map<dynamic, dynamic>>> _buildResponsesV3({
-    required HttpMethod method,
-    required Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>? contract,
-    required RouteOpenApi? routeOpenApi,
-    required ApiRouteSpec? apiRouteSpec,
-    required Type? responseType,
-    required RouteDescription? analyzed,
-  }) {
-    final responses = <String, OpenApiObject<Map<dynamic, dynamic>>>{};
-    if (apiRouteSpec?.responsesV3 != null) {
+    } else if (version != OpenApiVersion.v2 &&
+        apiRouteSpec?.responsesV3 != null) {
       for (final entry in apiRouteSpec!.responsesV3!.responses.entries) {
-        responses[entry.key.toString()] = entry.value;
+        responses[entry.key.toString()] = _ResolvedResponse.rawV3(entry.value);
       }
     }
 
-    // RouteOpenApi responses (from Route(openApi: ...) or contract.dart)
+    // 2. RouteOpenApi responses
     if (routeOpenApi != null) {
+      final contractSuccessKey = contract != null
+          ? '${contract.successStatus}'
+          : null;
       for (final meta in routeOpenApi.responses) {
         final statusKey = '${meta.status.code}';
-        final rawSchema = meta.status.forbidsBody
+        var rawSchema = meta.status.forbidsBody
             ? null
             : (meta.schema?.toJsonSchema() ??
                   OpenApiSchemaConverter.jsonSchemaFromRuntimeType(
@@ -1111,89 +880,108 @@ final class _OpenApiDocumentBuilder {
                     knownSchemaNames: _knownSchemaNames,
                     version: version,
                   ));
-        responses[statusKey] = ResponseObjectV3(
+        if (rawSchema != null &&
+            statusKey == contractSuccessKey &&
+            contract?.response != null) {
+          rawSchema = _registerNamedCodecSchema(contract!.response!, rawSchema);
+        }
+        responses[statusKey] = _ResolvedResponse(
           description: meta.description,
-          content: rawSchema == null
-              ? null
-              : {
-                  meta.mediaType.mimeType: MediaTypeObjectV3(
-                    schema: OpenApiSchemaConverter.jsonSchemaToV3(
-                      rawSchema,
-                      use31: _use31,
-                    ),
-                  ),
-                },
+          mediaType: meta.mediaType.mimeType,
+          jsonSchema: rawSchema,
         );
       }
     }
 
-    // Contract success & error responses
+    // 3. Contract success & error responses
     if (contract != null) {
       final statusCode = StatusCode(contract.successStatus);
       final statusKey = '${statusCode.code}';
       responses.putIfAbsent(statusKey, () {
         if (!contract.hasResponse || statusCode.forbidsBody) {
-          return ResponseObjectV3(description: statusCode.reasonPhrase);
+          return _ResolvedResponse(description: statusCode.reasonPhrase);
         }
-        final rawSchema =
+        var rawSchema =
             contract.response?.toJsonSchema?.call() ??
             OpenApiSchemaConverter.jsonSchemaFromRuntimeType(
               contract.responseType,
               knownSchemaNames: _knownSchemaNames,
               version: version,
             );
+        if (rawSchema != null && contract.response != null) {
+          rawSchema = _registerNamedCodecSchema(contract.response!, rawSchema);
+        }
         final mediaType = contract.response != null
             ? OpenApiSchemaConverter.normalizeMediaType(
                 contract.response!.contentType,
               )
             : OpenApiSchemaConverter.inferMediaTypeFromSchema(rawSchema);
-        return ResponseObjectV3(
+        return _ResolvedResponse(
           description: statusCode.reasonPhrase,
-          content: rawSchema == null
-              ? null
-              : {
-                  mediaType: MediaTypeObjectV3(
-                    schema: OpenApiSchemaConverter.jsonSchemaToV3(
-                      rawSchema,
-                      use31: _use31,
-                    ),
-                  ),
-                },
+          mediaType: mediaType,
+          jsonSchema: rawSchema,
         );
       });
-
-      _applyContractErrorsV3(responses, contract);
+      _collectContractErrors(responses, contract);
     }
 
-    // Analyzer inferred returnType, exceptions, and annotated responses
+    // 4. Analyzer inferred returnType, exceptions, and annotated responses
     if (analyzed != null) {
       final defaultKey = _defaultSuccessStatusKey(method, contract);
-      if (analyzed.returnType is ResponseObjectV3) {
+      if (version == OpenApiVersion.v2) {
+        if (analyzed.returnType is ResponseObjectV2 &&
+            !responses.containsKey(defaultKey)) {
+          responses[defaultKey] = _ResolvedResponse.rawV2(
+            analyzed.returnType! as ResponseObjectV2,
+          );
+        }
+      } else if (analyzed.returnType is ResponseObjectV3) {
         final existing = responses[defaultKey];
-        // Enrich if missing or if existing response has no content schema yet
-        if (existing == null ||
-            (existing is ResponseObjectV3 &&
-                existing.content == null &&
-                defaultKey != '204')) {
-          responses[defaultKey] = analyzed.returnType!;
+        final existingHasNoContent = existing == null ||
+            (existing.jsonSchema == null &&
+                existing.rawV3 == null &&
+                defaultKey != '204') ||
+            (existing.rawV3 is ResponseObjectV3 &&
+                (existing.rawV3! as ResponseObjectV3).content == null &&
+                defaultKey != '204');
+        if (existingHasNoContent) {
+          responses[defaultKey] = _ResolvedResponse.rawV3(analyzed.returnType!);
         }
       }
+
       for (final entry in analyzed.exceptions.entries) {
-        responses.putIfAbsent(
-          '${entry.key}',
-          () => _buildExceptionResponseV3(entry.value),
-        );
+        responses.putIfAbsent('${entry.key}', () {
+          _usesProblemDetails = true;
+          return _ResolvedResponse(
+            description:
+                entry.value.message ??
+                entry.value.typeName ??
+                'HTTP error response',
+            mediaType: 'application/problem+json',
+            jsonSchema: {r'$ref': _problemDetailsRef},
+            example: entry.value.example,
+          );
+        });
       }
+
       for (final entry in analyzed.annotatedResponses.entries) {
-        if (entry.value is ResponseObjectV3 ||
-            entry.value is ReferenceObject) {
-          responses['${entry.key}'] = entry.value;
+        if (version == OpenApiVersion.v2 && entry.value is ResponseObjectV2) {
+          responses['${entry.key}'] = _ResolvedResponse.rawV2(
+            entry.value as ResponseObjectV2,
+          );
+        } else if (version != OpenApiVersion.v2 &&
+            (entry.value is ResponseObjectV3 ||
+                entry.value is ReferenceObject)) {
+          responses['${entry.key}'] = _ResolvedResponse.rawV3(entry.value);
         }
       }
     }
 
-    // Fallback: derive from runtime responseType or synthesize default response
-    if (responses.isEmpty) {
+    // 5. Fallback: derive from runtime responseType or synthesize default 2xx
+    final hasSuccess = responses.keys.any(
+      (k) => k.startsWith('2') || k.startsWith('3') || k == 'default',
+    );
+    if (!hasSuccess) {
       final defaultCode = _defaultSuccessStatus(method, contract);
       final rawSchema = defaultCode.forbidsBody
           ? null
@@ -1202,75 +990,18 @@ final class _OpenApiDocumentBuilder {
               knownSchemaNames: _knownSchemaNames,
               version: version,
             );
-      final mediaType = OpenApiSchemaConverter.inferMediaTypeFromSchema(
-        rawSchema,
-      );
-      responses['${defaultCode.code}'] = ResponseObjectV3(
+      responses['${defaultCode.code}'] = _ResolvedResponse(
         description: defaultCode.reasonPhrase,
-        content: rawSchema == null
-            ? null
-            : {
-                mediaType: MediaTypeObjectV3(
-                  schema: OpenApiSchemaConverter.jsonSchemaToV3(
-                    rawSchema,
-                    use31: _use31,
-                  ),
-                ),
-              },
+        mediaType: OpenApiSchemaConverter.inferMediaTypeFromSchema(rawSchema),
+        jsonSchema: rawSchema,
       );
     }
 
     return responses;
   }
 
-  void _applyContractErrorsV2(
-    Map<String, ResponseObjectV2> responses,
-    Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic> contract,
-  ) {
-    final errorCodec = contract.effectiveErrorCodec;
-    if (errorCodec == null) return;
-
-    final statusSchemas = errorCodec.statusSchemas?.call();
-    if (statusSchemas != null && statusSchemas.isNotEmpty) {
-      for (final entry in statusSchemas.entries) {
-        final code = StatusCode(entry.key);
-        responses.putIfAbsent(
-          '${entry.key}',
-          () => ResponseObjectV2(
-            description: code.reasonPhrase,
-            schema: OpenApiSchemaConverter.jsonSchemaToV2(entry.value),
-          ),
-        );
-      }
-      return;
-    }
-
-    if (identical(errorCodec, ErrorCodec.problem)) {
-      _usesProblemDetails = true;
-      responses.putIfAbsent(
-        'default',
-        () => ResponseObjectV2(
-          description: 'Error response (RFC 9457 Problem Details)',
-          schema: SchemaObjectV2(ref: _problemDetailsRef),
-        ),
-      );
-      return;
-    }
-
-    final rawSchema = errorCodec.toJsonSchema?.call();
-    if (rawSchema != null) {
-      responses.putIfAbsent(
-        'default',
-        () => ResponseObjectV2(
-          description: 'Error response',
-          schema: OpenApiSchemaConverter.jsonSchemaToV2(rawSchema),
-        ),
-      );
-    }
-  }
-
-  void _applyContractErrorsV3(
-    Map<String, OpenApiObject<Map<dynamic, dynamic>>> responses,
+  void _collectContractErrors(
+    Map<String, _ResolvedResponse> responses,
     Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic> contract,
   ) {
     final errorCodec = contract.effectiveErrorCodec;
@@ -1286,16 +1017,10 @@ final class _OpenApiDocumentBuilder {
         final code = StatusCode(entry.key);
         responses.putIfAbsent(
           '${entry.key}',
-          () => ResponseObjectV3(
+          () => _ResolvedResponse(
             description: code.reasonPhrase,
-            content: {
-              mediaType: MediaTypeObjectV3(
-                schema: OpenApiSchemaConverter.jsonSchemaToV3(
-                  entry.value,
-                  use31: _use31,
-                ),
-              ),
-            },
+            mediaType: mediaType,
+            jsonSchema: entry.value,
           ),
         );
       }
@@ -1306,13 +1031,10 @@ final class _OpenApiDocumentBuilder {
       _usesProblemDetails = true;
       responses.putIfAbsent(
         'default',
-        () => ResponseObjectV3(
+        () => _ResolvedResponse(
           description: 'Error response (RFC 9457 Problem Details)',
-          content: {
-            'application/problem+json': MediaTypeObjectV3(
-              schema: ReferenceObject(_problemDetailsRef),
-            ),
-          },
+          mediaType: 'application/problem+json',
+          jsonSchema: {r'$ref': _problemDetailsRef},
         ),
       );
       return;
@@ -1322,42 +1044,253 @@ final class _OpenApiDocumentBuilder {
     if (rawSchema != null) {
       responses.putIfAbsent(
         'default',
-        () => ResponseObjectV3(
+        () => _ResolvedResponse(
           description: 'Error response',
-          content: {
-            mediaType: MediaTypeObjectV3(
-              schema: OpenApiSchemaConverter.jsonSchemaToV3(
-                rawSchema,
-                use31: _use31,
-              ),
-            ),
-          },
+          mediaType: mediaType,
+          jsonSchema: rawSchema,
         ),
       );
     }
   }
 
-  ResponseObjectV2 _buildExceptionResponseV2(ExceptionResponse exception) {
-    _usesProblemDetails = true;
-    return ResponseObjectV2(
-      description:
-          exception.message ?? exception.typeName ?? 'HTTP error response',
-      schema: SchemaObjectV2(ref: _problemDetailsRef),
+  OperationObjectV2 _emitOperationV2({
+    required List<String> tags,
+    required String? summary,
+    required String? description,
+    required String? operationId,
+    required List<_ResolvedParameter> parameters,
+    required _ResolvedRequestBody? body,
+    required Map<String, _ResolvedResponse> responses,
+    required List<String> securitySchemes,
+  }) {
+    final paramsV2 = <ParameterObjectV2>[
+      for (final p in parameters) _emitParameterV2(p),
+    ];
+    final consumes = <String>{};
+    if (body != null) {
+      paramsV2.removeWhere((p) => p.in_ == 'body');
+      paramsV2.add(
+        ParameterObjectV2(
+          name: 'body',
+          in_: 'body',
+          required: body.required,
+          schema: body.descriptor != null
+              ? body.descriptor!.toV2()
+              : OpenApiSchemaConverter.jsonSchemaToV2(body.jsonSchema),
+        ),
+      );
+      consumes.add(body.mediaType);
+    }
+
+    final responsesV2 = <String, ResponseObjectV2>{
+      for (final entry in responses.entries)
+        entry.key:
+            entry.value.rawV2 ??
+            ResponseObjectV2(
+              description: entry.value.description,
+              schema: entry.value.jsonSchema == null
+                  ? null
+                  : OpenApiSchemaConverter.jsonSchemaToV2(
+                      entry.value.jsonSchema!,
+                    ),
+            ),
+    };
+
+    final securityV2 = securitySchemes.isEmpty
+        ? null
+        : [
+            for (final scheme in securitySchemes)
+              <String, List<String>>{scheme: const []},
+          ];
+
+    return OperationObjectV2(
+      tags: tags.isEmpty ? null : tags,
+      summary: summary,
+      description: description,
+      operationId: operationId,
+      parameters: paramsV2.isEmpty ? null : paramsV2,
+      responses: responsesV2,
+      consumes: consumes.isEmpty ? null : consumes.toList(),
+      security: securityV2,
     );
   }
 
-  ResponseObjectV3 _buildExceptionResponseV3(ExceptionResponse exception) {
-    _usesProblemDetails = true;
-    return ResponseObjectV3(
-      description:
-          exception.message ?? exception.typeName ?? 'HTTP error response',
-      content: {
-        'application/problem+json': MediaTypeObjectV3(
-          schema: ReferenceObject(_problemDetailsRef),
-          example: exception.example,
-        ),
-      },
+  ParameterObjectV2 _emitParameterV2(_ResolvedParameter p) {
+    if (p.rawV2 != null) return p.rawV2!;
+    final openApiType = _parameterTypeFromSchemaMap(p.jsonSchema);
+    final typeStr = openApiType.type == 'object' ? 'string' : openApiType.type;
+    ItemsObjectV2? v2Items;
+    if (typeStr == 'array') {
+      final rawItems = p.jsonSchema['items'];
+      final itemMap = rawItems is Map
+          ? {for (final e in rawItems.entries) e.key.toString(): e.value}
+          : null;
+      final itemType = _parameterTypeFromSchemaMap(itemMap);
+      v2Items = ItemsObjectV2(
+        type: itemType.type == 'object' ? OpenApiType.string() : itemType,
+      );
+    }
+    return ParameterObjectV2(
+      name: p.name!,
+      in_: p.in_!,
+      required: p.required,
+      description: p.description,
+      type: typeStr,
+      format: (p.in_ == 'query' && (typeStr == 'string' || typeStr == 'array'))
+          ? null
+          : (openApiType.type == 'object' ? null : openApiType.format),
+      items: v2Items,
+      collectionFormat: typeStr == 'array' ? 'multi' : null,
     );
+  }
+
+  OpenApiOperation<Map<String, dynamic>> _emitOperationV3({
+    required List<String> tags,
+    required String? summary,
+    required String? description,
+    required String? operationId,
+    required bool deprecated,
+    required List<_ResolvedParameter> parameters,
+    required _ResolvedRequestBody? body,
+    required ApiRouteSpec? apiRouteSpec,
+    required Map<String, _ResolvedResponse> responses,
+    required List<String> securitySchemes,
+  }) {
+    final paramsV3 = <OpenApiObject<Map<dynamic, dynamic>>>[
+      for (final p in parameters)
+        p.rawV3 ??
+            ParameterObjectV3(
+              name: p.name!,
+              in_: p.in_!,
+              required: p.required,
+              description: p.description,
+              deprecated: p.deprecated,
+              example: p.example,
+              explode: p.explode,
+              schema: OpenApiSchemaConverter.jsonSchemaToV3(
+                p.jsonSchema,
+                use31: _use31,
+              ),
+            ),
+    ];
+
+    final requestBodyV3 =
+        apiRouteSpec?.requestBodyV3 ??
+        (body == null
+            ? null
+            : RequestBodyV3(
+                required: body.required,
+                content: {
+                  body.mediaType: MediaTypeObjectV3(
+                    schema: OpenApiSchemaConverter.jsonSchemaToV3(
+                      body.jsonSchema,
+                      use31: _use31,
+                    ),
+                  ),
+                },
+              ));
+
+    final responsesV3 = <String, OpenApiObject<Map<dynamic, dynamic>>>{
+      for (final entry in responses.entries)
+        entry.key:
+            entry.value.rawV3 ??
+            ResponseObjectV3(
+              description: entry.value.description,
+              content: entry.value.jsonSchema == null
+                  ? null
+                  : {
+                      entry.value.mediaType ?? 'application/json':
+                          MediaTypeObjectV3(
+                            schema: OpenApiSchemaConverter.jsonSchemaToV3(
+                              entry.value.jsonSchema!,
+                              use31: _use31,
+                            ),
+                            example: entry.value.example,
+                          ),
+                    },
+            ),
+    };
+
+    final securityV3 = _buildSecurityV3(
+      securitySchemes: securitySchemes,
+      apiRouteSecurity: apiRouteSpec?.securityV3,
+    );
+
+    if (_use31) {
+      return _SerializableOperationObjectV31(
+        tags: tags.isEmpty ? null : tags,
+        summary: summary,
+        description: description,
+        operationId: operationId,
+        parameters: paramsV3.isEmpty ? null : paramsV3,
+        requestBody: requestBodyV3,
+        responses: ResponsesV31(responsesV3),
+        deprecated: deprecated ? true : null,
+        security: securityV3,
+      );
+    }
+    return OperationObjectV3(
+      tags: tags.isEmpty ? null : tags,
+      summary: summary,
+      description: description,
+      operationId: operationId,
+      parameters: paramsV3.isEmpty ? null : paramsV3,
+      requestBody: requestBodyV3,
+      responses: ResponsesV3<String>(responsesV3),
+      deprecated: deprecated ? true : null,
+      security: securityV3,
+    );
+  }
+
+  /// Registers a named [PayloadCodec] schema under `#/components/schemas/` (or
+  /// `#/definitions/` for OAS 2.0) and returns a `$ref` JSON Schema map when
+  /// [PayloadCodec.schemaName] or [PayloadCodec.itemSchemaName] is set.
+  Map<String, Object?> _registerNamedCodecSchema(
+    PayloadCodec<dynamic> codec,
+    Map<String, Object?> rawSchema,
+  ) {
+    final refPrefix = version == OpenApiVersion.v2
+        ? '#/definitions/'
+        : '#/components/schemas/';
+
+    void registerComponent(String name, Map<String, Object?> schema) {
+      _knownSchemaNames.add(name);
+      if (version == OpenApiVersion.v2) {
+        _definitionsV2.putIfAbsent(
+          name,
+          () => OpenApiSchemaConverter.jsonSchemaToV2(schema),
+        );
+      } else {
+        _componentSchemasV3.putIfAbsent(
+          name,
+          () => OpenApiSchemaConverter.jsonSchemaToV3(schema, use31: _use31),
+        );
+      }
+    }
+
+    final schemaName = codec.schemaName;
+    if (schemaName != null &&
+        schemaName.isNotEmpty &&
+        !rawSchema.containsKey(r'$ref')) {
+      registerComponent(schemaName, rawSchema);
+      return <String, Object?>{r'$ref': '$refPrefix$schemaName'};
+    }
+
+    final itemName = codec.itemSchemaName;
+    final rawItems = rawSchema['items'];
+    if (itemName != null &&
+        itemName.isNotEmpty &&
+        rawSchema['type'] == 'array' &&
+        rawItems is Map &&
+        !rawItems.containsKey(r'$ref')) {
+      registerComponent(itemName, Map<String, Object?>.from(rawItems));
+      return <String, Object?>{
+        ...rawSchema,
+        'items': <String, Object?>{r'$ref': '$refPrefix$itemName'},
+      };
+    }
+
+    return rawSchema;
   }
 
   void _registerProblemDetailsSchema() {
@@ -1399,7 +1332,6 @@ final class _OpenApiDocumentBuilder {
     final targetMethod = route.method.value.toUpperCase();
     final targetFullPath = OpenApiPathTemplates.normalizePath(route.fullPath);
 
-    // 1. Exact match on (method + normalized full path)
     for (final desc in descriptions) {
       if (desc.httpMethod != null &&
           desc.httpMethod!.toUpperCase() != targetMethod &&
@@ -1413,7 +1345,6 @@ final class _OpenApiDocumentBuilder {
       }
     }
 
-    // 2. Match on route-local path suffix when controller path is dynamic/computed
     for (final desc in descriptions) {
       if (desc.httpMethod != null &&
           desc.httpMethod!.toUpperCase() != targetMethod &&
@@ -1475,9 +1406,7 @@ final class _OpenApiDocumentBuilder {
 
   Map<String, Map<String, Object?>> _extractMapCodecProperties(
     MapCodec<dynamic>? codec,
-  ) {
-    return _extractMapCodecObject(codec).$1;
-  }
+  ) => _extractMapCodecObject(codec).$1;
 
   (Map<String, Map<String, Object?>>, Set<String>) _extractMapCodecObject(
     MapCodec<dynamic>? codec,
@@ -1525,16 +1454,96 @@ final class _OpenApiDocumentBuilder {
   }
 }
 
+final class _ResolvedParameter {
+  final String? name;
+  final String? in_;
+  final bool required;
+  final String? description;
+  final bool? deprecated;
+  final Object? example;
+  final bool? explode;
+  final Map<String, Object?> jsonSchema;
+  final ParameterObjectV2? rawV2;
+  final OpenApiObject<Map<dynamic, dynamic>>? rawV3;
+
+  const _ResolvedParameter({
+    required String this.name,
+    required String this.in_,
+    required this.required,
+    this.description,
+    this.deprecated,
+    this.example,
+    this.explode,
+    required this.jsonSchema,
+  }) : rawV2 = null,
+       rawV3 = null;
+
+  const _ResolvedParameter.rawV2(
+    ParameterObjectV2 this.rawV2, {
+    this.name,
+    this.in_,
+  }) : required = false,
+       description = null,
+       deprecated = null,
+       example = null,
+       explode = null,
+       jsonSchema = const {},
+       rawV3 = null;
+
+  const _ResolvedParameter.rawV3(
+    OpenApiObject<Map<dynamic, dynamic>> this.rawV3, {
+    this.name,
+    this.in_,
+  }) : required = false,
+       description = null,
+       deprecated = null,
+       example = null,
+       explode = null,
+       jsonSchema = const {},
+       rawV2 = null;
+}
+
 final class _ResolvedRequestBody {
   final String mediaType;
   final bool required;
-  final SchemaObjectV2 schemaV2;
-  final JsonSchema<dynamic> schemaV3;
+  final Map<String, Object?> jsonSchema;
+  final SchemaDescriptor? descriptor;
 
   const _ResolvedRequestBody({
     required this.mediaType,
     required this.required,
-    required this.schemaV2,
-    required this.schemaV3,
+    required this.jsonSchema,
+    this.descriptor,
   });
+}
+
+final class _ResolvedResponse {
+  final String description;
+  final String? mediaType;
+  final Map<String, Object?>? jsonSchema;
+  final Object? example;
+  final ResponseObjectV2? rawV2;
+  final OpenApiObject<Map<dynamic, dynamic>>? rawV3;
+
+  const _ResolvedResponse({
+    required this.description,
+    this.mediaType,
+    this.jsonSchema,
+    this.example,
+  }) : rawV2 = null,
+       rawV3 = null;
+
+  const _ResolvedResponse.rawV2(ResponseObjectV2 this.rawV2)
+    : description = '',
+      mediaType = null,
+      jsonSchema = null,
+      example = null,
+      rawV3 = null;
+
+  const _ResolvedResponse.rawV3(OpenApiObject<Map<dynamic, dynamic>> this.rawV3)
+    : description = '',
+      mediaType = null,
+      jsonSchema = null,
+      example = null,
+      rawV2 = null;
 }

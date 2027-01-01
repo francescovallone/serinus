@@ -8,14 +8,14 @@ import 'config_service.dart';
 /// based on the loaded [ConfigService].
 class ConditionalModule extends Module {
   final Module module;
-  final FutureOr<bool> Function(Map<String, Object?> environment) condition;
+  final FutureOr<bool> Function(ConfigService configService) _predicate;
 
   const ConditionalModule._({
     required this.module,
-    required this.condition,
+    required FutureOr<bool> Function(ConfigService configService) predicate,
     super.imports,
     super.moduleKey,
-  });
+  }) : _predicate = predicate;
 
   /// Registers [module] only when [condition] evaluates to `true`.
   ///
@@ -30,26 +30,35 @@ class ConditionalModule extends Module {
   }) {
     return ConditionalModule._(
       module: module,
-      condition: condition,
+      predicate: (service) => condition(service.config),
       imports: [?configModule],
       moduleKey: moduleKey,
     );
   }
 
-  /// Registers [module] only when `envVar` is truthy (`true` or `'true'`).
+  /// Registers [module] only when `envVar` is truthy (`true`, `1`, `'true'`,
+  /// `'1'`, or `'yes'`). Supports nested section keys via [ConfigService].
   static Module registerWhenEnv({
     required Module module,
     required String envVar,
     Module? configModule,
     Object? moduleKey,
   }) {
-    return registerWhen(
+    return ConditionalModule._(
       module: module,
-      configModule: configModule,
+      imports: [?configModule],
       moduleKey: moduleKey,
-      condition: (env) {
-        final v = env[envVar];
-        return v == true || (v is String && v.toLowerCase() == 'true');
+      predicate: (service) {
+        final v = service.get<Object?>(envVar);
+        if (v is bool) return v;
+        if (v is int) return v == 1;
+        if (v is String) {
+          switch (v.trim().toLowerCase()) {
+            case 'true' || '1' || 'yes':
+              return true;
+          }
+        }
+        return false;
       },
     );
   }
@@ -57,7 +66,7 @@ class ConditionalModule extends Module {
   @override
   Future<DynamicDiModule?> configureAsync(DependencyRef ref) async {
     final configService = ref.read<ConfigService>();
-    final shouldRegister = await condition(configService.config);
+    final shouldRegister = await _predicate(configService);
     if (!shouldRegister) return null;
     return DynamicDiModule(
       imports: [module],

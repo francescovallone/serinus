@@ -59,6 +59,24 @@ final class ApiOk<TData, TErr> extends ApiResponse<TData, TErr> {
     required this.data,
     this.headers = const {},
   });
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ApiOk<TData, TErr> &&
+        other.status == status &&
+        other.data == data &&
+        _headerMapEquals(other.headers, headers);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    status,
+    data,
+    Object.hashAllUnordered(
+      headers.entries.map((e) => Object.hash(e.key, e.value)),
+    ),
+  );
 }
 
 /// Non-2xx HTTP response decoded into the contract's typed [TErr].
@@ -74,6 +92,26 @@ final class ApiErr<TData, TErr> extends ApiResponse<TData, TErr> {
     this.headers = const {},
     this.rawBody,
   });
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ApiErr<TData, TErr> &&
+        other.status == status &&
+        other.error == error &&
+        other.rawBody == rawBody &&
+        _headerMapEquals(other.headers, headers);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    status,
+    error,
+    rawBody,
+    Object.hashAllUnordered(
+      headers.entries.map((e) => Object.hash(e.key, e.value)),
+    ),
+  );
 }
 
 /// Transport, timeout, or unexpected payload decoding failure.
@@ -89,6 +127,27 @@ final class ApiFailure<TData, TErr> extends ApiResponse<TData, TErr> {
     this.status,
     this.rawBody,
   });
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ApiFailure<TData, TErr> &&
+        other.error == error &&
+        other.status == status &&
+        other.rawBody == rawBody;
+  }
+
+  @override
+  int get hashCode => Object.hash(error, status, rawBody);
+}
+
+bool _headerMapEquals(Map<String, String> a, Map<String, String> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (final entry in a.entries) {
+    if (b[entry.key] != entry.value) return false;
+  }
+  return true;
 }
 
 /// Discriminated return value for Serinus handlers that emit either a typed

@@ -26,6 +26,7 @@ final class ServeStaticOptions {
   final Duration? maxAge;
   final bool immutable;
   final String? cacheControl;
+  final String? Function(String relativePath)? cacheControlForPath;
   final Headers defaultHeaders;
 
   const ServeStaticOptions({
@@ -34,8 +35,25 @@ final class ServeStaticOptions {
     this.maxAge,
     this.immutable = false,
     this.cacheControl,
+    this.cacheControlForPath,
     this.defaultHeaders = Headers.empty,
   });
+
+  /// Returns per-path resolved options when [cacheControlForPath] is set.
+  ServeStaticOptions forPath(String relativePath) {
+    final resolver = cacheControlForPath;
+    if (resolver == null) return this;
+    final resolved = resolver(relativePath);
+    if (resolved == null) return this;
+    return ServeStaticOptions(
+      enableETag: enableETag,
+      enableRanges: enableRanges,
+      maxAge: maxAge,
+      immutable: immutable,
+      cacheControl: resolved,
+      defaultHeaders: defaultHeaders,
+    );
+  }
 
   /// Builds the default response headers (e.g. `Cache-Control`) for a served
   /// static asset.
@@ -53,10 +71,133 @@ final class ServeStaticOptions {
 
   String? get _effectiveCacheControl {
     if (cacheControl != null) return cacheControl;
-    if (maxAge == null) return null;
+    if (maxAge == null) {
+      return immutable ? 'public, immutable' : null;
+    }
     final secs = maxAge!.inSeconds < 0 ? 0 : maxAge!.inSeconds;
     return immutable ? 'public, max-age=$secs, immutable' : 'public, max-age=$secs';
   }
+}
+
+/// Builds a unified RFC 9110 static asset [Response] handling `304 Not
+/// Modified`, `412 Precondition Failed`, `Range` (`206`/`416`), `HEAD`,
+/// `X-Content-Type-Options: nosniff`, `Cache-Control`, `ETag`, and
+/// `Last-Modified`.
+///
+/// Shared by [StaticAsset] (memory), [ObjectStorageAssetStore], and
+/// `FileSystemAssetStore` (disk) so RFC 9110 rules never drift across stores.
+Response buildStaticResponse({
+  required Request request,
+  required ServeStaticOptions options,
+  required MediaType mediaType,
+  required ResponseBody Function(ResolvedByteRange? range) bodyBuilder,
+  int? contentLength,
+  ETag? etag,
+  DateTime? lastModified,
+  Headers assetHeaders = Headers.empty,
+  bool supportsRanges = true,
+  void Function()? onDiscardBody,
+}) {
+  final effectiveETag = options.enableETag ? etag : null;
+  final mergedHeaders = _mergeStaticHeaders(
+    options.buildResponseHeaders(),
+    assetHeaders,
+  );
+
+  final precondition = request.evaluateConditional(
+    etag: effectiveETag,
+    lastModified: lastModified,
+  );
+  switch (precondition) {
+    case PreconditionResult.preconditionFailed:
+      onDiscardBody?.call();
+      throw const PreconditionFailedException();
+    case PreconditionResult.notModified:
+      onDiscardBody?.call();
+      return Response.notModified(
+        etag: effectiveETag,
+        lastModified: lastModified,
+        headers: mergedHeaders,
+      );
+    case PreconditionResult.proceed:
+      break;
+  }
+
+  final mutable = mergedHeaders.toMutable();
+  mutable.setIfAbsent(HeaderNames.contentType, mediaType.toHeaderValue());
+  mutable.setIfAbsent(HeaderNames.xContentTypeOptions, 'nosniff');
+  if (lastModified != null) {
+    mutable.setIfAbsent(
+      HeaderNames.lastModified,
+      HttpDateCodec.format(lastModified.toUtc()),
+    );
+  }
+  if (effectiveETag != null) {
+    mutable.setIfAbsent(HeaderNames.etag, effectiveETag.toHeaderValue());
+  }
+
+  final rangesEnabled =
+      supportsRanges && options.enableRanges && contentLength != null;
+  if (rangesEnabled) {
+    mutable.setIfAbsent(HeaderNames.acceptRanges, 'bytes');
+  }
+
+  if (rangesEnabled &&
+      (request.method == HttpMethod.get || request.method == HttpMethod.head)) {
+    final rangeResult = request.evaluateRange(
+      totalLength: contentLength,
+      etag: effectiveETag,
+      lastModified: lastModified,
+    );
+    switch (rangeResult) {
+      case UnsatisfiableRangeResult():
+        onDiscardBody?.call();
+        throw RangeNotSatisfiableException(contentLength);
+      case PartialRangeResult(range: final r):
+        mutable.set(HeaderNames.contentRange, r.toContentRangeHeader());
+        mutable.set(HeaderNames.contentLength, '${r.length}');
+        if (request.method == HttpMethod.head) {
+          onDiscardBody?.call();
+          return Response(
+            status: StatusCode.partialContent,
+            headers: mutable.toImmutable(),
+            body: ResponseBody.empty,
+          );
+        }
+        return Response(
+          status: StatusCode.partialContent,
+          headers: mutable.toImmutable(),
+          body: bodyBuilder(r),
+        );
+      case NoRangeResult():
+        break;
+    }
+  }
+
+  if (contentLength != null) {
+    mutable.set(HeaderNames.contentLength, '$contentLength');
+  }
+  if (request.method == HttpMethod.head) {
+    onDiscardBody?.call();
+    return Response(
+      status: StatusCode.ok,
+      headers: mutable.toImmutable(),
+      body: ResponseBody.empty,
+    );
+  }
+  return Response(
+    status: StatusCode.ok,
+    headers: mutable.toImmutable(),
+    body: bodyBuilder(null),
+  );
+}
+
+Headers _mergeStaticHeaders(Headers base, Headers override) {
+  if (identical(base, Headers.empty)) return override;
+  if (identical(override, Headers.empty)) return base;
+  final mutable = base.toMutable();
+  override.forEach(mutable.set);
+  return mutable.toImmutable();
 }
 
 final Expando<ETag> _computedETagCache = Expando<ETag>(
@@ -94,7 +235,7 @@ final class StaticAsset {
       bytes: bytes,
       mediaType: mediaType ?? DownloadableFile.detectMediaType(path),
       lastModified: lastModified,
-      etag: etag ?? ETag.fromBytes(bytes),
+      etag: etag ?? ETag.fromBytes(bytes, weak: false),
       headers: headers,
     );
   }
@@ -124,101 +265,24 @@ final class StaticAsset {
   /// `X-Content-Type-Options: nosniff`.
   Response toResponse(Request request, ServeStaticOptions options) {
     final effectiveETag = options.enableETag
-        ? (etag ?? (_computedETagCache[this] ??= ETag.fromBytes(bytes)))
+        ? (etag ??
+              (_computedETagCache[this] ??= ETag.fromBytes(bytes, weak: false)))
         : null;
-
-    final precondition = request.evaluateConditional(
+    return buildStaticResponse(
+      request: request,
+      options: options,
+      mediaType: mediaType,
+      contentLength: bytes.length,
       etag: effectiveETag,
       lastModified: lastModified,
+      assetHeaders: headers,
+      supportsRanges: true,
+      bodyBuilder: (range) => range != null
+          ? ResponseBody.bytes(
+              Uint8List.sublistView(bytes, range.start, range.exclusiveEnd),
+            )
+          : ResponseBody.bytes(bytes),
     );
-    switch (precondition) {
-      case PreconditionResult.preconditionFailed:
-        throw const PreconditionFailedException();
-      case PreconditionResult.notModified:
-        final merged = _mergeHeaders(options.buildResponseHeaders(), headers);
-        return Response.notModified(
-          etag: effectiveETag,
-          lastModified: lastModified,
-          headers: merged,
-        );
-      case PreconditionResult.proceed:
-        break;
-    }
-
-    final mutable = _mergeHeaders(
-      options.buildResponseHeaders(),
-      headers,
-    ).toMutable();
-    mutable.setIfAbsent(HeaderNames.contentType, mediaType.toHeaderValue());
-    mutable.setIfAbsent(HeaderNames.xContentTypeOptions, 'nosniff');
-    if (lastModified != null) {
-      mutable.setIfAbsent(
-        HeaderNames.lastModified,
-        HttpDateCodec.format(lastModified!.toUtc()),
-      );
-    }
-    if (effectiveETag != null) {
-      mutable.setIfAbsent(HeaderNames.etag, effectiveETag.toHeaderValue());
-    }
-    if (options.enableRanges) {
-      mutable.setIfAbsent(HeaderNames.acceptRanges, 'bytes');
-    }
-
-    final totalLength = bytes.length;
-    if (options.enableRanges &&
-        (request.method == HttpMethod.get ||
-            request.method == HttpMethod.head)) {
-      final rangeResult = request.evaluateRange(
-        totalLength: totalLength,
-        etag: effectiveETag,
-        lastModified: lastModified,
-      );
-      switch (rangeResult) {
-        case UnsatisfiableRangeResult():
-          throw RangeNotSatisfiableException(totalLength);
-        case PartialRangeResult(range: final r):
-          mutable.set(HeaderNames.contentRange, r.toContentRangeHeader());
-          mutable.set(HeaderNames.contentLength, '${r.length}');
-          if (request.method == HttpMethod.head) {
-            return Response(
-              status: StatusCode.partialContent,
-              headers: mutable.toImmutable(),
-              body: ResponseBody.empty,
-            );
-          }
-          return Response(
-            status: StatusCode.partialContent,
-            headers: mutable.toImmutable(),
-            body: ResponseBody.bytes(
-              Uint8List.sublistView(bytes, r.start, r.exclusiveEnd),
-            ),
-          );
-        case NoRangeResult():
-          break;
-      }
-    }
-
-    mutable.set(HeaderNames.contentLength, '$totalLength');
-    if (request.method == HttpMethod.head) {
-      return Response(
-        status: StatusCode.ok,
-        headers: mutable.toImmutable(),
-        body: ResponseBody.empty,
-      );
-    }
-    return Response(
-      status: StatusCode.ok,
-      headers: mutable.toImmutable(),
-      body: ResponseBody.bytes(bytes),
-    );
-  }
-
-  static Headers _mergeHeaders(Headers base, Headers override) {
-    if (identical(base, Headers.empty)) return override;
-    if (identical(override, Headers.empty)) return base;
-    final mutable = base.toMutable();
-    override.forEach(mutable.set);
-    return mutable.toImmutable();
   }
 }
 
@@ -237,6 +301,13 @@ abstract interface class StaticAssetStore {
   /// Whether [relativePath] represents a directory (used for [index] lookup).
   /// Empty string `''` represents the root directory.
   FutureOr<bool> isDirectory(String relativePath);
+}
+
+/// Optional [StaticAssetStore] capability for stores that resolve symlinks or
+/// aliases to a canonical relative POSIX path so [ServeStaticController] can
+/// re-enforce `exclude` and `dotfiles` policies against the real target.
+abstract interface class CanonicalizingAssetStore implements StaticAssetStore {
+  FutureOr<String?> resolveCanonicalRelativePath(String relativePath);
 }
 
 /// Pure-Dart in-memory [StaticAssetStore] for WASM, Edge Workers, embedded
@@ -379,6 +450,40 @@ final class ObjectStorageAssetStore implements StaticAssetStore {
   ) async {
     final key = _fullKey(relativePath);
     final isHead = request.method == HttpMethod.head;
+    final hasConditional =
+        request.headers.first(HeaderNames.ifNoneMatch) != null ||
+        request.headers.first(HeaderNames.ifModifiedSince) != null ||
+        request.headers.first(HeaderNames.ifMatch) != null ||
+        request.headers.first(HeaderNames.ifUnmodifiedSince) != null;
+
+    if (!isHead && hasConditional && headObject != null) {
+      final meta = await headObject!(key);
+      if (meta == null) return null;
+      final metaETag = options.enableETag ? meta.etag : null;
+      final metaPrecondition = request.evaluateConditional(
+        etag: metaETag,
+        lastModified: meta.lastModified,
+      );
+      switch (metaPrecondition) {
+        case PreconditionResult.preconditionFailed:
+          await _cancelUnusedStream(meta.stream);
+          throw const PreconditionFailedException();
+        case PreconditionResult.notModified:
+          await _cancelUnusedStream(meta.stream);
+          return Response.notModified(
+            etag: metaETag,
+            lastModified: meta.lastModified,
+            headers: _mergeStaticHeaders(
+              options.buildResponseHeaders(),
+              meta.headers,
+            ),
+          );
+        case PreconditionResult.proceed:
+          await _cancelUnusedStream(meta.stream);
+          break;
+      }
+    }
+
     final obj = (isHead && headObject != null)
         ? await headObject!(key)
         : await getObject(key);
@@ -397,70 +502,38 @@ final class ObjectStorageAssetStore implements StaticAssetStore {
       ).toResponse(request, options);
     }
 
-    final effectiveETag = options.enableETag ? obj.etag : null;
-    final precondition = request.evaluateConditional(
-      etag: effectiveETag,
-      lastModified: obj.lastModified,
-    );
-    switch (precondition) {
-      case PreconditionResult.preconditionFailed:
-        await _cancelUnusedStream(obj.stream);
-        throw const PreconditionFailedException();
-      case PreconditionResult.notModified:
-        await _cancelUnusedStream(obj.stream);
-        return Response.notModified(
-          etag: effectiveETag,
-          lastModified: obj.lastModified,
-          headers: StaticAsset._mergeHeaders(
-            options.buildResponseHeaders(),
-            obj.headers,
-          ),
-        );
-      case PreconditionResult.proceed:
-        break;
-    }
-
-    final mutable = StaticAsset._mergeHeaders(
-      options.buildResponseHeaders(),
-      obj.headers,
-    ).toMutable();
-    mutable.setIfAbsent(HeaderNames.contentType, mediaType.toHeaderValue());
-    mutable.setIfAbsent(HeaderNames.xContentTypeOptions, 'nosniff');
-    if (obj.lastModified != null) {
-      mutable.setIfAbsent(
-        HeaderNames.lastModified,
-        HttpDateCodec.format(obj.lastModified!.toUtc()),
-      );
-    }
-    if (effectiveETag != null) {
-      mutable.setIfAbsent(HeaderNames.etag, effectiveETag.toHeaderValue());
-    }
-    if (obj.contentLength != null) {
-      mutable.set(HeaderNames.contentLength, '${obj.contentLength}');
-    }
-
-    if (isHead || obj.stream == null) {
-      await _cancelUnusedStream(obj.stream);
-      return Response(
-        status: StatusCode.ok,
-        headers: mutable.toImmutable(),
-        body: ResponseBody.empty,
-      );
-    }
-    return Response(
-      status: StatusCode.ok,
-      headers: mutable.toImmutable(),
-      body: ResponseBody.stream(
-        obj.stream!,
+    var discardStream = false;
+    try {
+      return buildStaticResponse(
+        request: request,
+        options: options,
+        mediaType: mediaType,
         contentLength: obj.contentLength,
-      ),
-    );
+        etag: obj.etag,
+        lastModified: obj.lastModified,
+        assetHeaders: obj.headers,
+        supportsRanges: false,
+        onDiscardBody: () => discardStream = true,
+        bodyBuilder: (_) => obj.stream == null
+            ? ResponseBody.empty
+            : ResponseBody.stream(
+                obj.stream!,
+                contentLength: obj.contentLength,
+              ),
+      );
+    } finally {
+      if (discardStream) {
+        await _cancelUnusedStream(obj.stream);
+      }
+    }
   }
 
   static Future<void> _cancelUnusedStream(Stream<Uint8List>? stream) async {
     if (stream == null) return;
     try {
-      await stream.listen((_) {}).cancel();
+      await stream
+          .listen((_) {}, onError: (Object _, StackTrace _) {})
+          .cancel();
     } catch (_) {
       // Ignore cancellation errors on already-closed or broadcast streams.
     }

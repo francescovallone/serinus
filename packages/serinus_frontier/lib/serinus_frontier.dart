@@ -16,6 +16,9 @@ import 'src/stateless_strategy.dart';
 
 export 'package:frontier/frontier.dart';
 export 'src/jwks.dart';
+export 'src/jwt_verifier_stub.dart'
+    if (dart.library.js_interop) 'src/jwt_verifier_js.dart'
+    show verifyEcdsa, verifyRsaPkcs1v15, verifyRsaPkcs1v15Sha256;
 export 'src/stateless_strategy.dart';
 
 /// Typed [ContextKey] storing the authenticated principal returned by Frontier.
@@ -78,6 +81,7 @@ final class FrontierService {
   final Set<String> _strategyNameSet = {};
   final Map<String, Future<void>> _legacyLocks = {};
   final Map<String, int> _legacyQueueDepth = {};
+  final Map<String, Future<void>> _unsettledLegacyCalls = {};
 
   FrontierService(
     List<Object> strategies, {
@@ -154,7 +158,11 @@ final class FrontierService {
     bool readBody = false,
   }) async {
     if (strategies.isEmpty) {
-      return authenticateContext(null, ctx, readBody: readBody);
+      throw ArgumentError.value(
+        strategies,
+        'strategies',
+        'At least one Frontier strategy name is required.',
+      );
     }
     AuthFailure? lastFailure;
     final challenges = <String>[];
@@ -204,7 +212,12 @@ final class FrontierService {
       cookies: req.cookies,
     );
 
-    final result = await authenticate(resolvedName, strategyRequest);
+    final Object? result;
+    try {
+      result = await authenticate(resolvedName, strategyRequest);
+    } catch (_) {
+      return const AuthFailure('Unauthorized');
+    }
     if (result == null || result is Exception) {
       return const AuthFailure('Unauthorized');
     }
@@ -225,6 +238,12 @@ final class FrontierService {
     if (!_strategyNameSet.contains(resolvedName)) {
       throw StateError('Unknown Frontier strategy "$resolvedName".');
     }
+    if (_stateless.containsKey(resolvedName)) {
+      throw StateError(
+        'Frontier strategy "$resolvedName" is a stateless AuthStrategy; '
+        'use authenticateContext() instead.',
+      );
+    }
 
     final queued = _legacyQueueDepth[resolvedName] ?? 0;
     if (queued >= maxLegacyQueueDepth) {
@@ -241,12 +260,32 @@ final class FrontierService {
     final completer = Completer<Object?>();
     final next = prev.catchError((_) {}).then((_) async {
       try {
-        final result = await frontier
-            .authenticate(resolvedName, request)
-            .timeout(legacyTimeout);
-        completer.complete(result);
+        final unsettled = _unsettledLegacyCalls[resolvedName];
+        if (unsettled != null) {
+          // Wait up to legacyTimeout for any previously timed-out legacy call
+          // to settle so its late `done(user)` callback cannot bleed into this
+          // request, while never deadlocking if it hangs permanently.
+          await unsettled.timeout(legacyTimeout);
+        }
+        late final Future<Object?> rawFuture;
+        rawFuture = frontier.authenticate(resolvedName, request);
+        final tracked = rawFuture.then<void>((_) {}, onError: (Object _) {});
+        _unsettledLegacyCalls[resolvedName] = tracked;
+        unawaited(
+          tracked.whenComplete(() {
+            if (identical(_unsettledLegacyCalls[resolvedName], tracked)) {
+              _unsettledLegacyCalls.remove(resolvedName);
+            }
+          }),
+        );
+        final result = await rawFuture.timeout(legacyTimeout);
+        if (!completer.isCompleted) {
+          completer.complete(result);
+        }
       } catch (e, st) {
-        completer.completeError(e, st);
+        if (!completer.isCompleted) {
+          completer.completeError(e, st);
+        }
       }
     });
     late final Future<void> queuedFuture;
@@ -265,6 +304,10 @@ final class FrontierService {
     return completer.future;
   }
 }
+
+const ContextKey<AuthFailure> _frontierLastFailureKey = ContextKey<AuthFailure>(
+  'serinus.frontier.lastFailure',
+);
 
 /// Serinus v3 [Guard] authenticating requests with one or more registered
 /// strategies (supporting fallback "OR" lists and optional/anonymous auth).
@@ -370,8 +413,7 @@ final class FrontierGuard extends Guard {
     }
 
     final service = ctx.read<FrontierService>();
-    final FutureOr<AuthResult> outcome =
-        (targetStrategies != null && targetStrategies.isNotEmpty)
+    final FutureOr<AuthResult> outcome = targetStrategies != null
         ? service.authenticateAny(targetStrategies, ctx, readBody: readBody)
         : service.authenticateContext(targetStrategy, ctx, readBody: readBody);
 
@@ -389,21 +431,28 @@ final class FrontierGuard extends Guard {
       case AuthFailure(message: final msg, wwwAuthenticate: final challenge):
         if (optional) return true;
         final effectiveChallenge = challenge ?? wwwAuthenticate;
+        ctx.set(
+          _frontierLastFailureKey,
+          AuthFailure(msg, effectiveChallenge),
+        );
         if (onError != null) {
           final handled = onError!(ctx, msg);
           if (handled is Future<void>) {
-            return handled.then(
-              (_) => throw UnauthorizedException(msg, effectiveChallenge),
-            );
+            return handled.then((_) => false);
           }
         }
-        throw UnauthorizedException(msg, effectiveChallenge);
+        return false;
     }
   }
 
   @override
-  HttpException onDenied(RequestContext<Object?> ctx) =>
-      UnauthorizedException('Unauthorized', wwwAuthenticate);
+  HttpException onDenied(RequestContext<Object?> ctx) {
+    final failure = ctx.get(_frontierLastFailureKey);
+    return UnauthorizedException(
+      failure?.message ?? 'Unauthorized',
+      failure?.wwwAuthenticate ?? wwwAuthenticate,
+    );
+  }
 }
 
 /// Composable authorization [Guard] enforcing `403 Forbidden` policies (roles,
@@ -449,6 +498,7 @@ class FrontierModule extends Module {
   final bool readBody;
   final bool registerGlobalMetadataGuard;
   final Duration legacyTimeout;
+  final int maxLegacyQueueDepth;
 
   FrontierModule(
     List<Object> strategies, {
@@ -457,6 +507,7 @@ class FrontierModule extends Module {
     this.readBody = false,
     this.registerGlobalMetadataGuard = true,
     this.legacyTimeout = FrontierService.defaultLegacyTimeout,
+    this.maxLegacyQueueDepth = FrontierService.defaultMaxLegacyQueueDepth,
     super.isGlobal = true,
     super.moduleKey,
   }) : _strategies = strategies,
@@ -471,6 +522,7 @@ class FrontierModule extends Module {
     this.readBody = false,
     this.registerGlobalMetadataGuard = true,
     this.legacyTimeout = FrontierService.defaultLegacyTimeout,
+    this.maxLegacyQueueDepth = FrontierService.defaultMaxLegacyQueueDepth,
     super.imports = const [],
     super.isGlobal = true,
     super.moduleKey,
@@ -480,7 +532,11 @@ class FrontierModule extends Module {
   @override
   Future<DynamicDiModule> configureAsync(DependencyRef ref) async {
     final resolved = _strategies ?? await _strategiesFactory!(ref);
-    final service = FrontierService(resolved, legacyTimeout: legacyTimeout);
+    final service = FrontierService(
+      resolved,
+      legacyTimeout: legacyTimeout,
+      maxLegacyQueueDepth: maxLegacyQueueDepth,
+    );
     if (registerGlobalMetadataGuard) {
       final app = ref.tryRead<SerinusApplication>();
       if (app != null && _globalGuardRegistered[app] != true) {

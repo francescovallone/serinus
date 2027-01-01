@@ -133,6 +133,7 @@ List<_Tok> _tokenize(String source, String file) {
           source.codeUnitAt(i + 2) == q;
       i += triple ? 3 : 1;
       final buf = StringBuffer();
+      var closed = false;
       while (i < n) {
         if (triple) {
           if (i + 2 < n &&
@@ -140,10 +141,12 @@ List<_Tok> _tokenize(String source, String file) {
               source.codeUnitAt(i + 1) == q &&
               source.codeUnitAt(i + 2) == q) {
             i += 3;
+            closed = true;
             break;
           }
         } else if (source.codeUnitAt(i) == q) {
           i++;
+          closed = true;
           break;
         }
         final ch = source.codeUnitAt(i);
@@ -202,6 +205,9 @@ List<_Tok> _tokenize(String source, String file) {
         }
         buf.writeCharCode(ch);
         i++;
+      }
+      if (!closed) {
+        throw ParseDiagnostic(file, startLine, 'Unterminated string');
       }
       out.add(_Tok(_TokKind.string, buf.toString(), startLine));
       continue;
@@ -457,7 +463,8 @@ final class BlockStmt extends Stmt {
 final class FieldDecl {
   final String name;
   final Expr? init;
-  const FieldDecl(this.name, this.init);
+  final String? typeName;
+  const FieldDecl(this.name, this.init, {this.typeName});
 }
 
 final class MethodDecl {
@@ -809,19 +816,26 @@ final class _Parser {
     }
 
     // Optional return/field type
+    String? fieldTypeName;
     if (isVarOrFinal) {
       // Check if a type precedes the variable name: `final int x = 1;`
       final save = _pos;
+      final candidateType = _atIdent() ? _cur.value : null;
       _skipType();
       if (!_atIdent() || _isKeyword(_cur.value)) {
         _pos = save;
+      } else {
+        fieldTypeName = candidateType;
       }
     } else {
       // Could be `ReturnType fnName(...)` or `fnName(...)`
       final save = _pos;
+      final candidateType = _atIdent() ? _cur.value : null;
       _skipType();
       if (!_atIdent() || _isKeyword(_cur.value)) {
         _pos = save;
+      } else {
+        fieldTypeName = candidateType;
       }
     }
 
@@ -853,13 +867,14 @@ final class _Parser {
       init = _parseExpr();
     }
     _eat(';');
-    return FieldDecl(name, init);
+    return FieldDecl(name, init, typeName: fieldTypeName);
   }
 
   List<String> _parseParamNames() {
     final params = <String>[];
     _expect('(');
     while (_cur.kind != _TokKind.eof && !_at(')')) {
+      final iterStart = _pos;
       if (_at('{') || _at('[')) {
         _next();
         continue;
@@ -872,7 +887,7 @@ final class _Parser {
       _eat('required');
       _eat('final');
       _eat('covariant');
-      // Possibly `Type name` or `this.name` or `super.name` or just `name`
+      // Possibly `Type name` or `Type Function(...) name` or `this.name` or `super.name` or just `name`
       if (_atIdent('this') || _atIdent('super')) {
         _next();
         _eat('.');
@@ -880,6 +895,12 @@ final class _Parser {
       } else {
         final save = _pos;
         _skipType();
+        while (_atIdent('Function')) {
+          _next();
+          if (_at('<')) _skipBalanced('<', '>');
+          if (_at('(')) _skipBalanced('(', ')');
+          _eat('?');
+        }
         if (_atIdent() && !_isKeyword(_cur.value)) {
           params.add(_next().value);
         } else {
@@ -887,11 +908,19 @@ final class _Parser {
           if (_atIdent()) params.add(_next().value);
         }
       }
+      // Inline function-typed parameter: `void fn(int a)`
+      if (_at('(')) {
+        _skipBalanced('(', ')');
+      }
       if (_eat('=')) {
         _parseExpr();
       }
       if (!_eat(',')) {
         if (_at('}') || _at(']')) _next();
+      }
+      if (_pos == iterStart) {
+        // Guarantee forward progress on unsupported parameter syntax.
+        _next();
       }
     }
     _expect(')');
@@ -1369,21 +1398,50 @@ final class EvalScope {
 }
 
 final class PlaygroundEvaluator {
+  static const int defaultMaxSteps = 50000;
+  static const int defaultMaxDepth = 64;
+
   final Map<String, ClassDecl> classesByName;
   final Map<String, MethodDecl> functionsByName;
   final Map<String, DynamicInstance> singletons = {};
   final EvalScope globalScope = EvalScope();
   final void Function(String line) onLog;
+  final int maxSteps;
+  final int maxDepth;
+
+  int _steps = 0;
+  int _depth = 0;
+  String? _currentFieldTypeName;
 
   PlaygroundEvaluator({
     required ParsedProgram program,
     required this.onLog,
+    this.maxSteps = defaultMaxSteps,
+    this.maxDepth = defaultMaxDepth,
   }) : classesByName = {for (final c in program.classes) c.name: c},
        functionsByName = {for (final f in program.topLevelFunctions) f.name: f} {
     for (final v in program.topLevelVars) {
-      globalScope.define(
-        v.name,
-        v.init == null ? null : evalExpr(v.init!, globalScope),
+      _currentFieldTypeName = v.typeName;
+      try {
+        globalScope.define(
+          v.name,
+          v.init == null ? null : evalExpr(v.init!, globalScope),
+        );
+      } finally {
+        _currentFieldTypeName = null;
+      }
+    }
+  }
+
+  void resetBudget() {
+    _steps = 0;
+    _depth = 0;
+  }
+
+  void _tickStep() {
+    if (++_steps > maxSteps) {
+      throw StateError(
+        'Playground execution limit exceeded ($maxSteps steps).',
       );
     }
   }
@@ -1393,9 +1451,15 @@ final class PlaygroundEvaluator {
     final inst = DynamicInstance(decl, fields);
     final scope = EvalScope(globalScope)..define('this', inst);
     for (final f in decl.fields) {
-      fields[f.name] = f.init == null
-          ? null
-          : evalExpr(f.init!, scope, self: inst);
+      final prevType = _currentFieldTypeName;
+      _currentFieldTypeName = f.typeName;
+      try {
+        fields[f.name] = f.init == null
+            ? null
+            : evalExpr(f.init!, scope, self: inst);
+      } finally {
+        _currentFieldTypeName = prevType;
+      }
     }
     return inst;
   }
@@ -1417,14 +1481,25 @@ final class PlaygroundEvaluator {
     EvalScope scope, {
     DynamicInstance? self,
   }) {
-    for (final s in stmts) {
-      final res = _execStmt(s, scope, self: self);
-      if (res is _ReturnSignal) return res.value;
+    if (++_depth > maxDepth) {
+      _depth--;
+      throw StateError(
+        'Playground recursion depth limit exceeded ($maxDepth).',
+      );
     }
-    return null;
+    try {
+      for (final s in stmts) {
+        final res = _execStmt(s, scope, self: self);
+        if (res is _ReturnSignal) return res.value;
+      }
+      return null;
+    } finally {
+      _depth--;
+    }
   }
 
   Object? _execStmt(Stmt stmt, EvalScope scope, {DynamicInstance? self}) {
+    _tickStep();
     switch (stmt) {
       case VarDeclStmt(:final name, :final init):
         scope.define(name, init == null ? null : evalExpr(init, scope, self: self));
@@ -1623,8 +1698,21 @@ final class PlaygroundEvaluator {
           var depth = 1;
           var j = i + 2;
           while (j < raw.length && depth > 0) {
-            if (raw[j] == '{') depth++;
-            if (raw[j] == '}') depth--;
+            final ch = raw.codeUnitAt(j);
+            if (ch == 0x27 || ch == 0x22) {
+              j++;
+              while (j < raw.length && raw.codeUnitAt(j) != ch) {
+                if (raw.codeUnitAt(j) == 0x5C && j + 1 < raw.length) {
+                  j += 2;
+                  continue;
+                }
+                j++;
+              }
+              if (j < raw.length) j++;
+              continue;
+            }
+            if (ch == 0x7B) depth++;
+            if (ch == 0x7D) depth--;
             j++;
           }
           final inner = raw.substring(i + 2, j - 1);
@@ -2003,6 +2091,10 @@ final class PlaygroundEvaluator {
   }
 
   Object? _handleInject(DynamicInstance? self) {
+    final expected = _currentFieldTypeName;
+    if (expected != null && classesByName.containsKey(expected)) {
+      return getOrCreateSingleton(expected);
+    }
     // Match the first non-controller/non-module/non-guard service class if available.
     for (final c in classesByName.values) {
       if (c.superClass != 'Controller' &&

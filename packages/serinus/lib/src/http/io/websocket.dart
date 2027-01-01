@@ -287,9 +287,14 @@ final class WebSocketRegistry {
 
   /// Broadcasts a text message to all connections (or a specific [room]).
   void broadcastText(String text, {String? room, String? excludeId}) {
-    final targets = room != null ? roomMembers(room) : _connections.values;
+    final targets = List<WebSocketConnection>.of(
+      room != null ? roomMembers(room) : _connections.values,
+    );
     for (final conn in targets) {
-      if (conn.id != excludeId) conn.sendText(text);
+      if (conn.id == excludeId) continue;
+      try {
+        conn.sendText(text);
+      } catch (_) {}
     }
   }
 
@@ -312,17 +317,27 @@ final class WebSocketRegistry {
 
   /// Broadcasts a binary payload to all connections (or a specific [room]).
   void broadcastBytes(List<int> bytes, {String? room, String? excludeId}) {
-    final targets = room != null ? roomMembers(room) : _connections.values;
+    final targets = List<WebSocketConnection>.of(
+      room != null ? roomMembers(room) : _connections.values,
+    );
     for (final conn in targets) {
-      if (conn.id != excludeId) conn.sendBytes(bytes);
+      if (conn.id == excludeId) continue;
+      try {
+        conn.sendBytes(bytes);
+      } catch (_) {}
     }
   }
 
   /// Sends [data] using each connection's serializer/codec encoding.
   void broadcast(Object? data, {String? room, String? excludeId}) {
-    final targets = room != null ? roomMembers(room) : _connections.values;
+    final targets = List<WebSocketConnection>.of(
+      room != null ? roomMembers(room) : _connections.values,
+    );
     for (final conn in targets) {
-      if (conn.id != excludeId) conn.send(data);
+      if (conn.id == excludeId) continue;
+      try {
+        conn.send(data);
+      } catch (_) {}
     }
   }
 
@@ -380,6 +395,17 @@ abstract class WebSocketGateway extends Provider with OnApplicationShutdown {
   /// [canUpgrade].
   List<ExceptionFilter<Object>> get exceptionFilters => const [];
 
+  /// Optional allowlist of `Origin` header values permitted to upgrade (for
+  /// example `const ['https://app.example']`). When non-null, upgrades whose
+  /// `Origin` is missing or not in [allowedOrigins] are rejected with `403`
+  /// to protect cookie-authenticated sockets from Cross-Site WebSocket
+  /// Hijacking (CSWSH).
+  List<String>? get allowedOrigins => null;
+
+  /// Optional maximum incoming message size in bytes (closes the socket with
+  /// WebSocket status `1009 Message Too Big` when exceeded).
+  int? get maxMessageBytes => null;
+
   /// Evaluated before upgrading. Return `false` for `403 Forbidden`, or throw
   /// any [HttpException] to reject with a custom status without upgrading.
   FutureOr<bool> canUpgrade(Request request) => true;
@@ -433,6 +459,17 @@ Future<void> upgradeWebSocketGateway(
       final allowed = await guard.canActivate(upgradeCtx);
       if (!allowed) {
         throw guard.onDenied(upgradeCtx);
+      }
+    }
+
+    final origins = gateway.allowedOrigins;
+    if (origins != null && !origins.contains('*')) {
+      final origin = request.headers['origin']?.trim().toLowerCase();
+      final allowed =
+          origin != null &&
+          origins.any((o) => o.trim().toLowerCase() == origin);
+      if (!allowed) {
+        throw const ForbiddenException('WebSocket origin not allowed');
       }
     }
 
@@ -491,24 +528,44 @@ Future<void> _runGateway(
   try {
     await gateway.onConnect(socket);
     final deserializer = gateway.deserializer;
+    final maxBytes = gateway.maxMessageBytes;
     await for (final data in socket.messages) {
+      if (maxBytes != null) {
+        final size = switch (data) {
+          final String s => utf8.encode(s).length,
+          final List<int> b => b.length,
+          _ => 0,
+        };
+        if (size > maxBytes) {
+          throw WsException(
+            code: io.WebSocketStatus.messageTooBig,
+            message: 'Message exceeds maximum size of $maxBytes bytes',
+          );
+        }
+      }
       final decoded = deserializer != null
           ? deserializer.deserialize(data)
           : data;
       await gateway.onMessage(socket, decoded);
     }
   } on WsException catch (error, st) {
-    await gateway.onError(socket, error, st);
-    if (!socket.isClosed) {
-      await socket.close(error.code, error.message);
+    try {
+      await gateway.onError(socket, error, st);
+    } finally {
+      if (!socket.isClosed) {
+        await socket.close(error.code, error.message);
+      }
     }
   } catch (error, st) {
-    await gateway.onError(socket, error, st);
-    if (!socket.isClosed) {
-      await socket.close(
-        io.WebSocketStatus.internalServerError,
-        'Internal error',
-      );
+    try {
+      await gateway.onError(socket, error, st);
+    } finally {
+      if (!socket.isClosed) {
+        await socket.close(
+          io.WebSocketStatus.internalServerError,
+          'Internal error',
+        );
+      }
     }
   } finally {
     try {

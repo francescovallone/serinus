@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:cli_completion/cli_completion.dart';
@@ -27,6 +29,7 @@ class SerinusCliCommandRunner extends CompletionCommandRunner<int> {
     PubUpdater? pubUpdater,
   })  : _logger = logger ?? Logger(),
         _pubUpdater = pubUpdater ?? PubUpdater(),
+        _skipUpdateCheckInCi = pubUpdater == null,
         super(executableName, description) {
     // Add root options and flags
     argParser
@@ -56,6 +59,7 @@ class SerinusCliCommandRunner extends CompletionCommandRunner<int> {
 
   final Logger _logger;
   final PubUpdater _pubUpdater;
+  final bool _skipUpdateCheckInCi;
 
   @override
   Future<int> run(Iterable<String> args) async {
@@ -131,14 +135,68 @@ class SerinusCliCommandRunner extends CompletionCommandRunner<int> {
     return exitCode;
   }
 
+  /// Returns `true` only when semver [candidate] is strictly newer than
+  /// [current], preventing pre-release v3 users (e.g. `3.0.0-dev.1`) from
+  /// being prompted to downgrade to v2 stable (e.g. `2.1.6`).
+  static bool isNewerVersion(String candidate, String current) {
+    final cand = _parseSemver(candidate);
+    final curr = _parseSemver(current);
+    if (cand == null || curr == null) return candidate != current;
+    if (cand.$1 != curr.$1) return cand.$1 > curr.$1;
+    if (cand.$2 != curr.$2) return cand.$2 > curr.$2;
+    if (cand.$3 != curr.$3) return cand.$3 > curr.$3;
+    final candPre = cand.$4;
+    final currPre = curr.$4;
+    if (candPre == null && currPre == null) return false;
+    if (candPre == null && currPre != null) return true;
+    if (candPre != null && currPre == null) return false;
+    final candParts = candPre!.split('.');
+    final currParts = currPre!.split('.');
+    final len = candParts.length < currParts.length
+        ? candParts.length
+        : currParts.length;
+    for (var i = 0; i < len; i++) {
+      final a = int.tryParse(candParts[i]);
+      final b = int.tryParse(currParts[i]);
+      if (a != null && b != null) {
+        if (a != b) return a > b;
+      } else {
+        final cmp = candParts[i].compareTo(currParts[i]);
+        if (cmp != 0) return cmp > 0;
+      }
+    }
+    return candParts.length > currParts.length;
+  }
+
+  static final RegExp _semverPattern = RegExp(
+    r'^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$',
+  );
+
+  static (int, int, int, String?)? _parseSemver(String raw) {
+    final match = _semverPattern.firstMatch(raw.trim());
+    if (match == null) return null;
+    return (
+      int.parse(match.group(1)!),
+      int.parse(match.group(2)!),
+      int.parse(match.group(3)!),
+      match.group(4),
+    );
+  }
+
   /// Checks if the current version (set by the build runner on the
   /// version.dart file) is the most recent one. If not, show a prompt to the
   /// user.
   Future<void> _checkForUpdates() async {
+    if (_skipUpdateCheckInCi &&
+        Platform.environment['CI']?.toLowerCase() == 'true') {
+      return;
+    }
     try {
-      final latestVersion = await _pubUpdater.getLatestVersion(packageName);
-      final isUpToDate = packageVersion == latestVersion;
-      if (!isUpToDate) {
+      final latestVersion = await _pubUpdater
+          .getLatestVersion(packageName)
+          .timeout(const Duration(seconds: 2));
+      final hasUpdate = isNewerVersion(latestVersion, packageVersion);
+      if (hasUpdate) {
         _logger
           ..info('')
           ..info(

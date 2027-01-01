@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:openapi_types/openapi_types.dart';
 
 import 'open_api_render_factory.dart';
@@ -7,8 +9,23 @@ class ScalarUIOptions extends RenderOptions {
   /// Custom CSS to style the Scalar UI.
   final String? customCss;
 
+  /// Optional CORS proxy URL for "Try It Out" requests (defaults to `null`
+  /// so requests stay same-origin and never leak credentials to third parties).
+  final String? proxyUrl;
+
+  /// Pinned `@scalar/api-reference` CDN version (defaults to `'1.25.0'`).
+  final String version;
+
+  /// Optional custom CDN script URL overriding the default jsDelivr URL.
+  final String? cdnUrl;
+
   /// Constructor
-  const ScalarUIOptions({this.customCss});
+  const ScalarUIOptions({
+    this.customCss,
+    this.proxyUrl,
+    this.version = '1.25.0',
+    this.cdnUrl,
+  });
 }
 
 /// The [ScalarUIRender] class is used to render the Scalar UI.
@@ -130,20 +147,18 @@ class ScalarUIRender extends Render<ScalarUIOptions> {
             }
           </style>
           <style>
-            ${options.customCss ?? serinusCss}
+            ${(options.customCss ?? serinusCss).replaceAll(RegExp(r'</style', caseSensitive: false), r'<\/style')}
           </style>
         </head>
         <body>
-          <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@latest/dist/browser/standalone.min.js"></script>
+          <script src="${escapeHtml(options.cdnUrl ?? 'https://cdn.jsdelivr.net/npm/@scalar/api-reference@${options.version}/dist/browser/standalone.min.js')}"></script>
           <div id="app"></div>
 
           <!-- Initialize the Scalar API Reference -->
           <script>
             Scalar.createApiReference('#app', {
               // The embedded OpenAPI/Swagger document
-              content: $embeddedDoc,
-              // Avoid CORS issues
-              proxyUrl: 'https://proxy.scalar.com',
+              content: $embeddedDoc,${options.proxyUrl != null ? '\n              proxyUrl: ${escapeJsonForScript(jsonEncode(options.proxyUrl))},' : ''}
             })
           </script>
         </body>

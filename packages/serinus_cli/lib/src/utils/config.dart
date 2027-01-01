@@ -24,8 +24,10 @@ class Config {
   });
 
   factory Config.fromYaml(Map<String, dynamic> yaml) {
+    final rawEntrypoint = (yaml['entrypoint'] as String?)?.trim();
     return Config(
-        entrypoint: yaml['entrypoint'] as String? ?? '',
+        entrypoint:
+            rawEntrypoint != null && rawEntrypoint.isNotEmpty ? rawEntrypoint : null,
         name: yaml['name'] as String? ?? '',
         models: yaml['models'] != null
             ? ModelsConfig.fromYaml((yaml['models'] as YamlMap).value)

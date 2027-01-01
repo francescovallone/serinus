@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:serinus/serinus.dart';
 
-import 'trace_propagation.dart';
+import 'correlated_client.dart';
 
 /// Pure-Dart bidirectional JSON message channel (WebSocket, Web Worker
 /// `MessagePort`, `BroadcastChannel`, or Dart `Isolate` port bridge).
@@ -29,7 +29,11 @@ final class MessageChannel {
         if (!serverToClient.isClosed) serverToClient.add(msg);
       },
       onClose: () async {
-        await serverToClient.close();
+        if (serverToClient.hasListener) {
+          await serverToClient.close();
+        } else {
+          unawaited(serverToClient.close());
+        }
       },
     );
     final client = MessageChannel(
@@ -38,7 +42,11 @@ final class MessageChannel {
         if (!clientToServer.isClosed) clientToServer.add(msg);
       },
       onClose: () async {
-        await clientToServer.close();
+        if (clientToServer.hasListener) {
+          await clientToServer.close();
+        } else {
+          unawaited(clientToServer.close());
+        }
       },
     );
     return (server, client);
@@ -63,7 +71,10 @@ final class ChannelTransport implements TransportAdapter {
   Future<void> start(MicroserviceDispatcher dispatcher) async {
     if (_sub != null) return;
     _dispatcher = dispatcher;
-    _sub = channel.incoming.listen(_onMessage);
+    _sub = channel.incoming.listen(
+      _onMessage,
+      onError: (Object _, StackTrace _) {},
+    );
   }
 
   Future<void> _onMessage(String raw) async {
@@ -79,13 +90,22 @@ final class ChannelTransport implements TransportAdapter {
     final map = Map<String, Object?>.from(decoded);
     if (map['pattern'] is! String) return;
 
-    final packet = MessagePacket.fromJson(map);
+    final MessagePacket packet;
+    try {
+      packet = MessagePacket.fromJson(map);
+    } catch (_) {
+      return;
+    }
     switch (packet) {
       case RequestPacket():
-        final response = await dispatcher.dispatchMessage(packet);
-        channel.send(jsonEncode(response.toJson()));
+        try {
+          final response = await dispatcher.dispatchMessage(packet);
+          channel.send(jsonEncode(response.toJson()));
+        } catch (_) {}
       case EventPacket():
-        await dispatcher.dispatchEvent(packet);
+        try {
+          await dispatcher.dispatchEvent(packet);
+        } catch (_) {}
       case ResponsePacket():
         break;
     }
@@ -103,19 +123,19 @@ final class ChannelTransport implements TransportAdapter {
 
 /// 100% WASM-compatible [TransportClient] communicating over a [MessageChannel]
 /// with request correlation, timeouts, and W3C trace propagation.
-final class ChannelTransportClient extends TransportClient {
+final class ChannelTransportClient extends CorrelatedPacketClient {
   final MessageChannel channel;
-  final Duration requestTimeout;
-  final TraceHeadersProvider? traceHeadersProvider;
-  final Map<String, Completer<ResponsePacket>> _pending = {};
 
   StreamSubscription<String>? _sub;
 
   ChannelTransportClient(
     this.channel, {
-    this.requestTimeout = const Duration(seconds: 30),
-    this.traceHeadersProvider,
+    super.requestTimeout = const Duration(seconds: 30),
+    super.traceHeadersProvider,
   });
+
+  @override
+  String get transportLabel => 'Channel';
 
   bool get isConnected => _sub != null;
 
@@ -129,20 +149,32 @@ final class ChannelTransportClient extends TransportClient {
     );
   }
 
-  void _onMessage(String raw) {
-    final decoded = jsonDecode(raw);
-    if (decoded is! Map) return;
-    final response = ResponsePacket.fromJson(Map<String, Object?>.from(decoded));
-    final id = response.id;
-    if (id == null) return;
-    final completer = _pending.remove(id);
-    if (completer != null && !completer.isCompleted) {
-      completer.complete(response);
+  @override
+  Future<void> ensureConnected() async {
+    if (_sub == null) {
+      await connect();
     }
   }
 
+  void _onMessage(String raw) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return;
+    }
+    if (decoded is! Map) return;
+    final ResponsePacket response;
+    try {
+      response = ResponsePacket.fromJson(Map<String, Object?>.from(decoded));
+    } catch (_) {
+      return;
+    }
+    handleResponsePacket(response);
+  }
+
   void _onClosed() {
-    _failAll(
+    failAllPending(
       StateError('MessageChannel closed before response was received.'),
       StackTrace.current,
     );
@@ -150,52 +182,22 @@ final class ChannelTransportClient extends TransportClient {
   }
 
   void _onError(Object error, StackTrace stackTrace) {
-    _failAll(error, stackTrace);
-  }
-
-  void _failAll(Object error, StackTrace stackTrace) {
-    final entries = _pending.values.toList();
-    _pending.clear();
-    for (final c in entries) {
-      if (!c.isCompleted) c.completeError(error, stackTrace);
-    }
+    failAllPending(error, stackTrace);
   }
 
   @override
-  Future<ResponsePacket> send(RequestPacket packet) async {
-    if (_sub == null) await connect();
-    final traced = withTraceHeadersForRequest(packet, traceHeadersProvider);
-    final id = traced.id;
-    if (id == null || id.isEmpty) {
-      throw ArgumentError.value(packet, 'packet', 'RequestPacket requires an id.');
-    }
-    if (_pending.containsKey(id)) {
-      throw StateError('Duplicate in-flight request id "$id".');
-    }
-    final completer = Completer<ResponsePacket>();
-    _pending[id] = completer;
-    channel.send(jsonEncode(traced.toJson()));
-    return completer.future.timeout(
-      requestTimeout,
-      onTimeout: () {
-        _pending.remove(id);
-        throw TimeoutException(
-          'Channel RPC "${traced.pattern}" (id: $id) timed out after $requestTimeout.',
-        );
-      },
-    );
+  void writeRequestPacket(RequestPacket packet) {
+    channel.send(jsonEncode(packet.toJson()));
   }
 
   @override
-  Future<void> emit(EventPacket packet) async {
-    if (_sub == null) await connect();
-    final traced = withTraceHeadersForEvent(packet, traceHeadersProvider);
-    channel.send(jsonEncode(traced.toJson()));
+  void writeEventPacket(EventPacket packet) {
+    channel.send(jsonEncode(packet.toJson()));
   }
 
   @override
   Future<void> close() async {
-    _failAll(
+    failAllPending(
       StateError('ChannelTransportClient closed while request was in flight.'),
       StackTrace.current,
     );

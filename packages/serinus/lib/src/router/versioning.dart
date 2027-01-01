@@ -59,14 +59,24 @@ final class MediaTypeVersioning extends VersioningStrategy {
   @override
   String? extractVersion(Request request) {
     final acceptHeaders = request.headers.all(HeaderNames.accept);
+    final paramKey = parameterName.toLowerCase();
+    String? bestVersion;
+    var bestQ = -1.0;
     for (final raw in acceptHeaders) {
       for (final item in raw.split(',')) {
         final mt = MediaType.tryParse(item);
-        final v = mt?.parameters[parameterName.toLowerCase()]?.trim();
-        if (v != null && v.isNotEmpty) return v;
+        if (mt == null) continue;
+        final qRaw = mt.parameters['q']?.trim();
+        final q = qRaw == null ? 1.0 : double.tryParse(qRaw);
+        if (q == null || q <= 0.0 || q > 1.0) continue;
+        final v = mt.parameters[paramKey]?.trim();
+        if (v != null && v.isNotEmpty && q > bestQ) {
+          bestQ = q;
+          bestVersion = v;
+        }
       }
     }
-    return defaultVersion;
+    return bestVersion ?? defaultVersion;
   }
 }
 
@@ -173,6 +183,15 @@ final class VersionedRouter<T> {
     String path,
     T handler, {
     List<String>? versions,
+  }) => addMapped(method, path, (_) => handler, versions: versions);
+
+  /// Like [add], but builds the registered value per concrete mounted path
+  /// (including [globalPrefix] and [UriVersioning] segments).
+  List<String> addMapped(
+    HttpMethod method,
+    String path,
+    T Function(String mountedPath) buildHandler, {
+    List<String>? versions,
   }) {
     final strategy = versioning;
     final effectiveVersions =
@@ -183,7 +202,7 @@ final class VersionedRouter<T> {
 
     if (strategy == null || effectiveVersions.isEmpty) {
       final fullPath = _composePath(path);
-      _defaultRouter.add(method, fullPath, handler);
+      _defaultRouter.add(method, fullPath, buildHandler(fullPath));
       return [fullPath];
     }
 
@@ -193,7 +212,7 @@ final class VersionedRouter<T> {
         final versionedPath = v == versionNeutral
             ? _composePath(path)
             : _composePath(path, uriVersionSegment: strategy.formatSegment(v));
-        _defaultRouter.add(method, versionedPath, handler);
+        _defaultRouter.add(method, versionedPath, buildHandler(versionedPath));
         mounted.add(versionedPath);
       }
       return mounted;
@@ -201,9 +220,10 @@ final class VersionedRouter<T> {
 
     // Header / MediaType / Custom versioning -> route per version table
     final fullPath = _composePath(path);
+    final built = buildHandler(fullPath);
     for (final v in effectiveVersions) {
       if (v == versionNeutral) {
-        _defaultRouter.add(method, fullPath, handler);
+        _defaultRouter.add(method, fullPath, built);
       } else {
         final router = _versionRouters.putIfAbsent(
           v,
@@ -213,7 +233,7 @@ final class VersionedRouter<T> {
             autoOptions: autoOptions,
           ),
         );
-        router.add(method, fullPath, handler);
+        router.add(method, fullPath, built);
       }
     }
     return [fullPath];
@@ -231,10 +251,62 @@ final class VersionedRouter<T> {
       final vRouter = _versionRouters[requestedVersion];
       if (vRouter != null) {
         final vMatch = vRouter.lookup(request.method, request.rawPath);
-        if (vMatch is! NotFoundRoute<T>) return vMatch;
+        if (vMatch is FoundRoute<T> ||
+            vMatch is RedirectRoute<T> ||
+            vMatch is BadPathRoute<T>) {
+          return vMatch;
+        }
+        if (vMatch is MethodNotAllowedRoute<T>) {
+          final neutral = _defaultRouter.lookup(
+            request.method,
+            request.rawPath,
+          );
+          if (neutral is FoundRoute<T>) return neutral;
+          if (neutral is MethodNotAllowedRoute<T>) {
+            return MethodNotAllowedRoute<T>(
+              allowedMethods: _mergeAllowed(
+                vMatch.allowedMethods,
+                neutral.allowedMethods,
+              ),
+              normalizedPath: vMatch.normalizedPath,
+            );
+          }
+          return vMatch;
+        }
+        if (vMatch is OptionsRoute<T>) {
+          final neutral = _defaultRouter.lookup(
+            request.method,
+            request.rawPath,
+          );
+          if (neutral is FoundRoute<T>) return neutral;
+          if (neutral is OptionsRoute<T>) {
+            return OptionsRoute<T>(
+              _mergeAllowed(vMatch.allowedMethods, neutral.allowedMethods),
+              normalizedPath: vMatch.normalizedPath ?? neutral.normalizedPath,
+            );
+          }
+          if (neutral is MethodNotAllowedRoute<T>) {
+            return OptionsRoute<T>(
+              _mergeAllowed(vMatch.allowedMethods, neutral.allowedMethods),
+              normalizedPath: vMatch.normalizedPath ?? neutral.normalizedPath,
+            );
+          }
+          return vMatch;
+        }
       }
     }
     return _defaultRouter.lookup(request.method, request.rawPath);
+  }
+
+  static List<HttpMethod> _mergeAllowed(
+    List<HttpMethod> a,
+    List<HttpMethod> b,
+  ) {
+    final merged = <HttpMethod>[...a];
+    for (final m in b) {
+      if (!merged.contains(m)) merged.add(m);
+    }
+    return List<HttpMethod>.unmodifiable(merged);
   }
 
   String _composePath(String routePath, {String? uriVersionSegment}) {

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/analysis_context.dart';
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/ast/ast.dart';
@@ -7,15 +8,10 @@ import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/nullability_suffix.dart';
 import 'package:analyzer/dart/element/type.dart';
-import 'package:openapi_types/openapi_types.dart';
+import 'package:serinus_openapi/serinus_openapi.dart';
 
-import '../annotations/open_api_annotation.dart';
-import '../path_template.dart';
-import '../schema_converter.dart';
-import 'models.dart';
 import 'visitors/exceptions_visitor.dart';
 import 'visitors/models_provider_visitor.dart';
-import 'visitors/request_body_visitor.dart';
 
 /// Static AST analyzer to optionally enrich OpenAPI route specifications with
 /// Dart DTO fields, method annotations, and thrown [HttpException]s.
@@ -89,7 +85,11 @@ class Analyzer {
     final candidatePaths = <String>[
       '$cwd${Platform.pathSeparator}lib',
       '$cwd${Platform.pathSeparator}bin',
-      ...?includePaths,
+      if (includePaths != null)
+        for (final p in includePaths)
+          Directory(p).existsSync()
+              ? Directory(p).absolute.path
+              : File(p).absolute.path,
     ];
     final existingPaths = <String>[
       for (final p in candidatePaths)
@@ -104,34 +104,46 @@ class Analyzer {
     final libraries = <ResolvedLibraryResult>[];
     final seenLibraries = <String>{};
 
-    for (final context in collection.contexts) {
-      for (final filePath in context.contextRoot.analyzedFiles()) {
-        if (!filePath.endsWith('.dart') ||
-            (!includeGeneratedFiles && filePath.endsWith('.g.dart'))) {
-          continue;
-        }
-        final relPath = filePath
-            .replaceFirst(cwd, '')
-            .replaceAll(r'\', '/');
-        if (relPath.startsWith('/example/')) {
-          continue;
-        }
-        final fileResult = context.currentSession.getFile(filePath);
-        if (fileResult is FileResult) {
-          if (modificationStamp != null &&
-              fileResult.file.exists &&
-              fileResult.file.modificationStamp < modificationStamp) {
+    try {
+      final candidateFiles = <(AnalysisContext, String)>[];
+      var anyModifiedSinceStamp = modificationStamp == null;
+
+      for (final context in collection.contexts) {
+        for (final filePath in context.contextRoot.analyzedFiles()) {
+          if (!filePath.endsWith('.dart') ||
+              (!includeGeneratedFiles && filePath.endsWith('.g.dart'))) {
             continue;
           }
-          // Fast source pre-filter: skip files that cannot declare
-          // controllers, codecs, model providers, or custom exceptions before
-          // incurring full semantic resolution via getResolvedLibrary.
-          if (fileResult.file.exists &&
-              !_mightBeRelevantSource(fileResult.file.readAsStringSync())) {
+          final relPath = filePath
+              .replaceFirst(cwd, '')
+              .replaceAll(r'\', '/');
+          if (relPath.startsWith('/example/')) {
             continue;
           }
+          final fileResult = context.currentSession.getFile(filePath);
+          if (fileResult is FileResult) {
+            if (!fileResult.file.exists) continue;
+            if (!anyModifiedSinceStamp &&
+                fileResult.file.modificationStamp >= modificationStamp!) {
+              anyModifiedSinceStamp = true;
+            }
+            // Fast source pre-filter: skip files that cannot declare
+            // controllers, codecs, model providers, or custom exceptions before
+            // incurring full semantic resolution via getResolvedLibrary.
+            if (!_mightBeRelevantSource(fileResult.file.readAsStringSync())) {
+              continue;
+            }
+          }
+          if (!seenLibraries.add(filePath)) continue;
+          candidateFiles.add((context, filePath));
         }
-        if (!seenLibraries.add(filePath)) continue;
+      }
+
+      if (!anyModifiedSinceStamp) {
+        return {};
+      }
+
+      for (final (context, filePath) in candidateFiles) {
         final result = await context.currentSession.getResolvedLibrary(
           filePath,
         );
@@ -139,7 +151,6 @@ class Analyzer {
           libraries.add(result);
         }
       }
-    }
 
     for (final library in libraries) {
       final providerCollector = ModelProviderInvocationCollector(
@@ -209,9 +220,11 @@ class Analyzer {
         final methodName = method.name.lexeme;
         final savedHandler = handlers[methodName];
         if (savedHandler != null) {
+          final params = method.parameters;
+          if (params == null) continue;
           final analyzed = _analyzeFunctionBody(
             method.body,
-            method.parameters!,
+            params,
           );
           if (analyzed.returnType != null) {
             savedHandler.returnType = analyzed.returnType;
@@ -244,6 +257,9 @@ class Analyzer {
     }
 
     return handlersByControllers;
+    } finally {
+      await collection.dispose();
+    }
   }
 
   static bool _mightBeRelevantSource(String source) {
@@ -587,10 +603,6 @@ class Analyzer {
     FormalParameterList parameters,
   ) {
     final description = RouteDescription();
-    final requestInfo = _extractRequestBody(body);
-    if (requestInfo != null) {
-      description.requestBody = requestInfo;
-    }
     if (parameters.parameters.isNotEmpty) {
       final contextParameter = parameters.parameters.first;
       if (contextParameter is RegularFormalParameter) {
@@ -1186,6 +1198,21 @@ class Analyzer {
     Annotation annotation,
   ) {
     final result = <int, OpenApiObject<Map<dynamic, dynamic>>>{};
+    final constantMap = annotation.elementAnnotation
+        ?.computeConstantValue()
+        ?.getField('responses')
+        ?.toMapValue();
+    if (constantMap != null && constantMap.isNotEmpty) {
+      for (final entry in constantMap.entries) {
+        final status = entry.key?.toIntValue();
+        final value = entry.value;
+        if (status == null || value == null) continue;
+        final parsed = _parseResponseFromDartObject(value);
+        if (parsed != null) result[status] = parsed;
+      }
+      if (result.isNotEmpty) return result;
+    }
+
     final args = annotation.arguments?.arguments;
     if (args == null || args.isEmpty) return result;
     final first = args.first;
@@ -1201,58 +1228,64 @@ class Analyzer {
     return result;
   }
 
+  OpenApiObject<Map<dynamic, dynamic>>? _parseResponseFromDartObject(
+    DartObject constant,
+  ) {
+    final description =
+        constant.getField('description')?.toStringValue() ??
+        'Success response';
+    final useRefForCustomTypes =
+        constant.getField('useRefForCustomTypes')?.toBoolValue() ?? true;
+    final contentType =
+        constant.getField('contentType')?.toStringValue() ??
+        'application/json';
+    final headersMap = _parseHeadersFromDartObject(
+      constant.getField('headers'),
+    );
+    final manualSchema = _parseBodySchemaFromDartObject(
+      constant.getField('schema'),
+    );
+    final typeObj = constant.getField('type')?.toTypeValue();
+    final oneOfTypesList = constant.getField('oneOfTypes')?.toListValue();
+
+    var schema = manualSchema;
+    if (schema == null &&
+        oneOfTypesList != null &&
+        oneOfTypesList.isNotEmpty) {
+      final oneOfSchemas = <SchemaDescriptor>[];
+      for (final t in oneOfTypesList) {
+        final dartType = t.toTypeValue();
+        if (dartType != null) {
+          final s = _schemaFromDartTypeWithRefPreference(
+            dartType,
+            useRefForCustomTypes: useRefForCustomTypes,
+          );
+          if (s != null) oneOfSchemas.add(s);
+        }
+      }
+      if (oneOfSchemas.isNotEmpty) {
+        schema = SchemaDescriptor(
+          type: OpenApiType.object(),
+          oneOf: oneOfSchemas,
+        );
+      }
+    }
+    if (schema == null && typeObj != null) {
+      schema = _schemaFromDartTypeWithRefPreference(
+        typeObj,
+        useRefForCustomTypes: useRefForCustomTypes,
+      );
+    }
+
+    return _buildResponseObject(description, schema, contentType, headersMap);
+  }
+
   OpenApiObject<Map<dynamic, dynamic>>? _parseResponseAnnotation(
     Annotation annotation,
   ) {
     final constant = annotation.elementAnnotation?.computeConstantValue();
     if (constant != null) {
-      final description =
-          constant.getField('description')?.toStringValue() ??
-          'Success response';
-      final useRefForCustomTypes =
-          constant.getField('useRefForCustomTypes')?.toBoolValue() ?? true;
-      final contentType =
-          constant.getField('contentType')?.toStringValue() ??
-          'application/json';
-      final headersMap = _parseHeadersFromDartObject(
-        constant.getField('headers'),
-      );
-      final manualSchema = _parseBodySchemaFromDartObject(
-        constant.getField('schema'),
-      );
-      final typeObj = constant.getField('type')?.toTypeValue();
-      final oneOfTypesList = constant.getField('oneOfTypes')?.toListValue();
-
-      var schema = manualSchema;
-      if (schema == null &&
-          oneOfTypesList != null &&
-          oneOfTypesList.isNotEmpty) {
-        final oneOfSchemas = <SchemaDescriptor>[];
-        for (final t in oneOfTypesList) {
-          final dartType = t.toTypeValue();
-          if (dartType != null) {
-            final s = _schemaFromDartTypeWithRefPreference(
-              dartType,
-              useRefForCustomTypes: useRefForCustomTypes,
-            );
-            if (s != null) oneOfSchemas.add(s);
-          }
-        }
-        if (oneOfSchemas.isNotEmpty) {
-          schema = SchemaDescriptor(
-            type: OpenApiType.object(),
-            oneOf: oneOfSchemas,
-          );
-        }
-      }
-      if (schema == null && typeObj != null) {
-        schema = _schemaFromDartTypeWithRefPreference(
-          typeObj,
-          useRefForCustomTypes: useRefForCustomTypes,
-        );
-      }
-
-      return _buildResponseObject(description, schema, contentType, headersMap);
+      return _parseResponseFromDartObject(constant);
     }
 
     final constructorName = annotation.constructorName?.name;
@@ -1619,12 +1652,6 @@ class Analyzer {
     }
 
     return null;
-  }
-
-  RequestBodyInfo? _extractRequestBody(FunctionBody body) {
-    final visitor = RequestBodyVisitor(this);
-    body.accept(visitor);
-    return visitor.result;
   }
 
   Map<int, ExceptionResponse> _collectExceptionResponses(FunctionBody body) {

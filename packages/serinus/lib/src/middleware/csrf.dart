@@ -6,6 +6,7 @@ import '../../di.dart';
 import '../../http.dart';
 import '../app/pipeline.dart';
 import '../app/request_context.dart';
+import 'session.dart';
 
 /// Typed context key storing the active CSRF token for the current request.
 const ContextKey<String> csrfTokenKey = ContextKey<String>('serinus.csrfToken');
@@ -66,7 +67,7 @@ final class CsrfMiddleware extends Middleware {
   /// Optional predicate to bypass CSRF verification for specific requests.
   final bool Function(RequestContext<Object?> ctx)? skip;
 
-  const CsrfMiddleware({
+  CsrfMiddleware({
     this.cookieName = '_csrf',
     this.headerName = 'x-csrf-token',
     this.path = '/',
@@ -77,7 +78,32 @@ final class CsrfMiddleware extends Middleware {
     this.safeMethods = _defaultSafeMethods,
     this.checkFetchMetadata = true,
     this.skip,
-  });
+  }) {
+    if (sameSite == SameSite.none && secure == false) {
+      throw ArgumentError(
+        'CsrfMiddleware cookie "$cookieName" with SameSite.none cannot set secure: false.',
+      );
+    }
+    if (cookieName.startsWith('__Secure-') && secure == false) {
+      throw ArgumentError(
+        'CsrfMiddleware cookie "$cookieName" with __Secure- prefix cannot set secure: false.',
+      );
+    }
+    if (cookieName.startsWith('__Host-') && (secure == false || path != '/')) {
+      throw ArgumentError(
+        'CsrfMiddleware cookie "$cookieName" with __Host- prefix requires secure != false and path == "/".',
+      );
+    }
+    // Validate cookie name and path characters eagerly.
+    HttpCookie(
+      cookieName,
+      '',
+      path: path,
+      sameSite: sameSite,
+      secure: secure ?? true,
+      httpOnly: httpOnly,
+    );
+  }
 
   static String _generateToken() {
     final bytes = List<int>.generate(32, (_) => _random.nextInt(256));
@@ -114,7 +140,8 @@ final class CsrfMiddleware extends Middleware {
       ctx.set(csrfTokenKey, token);
 
       Response attachCookie(Response response) {
-        final headers = response.headers.toMutable();
+        final headers = response.headers.toMutable()..addVary('Cookie');
+        ensurePrivateSetCookieCacheControl(headers);
         headers.addCookie(
           HttpCookie(
             cookieName,

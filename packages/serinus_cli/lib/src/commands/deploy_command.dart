@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
@@ -6,11 +5,11 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as path;
 import 'package:serinus_cli/src/utils/config.dart';
 
-/// {@template update_command}
-/// A command which updates the CLI.
+/// {@template deploy_command}
+/// A command that generates a production Dockerfile for the application.
 /// {@endtemplate}
 class DeployCommand extends Command<int> {
-  /// {@macro update_command}
+  /// {@macro deploy_command}
   DeployCommand({
     required Logger logger,
   }) : _logger = logger {
@@ -29,6 +28,9 @@ class DeployCommand extends Command<int> {
 
   final Logger _logger;
 
+  static final RegExp _safeOutputRe = RegExp(r'^[a-zA-Z0-9._-]+$');
+  static final RegExp _safeEntrypointRe = RegExp(r'^[a-zA-Z0-9._/\\-]+\.dart$');
+
   @override
   String get description => 'Create a Dockerfile to deploy the application.';
 
@@ -39,9 +41,21 @@ class DeployCommand extends Command<int> {
 
   @override
   Future<int> run() async {
-    final progress = _logger.progress('Creating Dockerfile...');
-    final port = argResults!['port'].toString();
-    final output = argResults!['output'].toString();
+    final portRaw = argResults!['port'].toString().trim();
+    final portNum = int.tryParse(portRaw);
+    if (portNum == null || portNum < 1 || portNum > 65535) {
+      _logger.err('Invalid --port "$portRaw": expected an integer 1..65535.');
+      return ExitCode.usage.code;
+    }
+
+    final output = argResults!['output'].toString().trim();
+    if (!_safeOutputRe.hasMatch(output)) {
+      _logger.err(
+        'Invalid --output "$output": only letters, digits, ".", "_", and "-" are allowed.',
+      );
+      return ExitCode.usage.code;
+    }
+
     final Config config;
     try {
       config = await getProjectConfiguration(_logger, deps: true);
@@ -49,37 +63,20 @@ class DeployCommand extends Command<int> {
       _logger.err('Failed to load project configuration: $e');
       return ExitCode.config.code;
     }
-    // final dockerFileContent = dockerFileFromRepository(entrypoint, output, port);
+
+    final entrypoint = (config.entrypoint?.trim().isNotEmpty ?? false)
+        ? config.entrypoint!.trim()
+        : 'bin/main.dart';
+    if (!_safeEntrypointRe.hasMatch(entrypoint)) {
+      _logger.err('Invalid entrypoint "$entrypoint" for Dockerfile.');
+      return ExitCode.config.code;
+    }
+
+    final progress = _logger.progress('Creating Dockerfile...');
     File(path.join(Directory.current.path, 'Dockerfile'))
-        .writeAsStringSync(dockerFile(config.entrypoint ?? '', output, port));
+        .writeAsStringSync(dockerFile(entrypoint, output, '$portNum'));
     progress.complete('Dockerfile created');
     return ExitCode.success.code;
-  }
-
-  Future<String?> dockerFileFromRepository(
-    String entrypoint,
-    String output,
-    String port,
-  ) async {
-    final client = HttpClient();
-    final request = await client.getUrl(
-      Uri.parse(
-          'https://raw.githubusercontent.com/francescovallone/serinus/refs/heads/main/utils/Dockerfile.base'),
-    );
-    final response = await request.close();
-    if (response.statusCode != 200) {
-      _logger.err(
-        'Failed to fetch Dockerfile from repository fallback to cli version',
-      );
-      return null;
-    }
-    final responseBody = await response.transform(utf8.decoder).join();
-    final dockerFileContent = responseBody
-        .replaceAll('{{$entrypoint}}', entrypoint)
-        .replaceAll('{{$output}}', output)
-        .replaceAll('{{$port}}', port);
-
-    return dockerFileContent;
   }
 
   String dockerFile(
@@ -88,11 +85,10 @@ class DeployCommand extends Command<int> {
     String port,
   ) =>
       '''
-FROM dart:latest AS build
+FROM dart:stable AS build
 
 WORKDIR /app
 
-COPY . ./
 COPY pubspec.* ./
 RUN dart pub get
 COPY . .
@@ -107,5 +103,5 @@ COPY --from=build /runtime/ /
 COPY --from=build /app/dist/$output /app/bin/
 
 CMD ["/app/bin/$output"]
-  ''';
+''';
 }

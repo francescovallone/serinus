@@ -653,6 +653,45 @@ void main() {
         ),
       );
     });
+
+    test('GrpcWebCodec decodes multi-chunk base64 textMode, rejects compressed/truncated frames, and maps CANCELED/UNKNOWN', () {
+      final dataFrame = GrpcWebCodec.encodeFrame(
+        0x00,
+        Uint8List.fromList(utf8.encode('hi')),
+      );
+      final trailerFrame = GrpcWebCodec.encodeFrame(
+        0x80,
+        Uint8List.fromList(utf8.encode('grpc-status:0\r\n')),
+      );
+      // Envoy-style concatenated base64 chunks with mid-stream padding
+      final chunkedText = Uint8List.fromList(
+        ascii.encode('${base64.encode(dataFrame)}${base64.encode(trailerFrame)}'),
+      );
+      final decoded = GrpcWebCodec.decodeUnaryResponse(
+        chunkedText,
+        textMode: true,
+      );
+      expect(decoded.grpcStatus, 0);
+      expect(utf8.decode(decoded.message!), 'hi');
+
+      // Compressed response frame -> UNIMPLEMENTED
+      final compressed = GrpcWebCodec.encodeFrame(0x01, Uint8List.fromList([1, 2]));
+      expect(
+        () => GrpcWebCodec.decodeUnaryResponse(compressed),
+        throwsA(isA<RpcException>().having((e) => e.code, 'code', 'UNIMPLEMENTED')),
+      );
+
+      // Truncated trailing bytes -> FormatException
+      expect(
+        () => GrpcWebCodec.decodeUnaryResponse(Uint8List.fromList([0, 0, 1])),
+        throwsFormatException,
+      );
+
+      // CANCELED round-trip & UNKNOWN/DATA_LOSS mapping
+      expect(ConnectErrorMapping.fromRpcCode('CANCELED').grpcCode, 1);
+      expect(ConnectErrorMapping.rpcCodeFromGrpcStatus(2), 'UNKNOWN');
+      expect(ConnectErrorMapping.rpcCodeFromGrpcStatus(15), 'DATA_LOSS');
+    });
   });
 }
 

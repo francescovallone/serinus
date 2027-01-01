@@ -151,5 +151,15 @@ void main() {
       expect(failure.isFailure, isTrue);
       expect(failure.unwrap, throwsA(isA<ApiException>()));
     });
+
+    test('Endpoint.resolvePath rejects path traversal values ("..", ".", "")', () {
+      final ep = Endpoint<Map<String, Object?>, void, void, void, ContractProblem>(
+        method: ContractMethod.get,
+        path: '/users/:id/profile',
+      );
+      expect(() => ep.resolvePath({'id': '..'}), throwsArgumentError);
+      expect(() => ep.resolvePath({'id': '.'}), throwsArgumentError);
+      expect(() => ep.resolvePath({'id': ''}), throwsArgumentError);
+    });
   });
 }

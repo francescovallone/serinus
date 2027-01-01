@@ -24,11 +24,24 @@ final class PayloadCodec<T> {
   final T Function(Uint8List bytes, String? contentType) decode;
   final Map<String, Object?> Function()? toJsonSchema;
 
+  /// Optional OpenAPI component schema name (e.g. `'CreateUserDto'`).
+  ///
+  /// When set along with [toJsonSchema], `serinus_openapi` registers the schema
+  /// under `#/components/schemas/$schemaName` (or `#/definitions/$schemaName`
+  /// for OAS 2.0) and emits a reusable `$ref` instead of duplicating inline
+  /// schemas across operations.
+  final String? schemaName;
+
+  /// Optional item component schema name for array codecs (e.g. `'UserDto'`).
+  final String? itemSchemaName;
+
   const PayloadCodec({
     required this.contentType,
     required this.encode,
     required this.decode,
     this.toJsonSchema,
+    this.schemaName,
+    this.itemSchemaName,
   });
 
   /// JSON object codec backed by standard `fromJson` / `toJson` functions.
@@ -36,9 +49,11 @@ final class PayloadCodec<T> {
     required T Function(JsonMap json) fromJson,
     required JsonMap Function(T value) toJson,
     Map<String, Object?> Function()? toJsonSchema,
+    String? schemaName,
   }) => PayloadCodec<T>(
     contentType: 'application/json; charset=utf-8',
     toJsonSchema: toJsonSchema,
+    schemaName: schemaName,
     encode: (value) => EncodedPayload(
       bytes: Uint8List.fromList(utf8.encode(jsonEncode(toJson(value)))),
       contentType: 'application/json; charset=utf-8',
@@ -59,9 +74,11 @@ final class PayloadCodec<T> {
     required T Function(Object? json) decode,
     required Object? Function(T value) encode,
     Map<String, Object?> Function()? toJsonSchema,
+    String? schemaName,
   }) => PayloadCodec<T>(
     contentType: 'application/json; charset=utf-8',
     toJsonSchema: toJsonSchema,
+    schemaName: schemaName,
     encode: (value) => EncodedPayload(
       bytes: Uint8List.fromList(utf8.encode(jsonEncode(encode(value)))),
       contentType: 'application/json; charset=utf-8',
@@ -75,8 +92,12 @@ final class PayloadCodec<T> {
     required JsonMap Function(E value) toJson,
     Map<String, Object?> Function()? toJsonSchema,
     Map<String, Object?> Function()? itemJsonSchema,
+    String? schemaName,
+    String? itemSchemaName,
   }) => PayloadCodec<List<E>>(
     contentType: 'application/json; charset=utf-8',
+    schemaName: schemaName,
+    itemSchemaName: itemSchemaName,
     toJsonSchema:
         toJsonSchema ??
         (itemJsonSchema == null
@@ -196,12 +217,14 @@ final class ContractValidationIssue {
     this.code,
   });
 
-  factory ContractValidationIssue.fromJson(JsonMap json) =>
-      ContractValidationIssue(
-        path: '${json['path'] ?? ''}',
-        message: '${json['message'] ?? ''}',
-        code: json['code'] as String?,
-      );
+  factory ContractValidationIssue.fromJson(JsonMap json) {
+    final rawCode = json['code'];
+    return ContractValidationIssue(
+      path: '${json['path'] ?? ''}',
+      message: '${json['message'] ?? ''}',
+      code: rawCode is String ? rawCode : rawCode?.toString(),
+    );
+  }
 
   JsonMap toJson() => <String, Object?>{
     'path': path,
@@ -262,12 +285,17 @@ final class ContractProblem {
             ext[entry.key] = entry.value;
         }
       }
+      final rawType = body['type'];
+      final rawTitle = body['title'];
+      final rawStatus = body['status'];
+      final rawDetail = body['detail'];
+      final rawInstance = body['instance'];
       return ContractProblem(
-        type: body['type'] as String? ?? 'about:blank',
-        title: body['title'] as String? ?? '',
-        status: (body['status'] as num?)?.toInt() ?? status,
-        detail: body['detail'] as String?,
-        instance: body['instance'] as String?,
+        type: rawType is String ? rawType : 'about:blank',
+        title: rawTitle is String ? rawTitle : (rawTitle?.toString() ?? ''),
+        status: rawStatus is num ? rawStatus.toInt() : status,
+        detail: rawDetail is String ? rawDetail : rawDetail?.toString(),
+        instance: rawInstance is String ? rawInstance : rawInstance?.toString(),
         errors: parsedErrors,
         extensions: ext,
       );
@@ -289,8 +317,52 @@ final class ContractProblem {
   };
 
   @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ContractProblem &&
+        other.type == type &&
+        other.title == title &&
+        other.status == status &&
+        other.detail == detail &&
+        other.instance == instance &&
+        _listEquals(other.errors, errors) &&
+        _mapEquals(other.extensions, extensions);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    type,
+    title,
+    status,
+    detail,
+    instance,
+    Object.hashAll(errors),
+    Object.hashAllUnordered(
+      extensions.entries.map((e) => Object.hash(e.key, e.value)),
+    ),
+  );
+
+  @override
   String toString() =>
       'ContractProblem($status $title${detail != null ? ': $detail' : ''})';
+}
+
+bool _listEquals<E>(List<E> a, List<E> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+bool _mapEquals<K, V>(Map<K, V> a, Map<K, V> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (final entry in a.entries) {
+    if (!b.containsKey(entry.key) || b[entry.key] != entry.value) return false;
+  }
+  return true;
 }
 
 /// Codec for translating non-2xx HTTP error responses into typed [TErr] values
@@ -333,7 +405,9 @@ final class ErrorCodec<TErr> {
         ? null
         : (error) => EncodedPayload(
             bytes: Uint8List.fromList(utf8.encode(jsonEncode(encode(error)))),
-            contentType: '$contentType; charset=utf-8',
+            contentType: contentType.toLowerCase().contains('charset=')
+                ? contentType
+                : '$contentType; charset=utf-8',
           ),
   );
 

@@ -43,12 +43,15 @@ class SwaggerUIOptions extends RenderOptions {
     String? theme,
     this.domId = '#swagger-ui',
     this.themes,
-    this.version = 'latest',
+    this.version = '5.17.14',
   }) : cdn =
            cdn ??
            'https://unpkg.com/swagger-ui-dist@$version/swagger-ui-bundle.js',
        theme =
-           theme ?? 'https://unpkg.com/swagger-ui-dist@$version/swagger-ui.css';
+           theme ??
+           (themes == null
+               ? 'https://unpkg.com/swagger-ui-dist@$version/swagger-ui.css'
+               : null);
 }
 
 /// The [SwaggerUIRender] class generates the Swagger UI HTML page.
@@ -73,11 +76,13 @@ class SwaggerUIRender extends Render<SwaggerUIOptions> {
     final description = escapeHtml(
       document.info.description ?? 'API Documentation',
     );
-    final configJson = jsonEncode({
-      ...renderOptions,
-      'dom_id': options.domId,
-      'url': savedFilePath,
-    }).replaceAll('</', r'<\/');
+    final configJson = escapeJsonForScript(
+      jsonEncode({
+        ...renderOptions,
+        'dom_id': options.domId,
+        'url': savedFilePath,
+      }),
+    );
     return '''
       <!DOCTYPE html>
       <html lang="en">
@@ -121,7 +126,7 @@ class SwaggerUIRender extends Render<SwaggerUIOptions> {
         : ''}
         </head>
         <body>
-          <div id="swagger-ui"></div>
+          <div id="${escapeHtml(options.domId.startsWith('#') ? options.domId.substring(1) : options.domId)}"></div>
           <script src="${escapeHtml(options.cdn ?? '')}" crossorigin></script>
           <script>
               window.onload = () => {

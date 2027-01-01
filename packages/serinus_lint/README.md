@@ -12,14 +12,20 @@ This package provides a set of linting rules and configurations for Serinus appl
 
 ## Getting Started
 
-Install the package using the following command:
+Install the package as a dev dependency using the following command:
 
 ```bash
-dart pub add serinus_lint
+dart pub add dev:serinus_lint
 ```
 
 Then, include the linting rules in your `analysis_options.yaml` file:
 
 ```yaml
 include: package:serinus_lint/recommended.yaml
+```
+
+For published packages that require API documentation on public members, use:
+
+```yaml
+include: package:serinus_lint/package.yaml
 ```

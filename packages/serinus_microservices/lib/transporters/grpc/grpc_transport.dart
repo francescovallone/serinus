@@ -159,23 +159,11 @@ final class SerinusGrpcInterceptor extends grpc.ServerInterceptor {
         if (call.clientMetadata != null) ...call.clientMetadata!,
       },
     );
-    final ctx = RpcContext(
-      packet: packet,
-      moduleScope: scope,
-      codecs: _codecs,
-      tracer: _tracer,
-    );
-    final span = _tracer?.startSpan(
-      'grpc $rawPath',
-      kind: SpanKind.server,
-      attributes: {'rpc.system': 'grpc', 'rpc.method': rawPath},
-      headers: call.clientMetadata ?? const {},
-    );
-    if (span != null) ctx.set(activeSpanKey, span);
-    grpcContexts[call] = ctx;
 
     late final StreamController<R> controller;
     StreamSubscription<R>? sub;
+    RpcContext? ctx;
+    Span? span;
     var hadError = false;
     var cleanedUp = false;
 
@@ -183,7 +171,7 @@ final class SerinusGrpcInterceptor extends grpc.ServerInterceptor {
       if (cleanedUp) return;
       cleanedUp = true;
       try {
-        await ctx.dispose();
+        await ctx?.dispose();
       } catch (e, st) {
         span?.recordException(e, st);
       } finally {
@@ -193,6 +181,21 @@ final class SerinusGrpcInterceptor extends grpc.ServerInterceptor {
 
     controller = StreamController<R>(
       onListen: () {
+        ctx = RpcContext(
+          packet: packet,
+          moduleScope: scope,
+          codecs: _codecs,
+          tracer: _tracer,
+        );
+        span = _tracer?.startSpan(
+          'grpc $rawPath',
+          kind: SpanKind.server,
+          attributes: {'rpc.system': 'grpc', 'rpc.method': rawPath},
+          headers: call.clientMetadata ?? const {},
+        );
+        if (span != null) ctx!.set(activeSpanKey, span!);
+        grpcContexts[call] = ctx!;
+
         try {
           final resultStream = invoker(call, method, requests);
           sub = resultStream.listen(
@@ -295,8 +298,8 @@ final class GrpcTransport implements TransportAdapter {
         final svc = controller.service;
         if (seenNames.add(svc.$name)) {
           services.add(svc);
+          serviceScopes[svc.$name] = scope;
         }
-        serviceScopes[svc.$name] = scope;
       }
     }
 
@@ -341,13 +344,20 @@ final class GrpcTransport implements TransportAdapter {
       ],
     );
 
-    await server.serve(
-      address: options.host ?? InternetAddress.loopbackIPv4,
-      port: options.port,
-      security: options.security,
-      shared: options.shared,
-    );
-    _server = server;
+    try {
+      await server.serve(
+        address: options.host ?? InternetAddress.loopbackIPv4,
+        port: options.port,
+        security: options.security,
+        shared: options.shared,
+      );
+      _server = server;
+    } catch (_) {
+      final health = _healthService;
+      _healthService = null;
+      await health?.close();
+      rethrow;
+    }
   }
 
   @override
@@ -355,9 +365,9 @@ final class GrpcTransport implements TransportAdapter {
     final health = _healthService;
     _healthService = null;
     health?.enterShutdown();
-    await health?.close();
     final server = _server;
     _server = null;
     await server?.shutdown();
+    await health?.close();
   }
 }

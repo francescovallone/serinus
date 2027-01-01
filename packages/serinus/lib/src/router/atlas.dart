@@ -123,7 +123,8 @@ final class FoundRoute<T> extends RouteMatch<T> {
 
 /// No route exists for the requested path -> `404 Not Found`.
 final class NotFoundRoute<T> extends RouteMatch<T> {
-  const NotFoundRoute();
+  final String? normalizedPath;
+  const NotFoundRoute({this.normalizedPath});
 }
 
 /// Path matched at least one route, but not for the requested method ->
@@ -143,7 +144,8 @@ final class MethodNotAllowedRoute<T> extends RouteMatch<T> {
 @immutable
 final class OptionsRoute<T> extends RouteMatch<T> {
   final List<HttpMethod> allowedMethods;
-  const OptionsRoute(this.allowedMethods);
+  final String? normalizedPath;
+  const OptionsRoute(this.allowedMethods, {this.normalizedPath});
 }
 
 /// Redirect required by [TrailingSlashPolicy.redirect] (`308 Permanent Redirect`).
@@ -151,9 +153,11 @@ final class OptionsRoute<T> extends RouteMatch<T> {
 final class RedirectRoute<T> extends RouteMatch<T> {
   final String location;
   final StatusCode status;
+  final String? normalizedPath;
   const RedirectRoute(
     this.location, {
     this.status = StatusCode.permanentRedirect,
+    this.normalizedPath,
   });
 }
 
@@ -214,12 +218,12 @@ final class AtlasRouter<T> {
         );
       }
       entry.set(method, handler, autoHead: autoHead);
-      _insertIntoTree(method, normalized, handler, allowOverwrite: false);
+      _insertIntoTree(method, normalized, handler);
       return;
     }
 
     _hasDynamicRoutes = true;
-    _insertIntoTree(method, normalized, handler, allowOverwrite: false);
+    _insertIntoTree(method, normalized, handler);
   }
 
   /// Registers [handler] for multiple [methods] at [pattern].
@@ -417,7 +421,7 @@ final class AtlasRouter<T> {
           altState,
         );
         if (altMatched || !altState.isAllowEmpty) {
-          return RedirectRoute<T>(altPath);
+          return RedirectRoute<T>(altPath, normalizedPath: path);
         }
       }
     }
@@ -428,7 +432,7 @@ final class AtlasRouter<T> {
         state.allowCustom,
       );
       if (method == HttpMethod.options && autoOptions) {
-        return OptionsRoute<T>(allowed);
+        return OptionsRoute<T>(allowed, normalizedPath: path);
       }
       return MethodNotAllowedRoute<T>(
         allowedMethods: allowed,
@@ -436,7 +440,7 @@ final class AtlasRouter<T> {
       );
     }
 
-    return const NotFoundRoute();
+    return NotFoundRoute<T>(normalizedPath: path);
   }
 
   /// Single-pass check returning `true` when [path] starts with `/`, has no
@@ -565,6 +569,7 @@ final class AtlasRouter<T> {
     final wildcard = node.wildcardChild;
     if (wildcard != null) {
       seg ??= path.substring(pos, nextSlash);
+      final savedWildcardCounter = state.wildcardCounter;
       final key = wildcard.wildcardName.isEmpty
           ? _wildcardKey(state.wildcardCounter++)
           : wildcard.wildcardName;
@@ -581,6 +586,7 @@ final class AtlasRouter<T> {
         return true;
       }
       state.restoreParam(key, prev);
+      state.wildcardCounter = savedWildcardCounter;
     }
 
     // 4. Tail catch-all `**`
@@ -668,6 +674,7 @@ final class AtlasRouter<T> {
 
     final wildcard = node.wildcardChild;
     if (wildcard != null) {
+      final savedWildcardCounter = state.wildcardCounter;
       final key = wildcard.wildcardName.isEmpty
           ? _wildcardKey(state.wildcardCounter++)
           : wildcard.wildcardName;
@@ -683,6 +690,7 @@ final class AtlasRouter<T> {
         return true;
       }
       state.restoreParam(key, prev);
+      state.wildcardCounter = savedWildcardCounter;
     }
 
     final tail = node.tailWildcardChild;
@@ -749,9 +757,8 @@ final class AtlasRouter<T> {
   void _insertIntoTree(
     HttpMethod method,
     String normalized,
-    T handler, {
-    required bool allowOverwrite,
-  }) {
+    T handler,
+  ) {
     final hasTrailingSlash = normalized.length > 1 && normalized.endsWith('/');
     final rawSegments = normalized == '/'
         ? const <String>[]
@@ -777,7 +784,7 @@ final class AtlasRouter<T> {
           }
           if (spec.isOptional) {
             final parentTable = current.tableFor(hasTrailingSlash: false);
-            if (!allowOverwrite && parentTable.contains(method)) {
+            if (parentTable.contains(method)) {
               throw ArgumentError(
                 'Duplicate route registration for ${method.value} $normalized (optional param conflicts with parent)',
               );
@@ -798,7 +805,7 @@ final class AtlasRouter<T> {
     }
 
     final table = current.tableFor(hasTrailingSlash: hasTrailingSlash);
-    if (!allowOverwrite && table.contains(method)) {
+    if (table.contains(method)) {
       throw ArgumentError(
         'Duplicate route registration for ${method.value} $normalized',
       );
@@ -1125,13 +1132,27 @@ final class _RouterNode<T> {
 
   _RouterNode<T> getOrCreateWildcard(String name) {
     final existing = wildcardChild;
-    if (existing != null) return existing;
+    if (existing != null) {
+      if (existing.wildcardName != name) {
+        throw ArgumentError(
+          'Conflicting wildcard names "${existing.wildcardName}" and "$name" at same position',
+        );
+      }
+      return existing;
+    }
     return wildcardChild = _RouterNode<T>()..wildcardName = name;
   }
 
   _RouterNode<T> getOrCreateTailWildcard(String name) {
     final existing = tailWildcardChild;
-    if (existing != null) return existing;
+    if (existing != null) {
+      if (existing.wildcardName != name) {
+        throw ArgumentError(
+          'Conflicting wildcard names "${existing.wildcardName}" and "$name" at same position',
+        );
+      }
+      return existing;
+    }
     return tailWildcardChild = _RouterNode<T>()..wildcardName = name;
   }
 }

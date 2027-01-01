@@ -21,12 +21,31 @@ Future<void> main(List<String> arguments) async {
 
   final overridesFile = File('${_benchmarksDir.path}/pubspec_overrides.yaml');
   final originalOverrides = await _readFileIfExists(overridesFile);
+  final pubspecContent =
+      await _readFileIfExists(File('${_benchmarksDir.path}/pubspec.yaml')) ??
+      '';
+  final hostedConstraint = RegExp(
+    r'^\s*serinus:\s*([^\s#]+)',
+    multiLine: true,
+  ).firstMatch(pubspecContent)?.group(1);
+  final hasV3HostedBaseline =
+      hostedConstraint != null && hostedConstraint.contains('3.');
 
   try {
     // Dev (path override)
     await _writeDevOverride(overridesFile);
     await _pubGet();
     await _runBench(tag: 'dev', runs: runs, runId: runId, only: only);
+
+    if (!hasV3HostedBaseline) {
+      stderr.writeln(
+        'Skipping hosted release baseline: benchmarks/pubspec.yaml pins '
+        'serinus: $hostedConstraint (v2), which is incompatible with v3 '
+        'benchmark suites. Publish serinus 3.x and update pubspec.yaml to '
+        'enable dev-vs-release comparison.',
+      );
+      return;
+    }
 
     // Release (no override, hosted version)
     await _clearOverride(overridesFile);

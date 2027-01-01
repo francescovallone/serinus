@@ -93,6 +93,25 @@ final class HostHeader {
   }
 }
 
+/// Which proxy header family [TrustedProxies] trusts when resolving client IP
+/// and scheme.
+enum ForwardedHeaderMode {
+  /// Prefer `X-Forwarded-For` / `X-Forwarded-Proto` when present, falling back
+  /// to RFC 7239 `Forwarded` only when `X-Forwarded-*` is absent. Prevents
+  /// client-injected `Forwarded` headers from overriding standard Nginx/ALB/CDN
+  /// `X-Forwarded-*` headers.
+  xForwardedFirst,
+
+  /// Trust ONLY `X-Forwarded-For` / `X-Forwarded-Proto` (ignore `Forwarded`).
+  xForwardedOnly,
+
+  /// Trust ONLY RFC 7239 `Forwarded` (ignore `X-Forwarded-*`).
+  forwardedOnly,
+
+  /// Prefer RFC 7239 `Forwarded`, falling back to `X-Forwarded-*`.
+  forwardedFirst,
+}
+
 /// Configuration for which reverse proxies are trusted when reading RFC 7239
 /// `Forwarded` or `X-Forwarded-*` headers.
 ///
@@ -104,10 +123,15 @@ final class TrustedProxies {
   final Set<String> _exactIps;
   final List<_Ipv4Cidr> _ipv4Cidrs;
 
+  /// Controls which proxy headers are trusted (defaults to
+  /// [ForwardedHeaderMode.xForwardedFirst]).
+  final ForwardedHeaderMode headerMode;
+
   const TrustedProxies._({
     this._trustAll = false,
     this._exactIps = const {},
     this._ipv4Cidrs = const [],
+    this.headerMode = ForwardedHeaderMode.xForwardedFirst,
   });
 
   /// Trust NO proxy headers (secure default).
@@ -120,20 +144,33 @@ final class TrustedProxies {
 
   /// Trust all RFC 1918 private networks and loopback (`10/8`, `172.16/12`,
   /// `192.168/16`, `127/8`, `::1`).
-  factory TrustedProxies.privateNetworks() => TrustedProxies.fromList([
+  factory TrustedProxies.privateNetworks({
+    ForwardedHeaderMode headerMode = ForwardedHeaderMode.xForwardedFirst,
+  }) => TrustedProxies.fromList([
     '127.0.0.0/8',
     '10.0.0.0/8',
     '172.16.0.0/12',
     '192.168.0.0/16',
     '::1',
-  ]);
+  ], headerMode: headerMode);
 
   /// Trust any proxy peer (use ONLY behind an isolated private ingress).
   static const TrustedProxies all = TrustedProxies._(trustAll: true);
 
+  /// Returns a copy of this configuration using [mode].
+  TrustedProxies withHeaderMode(ForwardedHeaderMode mode) => TrustedProxies._(
+    trustAll: _trustAll,
+    exactIps: _exactIps,
+    ipv4Cidrs: _ipv4Cidrs,
+    headerMode: mode,
+  );
+
   /// Builds a trust list from exact IPs and/or IPv4 CIDR ranges
   /// (e.g. `['10.0.0.0/8', '127.0.0.1', '::1']`).
-  factory TrustedProxies.fromList(Iterable<String> entries) {
+  factory TrustedProxies.fromList(
+    Iterable<String> entries, {
+    ForwardedHeaderMode headerMode = ForwardedHeaderMode.xForwardedFirst,
+  }) {
     final exact = <String>{};
     final cidrs = <_Ipv4Cidr>[];
     for (final raw in entries) {
@@ -152,6 +189,7 @@ final class TrustedProxies {
     return TrustedProxies._(
       exactIps: Set<String>.unmodifiable(exact),
       ipv4Cidrs: List<_Ipv4Cidr>.unmodifiable(cidrs),
+      headerMode: headerMode,
     );
   }
 
@@ -184,8 +222,23 @@ final class TrustedProxies {
       return remoteIp;
     }
 
+    final useForwarded = switch (headerMode) {
+      ForwardedHeaderMode.forwardedOnly => forwardedHeaders.isNotEmpty,
+      ForwardedHeaderMode.forwardedFirst => forwardedHeaders.isNotEmpty,
+      ForwardedHeaderMode.xForwardedOnly => false,
+      ForwardedHeaderMode.xForwardedFirst =>
+        xForwardedForHeaders.isEmpty && forwardedHeaders.isNotEmpty,
+    };
+    final useXForwarded = switch (headerMode) {
+      ForwardedHeaderMode.xForwardedOnly => xForwardedForHeaders.isNotEmpty,
+      ForwardedHeaderMode.xForwardedFirst => xForwardedForHeaders.isNotEmpty,
+      ForwardedHeaderMode.forwardedOnly => false,
+      ForwardedHeaderMode.forwardedFirst =>
+        forwardedHeaders.isEmpty && xForwardedForHeaders.isNotEmpty,
+    };
+
     final hops = <String>[];
-    if (forwardedHeaders.isNotEmpty) {
+    if (useForwarded) {
       for (final h in forwardedHeaders) {
         for (final element in _parseForwardedElements(h)) {
           final forVal = element['for'];
@@ -194,10 +247,10 @@ final class TrustedProxies {
           }
         }
       }
-    } else if (xForwardedForHeaders.isNotEmpty) {
+    } else if (useXForwarded) {
       for (final h in xForwardedForHeaders) {
         for (final part in h.split(',')) {
-          final ip = part.trim();
+          final ip = _cleanForwardedFor(part.trim());
           if (ip.isNotEmpty) hops.add(ip);
         }
       }
@@ -224,23 +277,36 @@ final class TrustedProxies {
     String? xForwardedProto,
   }) {
     if (!isTrusted(remoteIp)) return defaultScheme;
-    if (forwardedHeaders.isNotEmpty) {
+
+    String? readForwarded() {
       for (var i = forwardedHeaders.length - 1; i >= 0; i--) {
         final elements = _parseForwardedElements(forwardedHeaders[i]);
         for (var j = elements.length - 1; j >= 0; j--) {
           final proto = elements[j]['proto']?.toLowerCase();
-          if (proto == 'http' || proto == 'https') return proto!;
+          if (proto == 'http' || proto == 'https') return proto;
         }
       }
+      return null;
     }
-    if (xForwardedProto != null) {
+
+    String? readXForwarded() {
+      if (xForwardedProto == null) return null;
       final parts = xForwardedProto.split(',');
       for (var i = parts.length - 1; i >= 0; i--) {
         final xfp = parts[i].trim().toLowerCase();
         if (xfp == 'http' || xfp == 'https') return xfp;
       }
+      return null;
     }
-    return defaultScheme;
+
+    final resolved = switch (headerMode) {
+      ForwardedHeaderMode.xForwardedFirst =>
+        readXForwarded() ?? readForwarded(),
+      ForwardedHeaderMode.xForwardedOnly => readXForwarded(),
+      ForwardedHeaderMode.forwardedOnly => readForwarded(),
+      ForwardedHeaderMode.forwardedFirst => readForwarded() ?? readXForwarded(),
+    };
+    return resolved ?? defaultScheme;
   }
 
   static List<Map<String, String>> _parseForwardedElements(String raw) {
@@ -265,7 +331,24 @@ final class TrustedProxies {
       i++; // skip comma
       if (elem.isEmpty) continue;
       final map = <String, String>{};
-      for (final part in elem.split(';')) {
+      // Split parameters on semicolons outside quotes
+      var p = 0;
+      final elemLen = elem.length;
+      while (p < elemLen) {
+        final pStart = p;
+        var pInQuotes = false;
+        while (p < elemLen) {
+          final c = elem.codeUnitAt(p);
+          if (c == 0x5C && pInQuotes && p + 1 < elemLen) {
+            p += 2;
+            continue;
+          }
+          if (c == 0x22) pInQuotes = !pInQuotes;
+          if (c == 0x3B && !pInQuotes) break;
+          p++;
+        }
+        final part = elem.substring(pStart, p);
+        p++; // skip semicolon
         final eq = part.indexOf('=');
         if (eq <= 0) continue;
         final k = part.substring(0, eq).trim().toLowerCase();

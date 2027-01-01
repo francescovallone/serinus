@@ -283,5 +283,100 @@ void main() {
       )).expectStatus(StatusCode.notModified);
       expect(cancelledCount, 2);
     });
+
+    test('StaticAsset uses strong ETag for If-Range and blocks NTFS suffix/colon smuggling', () async {
+      final app = serinus.createTestApplication(
+        entrypoint: StaticAppModule(
+          ServeStaticModule.memory(
+            const {'data.txt': '0123456789'},
+            serveRoot: '/s',
+            exclude: const ['/secret.txt'],
+          ),
+        ),
+      );
+      addTearDown(app.close);
+
+      final initial = await app.get('/s/data.txt');
+      final etag = initial.headers[HeaderNames.etag];
+      expect(etag, isNotNull);
+      expect(etag!.startsWith('W/'), isFalse);
+
+      final ranged = await app.get(
+        '/s/data.txt',
+        headers: {
+          HeaderNames.range: 'bytes=0-3',
+          HeaderNames.ifRange: etag,
+        },
+      );
+      ranged
+        ..expectStatus(StatusCode.partialContent)
+        ..expectStringBody('0123');
+
+      (await app.get('/s/secret.txt.')).expectStatus(StatusCode.badRequest);
+      (await app.get('/s/secret.txt::\$DATA')).expectStatus(StatusCode.badRequest);
+    });
+
+    test('supports per-path cacheControlForPath, precompressed .br/.gz sidecars, and fallbackOnlyForHtml', () async {
+      final app = serinus.createTestApplication(
+        entrypoint: StaticAppModule(
+          ServeStaticModule.memory(
+            {
+              'index.html': '<h1>SPA</h1>',
+              'assets/app.js': 'console.log(1);',
+              'assets/app.js.br': Uint8List.fromList([1, 2, 3]),
+              'assets/app.js.gz': Uint8List.fromList([4, 5, 6, 7]),
+            },
+            serveRoot: '/web',
+            fallbackIndex: 'index.html',
+            fallbackOnlyForHtml: true,
+            precompressed: true,
+            cacheControlForPath: (p) => p.startsWith('assets/')
+                ? 'public, max-age=31536000, immutable'
+                : 'no-cache',
+          ),
+        ),
+      );
+      addTearDown(app.close);
+
+      final idx = await app.get('/web/');
+      idx
+        ..expectStatus(StatusCode.ok)
+        ..expectHeader(HeaderNames.cacheControl, 'no-cache');
+
+      final br = await app.get(
+        '/web/assets/app.js',
+        headers: const {'accept-encoding': 'gzip, br'},
+      );
+      br
+        ..expectStatus(StatusCode.ok)
+        ..expectHeader(HeaderNames.contentEncoding, 'br')
+        ..expectHeader(HeaderNames.cacheControl, 'public, max-age=31536000, immutable');
+      expect(br.headers[HeaderNames.contentType], contains('javascript'));
+      expect(br.headers[HeaderNames.vary], contains('Accept-Encoding'));
+      expect(br.bodyBytes, [1, 2, 3]);
+
+      final gz = await app.get(
+        '/web/assets/app.js',
+        headers: const {'accept-encoding': 'gzip'},
+      );
+      gz
+        ..expectStatus(StatusCode.ok)
+        ..expectHeader(HeaderNames.contentEncoding, 'gzip');
+      expect(gz.bodyBytes, [4, 5, 6, 7]);
+
+      // SPA route with HTML Accept falls back to index.html
+      (await app.get(
+        '/web/dashboard/settings',
+        headers: const {'accept': 'text/html'},
+      ))
+        ..expectStatus(StatusCode.ok)
+        ..expectStringBody('<h1>SPA</h1>');
+
+      // Missing .js asset returns 404 instead of 200 index.html
+      (await app.get(
+        '/web/assets/missing.js',
+        headers: const {'accept': 'text/html, */*'},
+      )).expectStatus(StatusCode.notFound);
+    });
   });
 }

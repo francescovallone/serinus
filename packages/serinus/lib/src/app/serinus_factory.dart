@@ -19,13 +19,38 @@ import 'view_engine.dart';
 final class SerinusFactory {
   const SerinusFactory();
 
+  static HttpEngine _resolveEngine({
+    required HttpEngine? engine,
+    required Object? host,
+    required int? port,
+    required Object? securityContext,
+    required bool shared,
+    required int maxBodySize,
+    required TrustedProxies trustedProxies,
+    required bool exposeErrorDetails,
+    required String? serverHeader,
+    required Codec<Object?, List<int>>? jsonCodec,
+  }) =>
+      engine ??
+      platform.createDefaultHttpEngine(
+        host: host,
+        port: port,
+        securityContext: securityContext,
+        shared: shared,
+        maxBodySize: maxBodySize,
+        trustedProxies: trustedProxies,
+        exposeErrorDetails: exposeErrorDetails,
+        serverHeader: serverHeader,
+        jsonCodec: jsonCodec,
+      );
+
   /// Creates a [SerinusApplication] synchronously (register middlewares,
   /// guards, hooks, microservices, and shutdown hooks freely before calling
   /// `await app.serve()`).
   SerinusApplication createApplication({
     required Module entrypoint,
     Object? host,
-    int port = 3000,
+    int? port,
     Object? securityContext,
     bool shared = false,
     int maxBodySize = RequestBody.defaultMaxBytes,
@@ -45,19 +70,18 @@ final class SerinusFactory {
     ViewEngine? viewEngine,
     Tracer? tracer,
   }) {
-    final effectiveEngine =
-        engine ??
-        platform.createDefaultHttpEngine(
-          host: host,
-          port: port,
-          securityContext: securityContext,
-          shared: shared,
-          maxBodySize: maxBodySize,
-          trustedProxies: trustedProxies,
-          exposeErrorDetails: exposeErrorDetails,
-          serverHeader: serverHeader,
-          jsonCodec: jsonCodec,
-        );
+    final effectiveEngine = _resolveEngine(
+      engine: engine,
+      host: host,
+      port: port,
+      securityContext: securityContext,
+      shared: shared,
+      maxBodySize: maxBodySize,
+      trustedProxies: trustedProxies,
+      exposeErrorDetails: exposeErrorDetails,
+      serverHeader: serverHeader,
+      jsonCodec: jsonCodec,
+    );
 
     return SerinusApplication(
       entrypoint: entrypoint,
@@ -79,7 +103,7 @@ final class SerinusFactory {
   /// Creates a [SerinusMinimalApplication] builder.
   SerinusMinimalApplication createMinimalApplication({
     Object? host,
-    int port = 3000,
+    int? port,
     Object? securityContext,
     bool shared = false,
     int maxBodySize = RequestBody.defaultMaxBytes,
@@ -99,19 +123,18 @@ final class SerinusFactory {
     ViewEngine? viewEngine,
     Tracer? tracer,
   }) {
-    final effectiveEngine =
-        engine ??
-        platform.createDefaultHttpEngine(
-          host: host,
-          port: port,
-          securityContext: securityContext,
-          shared: shared,
-          maxBodySize: maxBodySize,
-          trustedProxies: trustedProxies,
-          exposeErrorDetails: exposeErrorDetails,
-          serverHeader: serverHeader,
-          jsonCodec: jsonCodec,
-        );
+    final effectiveEngine = _resolveEngine(
+      engine: engine,
+      host: host,
+      port: port,
+      securityContext: securityContext,
+      shared: shared,
+      maxBodySize: maxBodySize,
+      trustedProxies: trustedProxies,
+      exposeErrorDetails: exposeErrorDetails,
+      serverHeader: serverHeader,
+      jsonCodec: jsonCodec,
+    );
 
     return SerinusMinimalApplication(
       engine: effectiveEngine,

@@ -66,14 +66,69 @@ final class InMemoryResponse {
   Object? get bodyJson => decodeJsonUtf8(bodyBytes, codec: jsonCodec);
 }
 
+/// Shared RFC 9110/9112 request dispatch, body-limit wrapping, and
+/// error-boundary helper used by [InMemoryHttpEngine] and `BaseFetchHttpEngine`.
+Future<Response> dispatchThroughEngineHandler({
+  required EngineHandler handler,
+  required Request request,
+  required int maxBodySize,
+  required bool exposeErrorDetails,
+  Codec<Object?, List<int>>? jsonCodec,
+  EngineErrorLogger? onError,
+}) async {
+  final effectiveRequest = request.body.maxBytes > maxBodySize
+      ? request.copyWith(body: request.body.withMaxBytes(maxBodySize))
+      : request;
+
+  Response response;
+  try {
+    response = await handler(effectiveRequest);
+  } on HttpException catch (e) {
+    response = Response.fromException(
+      e,
+      instance: request.rawPath,
+      codec: jsonCodec,
+    );
+  } catch (e, st) {
+    onError?.call(e, st, request);
+    response = Response.problem(
+      ProblemDetails(
+        status: StatusCode.internalServerError,
+        detail: exposeErrorDetails
+            ? e.toString()
+            : 'An unexpected internal error occurred.',
+        instance: request.rawPath,
+      ),
+      codec: jsonCodec,
+    );
+  }
+
+  if (request.method == HttpMethod.head) {
+    response = response.forHeadRequest();
+  } else if (response.status.forbidsBody) {
+    response = response.copyWith(body: ResponseBody.empty);
+  }
+  return response;
+}
+
+/// Optional error-boundary configuration exposed by built-in [HttpEngine]s so
+/// the application pipeline can honor `exposeErrorDetails` and `onError` before
+/// outer middlewares (such as CORS and request loggers) unwind.
+abstract interface class HttpEngineErrorConfig {
+  bool get exposeErrorDetails;
+  EngineErrorLogger? get onError;
+}
+
 /// True zero-socket [HttpEngine] executing the exact same [Request] /
 /// [Response] pipeline in-memory with 100% HTTP fidelity (multi-value headers,
 /// streaming bodies, `HEAD` body suppression, RFC 9457 panic boundary, and
 /// `Content-Length` calculation).
-final class InMemoryHttpEngine implements HttpEngine {
+final class InMemoryHttpEngine implements HttpEngine, HttpEngineErrorConfig {
   final int maxBodySize;
+  @override
   final bool exposeErrorDetails;
   final Codec<Object?, List<int>>? jsonCodec;
+  @override
   final EngineErrorLogger? onError;
 
   EngineHandler? _handler;
@@ -122,39 +177,14 @@ final class InMemoryHttpEngine implements HttpEngine {
       );
     }
 
-    final effectiveRequest = request.body.maxBytes > maxBodySize
-        ? request.copyWith(body: request.body.withMaxBytes(maxBodySize))
-        : request;
-
-    Response response;
-    try {
-      response = await handler(effectiveRequest);
-    } on HttpException catch (e) {
-      response = Response.fromException(
-        e,
-        instance: request.rawPath,
-        codec: jsonCodec,
-      );
-    } catch (e, st) {
-      onError?.call(e, st, request);
-      response = Response.problem(
-        ProblemDetails(
-          status: StatusCode.internalServerError,
-          detail: exposeErrorDetails
-              ? e.toString()
-              : 'An unexpected internal error occurred.',
-          instance: request.rawPath,
-        ),
-        codec: jsonCodec,
-      );
-    }
-
-    // Apply central RFC 9110/9112 invariants identical to DartIoHttpEngine
-    if (request.method == HttpMethod.head) {
-      response = response.forHeadRequest();
-    } else if (response.status.forbidsBody) {
-      response = response.copyWith(body: ResponseBody.empty);
-    }
+    final response = await dispatchThroughEngineHandler(
+      handler: handler,
+      request: request,
+      maxBodySize: maxBodySize,
+      exposeErrorDetails: exposeErrorDetails,
+      jsonCodec: jsonCodec,
+      onError: onError,
+    );
 
     final finalHeaders = response.headers.toMutable();
     Uint8List bytes;

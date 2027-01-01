@@ -2,6 +2,95 @@ import 'dart:typed_data';
 
 import 'package:openapi_types/openapi_types.dart';
 
+/// [SchemaObjectV31] subclass working around `openapi_types` 2.1.0 dropping
+/// `items` and `format` when `types` is a list (e.g. `['array', 'null']` or
+/// `['string', 'null']`).
+final class SerializableSchemaObjectV31 extends SchemaObjectV31 {
+  final String? _preservedFormat;
+  final num? _numericExclusiveMaximum;
+  final num? _numericExclusiveMinimum;
+  final bool _additionalPropertiesFalse;
+
+  SerializableSchemaObjectV31({
+    super.title,
+    super.description,
+    super.type,
+    super.types,
+    String? preservedFormat,
+    num? numericExclusiveMaximum,
+    num? numericExclusiveMinimum,
+    bool additionalPropertiesFalse = false,
+    super.defaultValue,
+    super.multipleOf,
+    super.maximum,
+    super.exclusiveMaximum,
+    super.minimum,
+    super.exclusiveMinimum,
+    super.maxLength,
+    super.minLength,
+    super.pattern,
+    super.maxItems,
+    super.minItems,
+    super.uniqueItems,
+    super.maxProperties,
+    super.minProperties,
+    super.required,
+    super.enumValues,
+    super.properties,
+    super.items,
+    super.additionalProperties,
+    super.allOf,
+    super.oneOf,
+    super.anyOf,
+    super.not,
+    super.readOnly,
+    super.writeOnly,
+    super.deprecated,
+    super.$schema,
+    super.$const,
+    super.examples,
+    super.contentMediaType,
+  }) : _preservedFormat = preservedFormat ?? type?.format,
+       _numericExclusiveMaximum = numericExclusiveMaximum,
+       _numericExclusiveMinimum = numericExclusiveMinimum,
+       _additionalPropertiesFalse = additionalPropertiesFalse;
+
+  @override
+  Map<String, dynamic> toMap() {
+    final map = super.toMap();
+    if (items != null && !map.containsKey('items')) {
+      map['items'] = items!.toMap();
+    }
+    final fmt = _preservedFormat;
+    if (fmt != null && fmt.isNotEmpty && !map.containsKey('format')) {
+      map['format'] = fmt;
+    }
+    if (_numericExclusiveMaximum != null) {
+      map['exclusiveMaximum'] = _numericExclusiveMaximum;
+    }
+    if (_numericExclusiveMinimum != null) {
+      map['exclusiveMinimum'] = _numericExclusiveMinimum;
+    }
+    if (_additionalPropertiesFalse && !map.containsKey('additionalProperties')) {
+      map['additionalProperties'] = false;
+    }
+    return map;
+  }
+}
+
+/// [ItemsObjectV2] subclass preserving inline object `items` schemas
+/// (`properties`, `required`, `allOf`, etc.) for OAS 2.0 `SchemaObjectV2`,
+/// which requires `items` to be an [ItemsObjectV2] or [ReferenceObject].
+final class _SchemaItemsObjectV2 extends ItemsObjectV2 {
+  final SchemaObjectV2 _schema;
+
+  _SchemaItemsObjectV2(this._schema)
+    : super(type: _schema.type ?? OpenApiType.object());
+
+  @override
+  Map<String, dynamic> toMap() => _schema.toMap();
+}
+
 /// Shared schema conversion utilities for OpenAPI 2.0, 3.0.x, and 3.1.x.
 ///
 /// Converts standard JSON Schema maps (from `serinus_contract` codecs,
@@ -58,7 +147,18 @@ abstract final class OpenApiSchemaConverter {
     OpenApiObject<Map<dynamic, dynamic>>? items;
     final rawItems = raw['items'];
     if (rawItems is Map) {
-      items = _jsonSchemaToV2Items(_asStringObjectMap(rawItems));
+      final itemMap = _asStringObjectMap(rawItems);
+      // OAS 2.0 SchemaObject allows a full SchemaObject in `items`, but
+      // `openapi_types` enforces `ItemsObjectV2 | ReferenceObject`. Wrap the
+      // converted SchemaObjectV2 in `_SchemaItemsObjectV2` so `properties`
+      // are preserved on serialization.
+      if (itemMap.containsKey('properties') ||
+          itemMap.containsKey('allOf') ||
+          itemMap.containsKey('additionalProperties')) {
+        items = _SchemaItemsObjectV2(jsonSchemaToV2(itemMap));
+      } else {
+        items = _jsonSchemaToV2Items(itemMap);
+      }
     } else if (openApiType?.type == 'array') {
       items = ItemsObjectV2(type: OpenApiType.object());
     }
@@ -76,7 +176,9 @@ abstract final class OpenApiSchemaConverter {
       additionalProperties = const <String, dynamic>{};
     }
 
-    final rawAllOf = raw['allOf'] ?? raw['oneOf'] ?? raw['anyOf'];
+    // Only map `allOf` in OAS 2.0 (folding `oneOf`/`anyOf` into `allOf` would
+    // invert OR semantics into AND).
+    final rawAllOf = raw['allOf'];
     List<JsonSchema<dynamic>>? allOf;
     if (rawAllOf is List && rawAllOf.isNotEmpty) {
       allOf = <JsonSchema<dynamic>>[
@@ -172,10 +274,31 @@ abstract final class OpenApiSchemaConverter {
     final version = use31 ? OpenApiVersion.v3_1 : OpenApiVersion.v3_0;
     final ref = raw[r'$ref'];
     if (ref is String && ref.isNotEmpty) {
-      return ReferenceObject(
-        normalizeRef(ref, version),
-        description: raw['description'] as String?,
-      );
+      final normalizedRef = normalizeRef(ref, version);
+      final refNullable = raw['nullable'] == true;
+      final refDesc = raw['description'] as String?;
+      if (use31) {
+        final refObj = ReferenceObject(normalizedRef, description: refDesc);
+        if (refNullable) {
+          return SerializableSchemaObjectV31(
+            anyOf: [
+              refObj,
+              SerializableSchemaObjectV31(types: const ['null']),
+            ],
+          );
+        }
+        return refObj;
+      }
+      // OAS 3.0 forbids sibling keywords next to `$ref`.
+      final refObj = ReferenceObject(normalizedRef);
+      if (refNullable) {
+        return SchemaObjectV3(
+          allOf: [refObj],
+          nullable: true,
+          description: refDesc,
+        );
+      }
+      return refObj;
     }
 
     final (openApiType, isNullable) = _extractType(raw);
@@ -242,7 +365,9 @@ abstract final class OpenApiSchemaConverter {
         ? List<Object>.from(
             (raw['examples']! as List).whereType<Object>(),
           )
-        : null;
+        : (use31 && raw.containsKey('example') && raw['example'] != null
+              ? <Object>[raw['example']!]
+              : null);
 
     if (use31) {
       // OpenAPI 3.1 / JSON Schema 2020-12: represent nullability as a type
@@ -257,11 +382,19 @@ abstract final class OpenApiSchemaConverter {
         singleType = null;
       }
 
-      return SchemaObjectV31(
+      return SerializableSchemaObjectV31(
         title: raw['title'] as String?,
         description: raw['description'] as String?,
         type: singleType,
         types: multiTypes,
+        preservedFormat: openApiType?.format ?? (raw['format'] as String?),
+        numericExclusiveMaximum: raw['exclusiveMaximum'] is num
+            ? raw['exclusiveMaximum']! as num
+            : null,
+        numericExclusiveMinimum: raw['exclusiveMinimum'] is num
+            ? raw['exclusiveMinimum']! as num
+            : null,
+        additionalPropertiesFalse: rawAdditional == false,
         defaultValue: raw['default'],
         multipleOf: raw['multipleOf'] as num?,
         maximum: raw['maximum'] as num?,

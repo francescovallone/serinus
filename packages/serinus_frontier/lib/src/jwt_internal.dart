@@ -69,8 +69,17 @@ List<String>? splitCompactJwt(String token) {
 }
 
 Uint8List? decodeBase64UrlBytes(String segment) {
+  if (segment.isEmpty || segment.contains('=')) return null;
   try {
-    return Uint8List.fromList(base64Url.decode(base64Url.normalize(segment)));
+    final decoded = Uint8List.fromList(
+      base64Url.decode(base64Url.normalize(segment)),
+    );
+    // Reject non-canonical trailing pad bits (RFC 4648 §3.5) to prevent
+    // signature malleability.
+    if (base64Url.encode(decoded).replaceAll('=', '') != segment) {
+      return null;
+    }
+    return decoded;
   } on FormatException {
     return null;
   }
@@ -96,6 +105,9 @@ FutureOr<AuthResult> validateJwtClaims({
   required bool requireExpiration,
   required String? issuer,
   required String? audience,
+  Set<String>? issuers,
+  Set<String>? audiences,
+  Duration? maxTokenAge,
   required String wwwAuthenticate,
   required FutureOr<AuthResult> Function(
     Map<String, Object?> claims,
@@ -122,14 +134,51 @@ FutureOr<AuthResult> validateJwtClaims({
     }
   }
 
-  if (issuer != null && claims['iss'] != issuer) {
-    return AuthFailure('Invalid JWT issuer', wwwAuthenticate);
+  final iat = claims['iat'];
+  if (iat != null) {
+    if (iat is! num || !iat.isFinite || iat > nowSec + skewSec) {
+      return AuthFailure('Invalid JWT iat claim', wwwAuthenticate);
+    }
+    if (maxTokenAge != null) {
+      final maxAgeSec = maxTokenAge.inMilliseconds / 1000.0;
+      if (nowSec - iat > maxAgeSec + skewSec) {
+        return AuthFailure('JWT exceeds maximum token age', wwwAuthenticate);
+      }
+    }
+  } else if (maxTokenAge != null) {
+    return AuthFailure('JWT missing required iat claim', wwwAuthenticate);
   }
 
-  if (audience != null) {
+  final hasIssuerConstraint =
+      issuer != null || (issuers != null && issuers.isNotEmpty);
+  if (hasIssuerConstraint) {
+    final tokenIss = claims['iss'];
+    final matchesIssuer =
+        tokenIss is String &&
+        ((issuer != null && tokenIss == issuer) ||
+            (issuers != null && issuers.contains(tokenIss)));
+    if (!matchesIssuer) {
+      return AuthFailure('Invalid JWT issuer', wwwAuthenticate);
+    }
+  }
+
+  final hasAudienceConstraint =
+      audience != null || (audiences != null && audiences.isNotEmpty);
+  if (hasAudienceConstraint) {
     final aud = claims['aud'];
-    final matches =
-        aud == audience || (aud is List && aud.contains(audience));
+    bool matchesTarget(String expected) =>
+        aud == expected || (aud is List && aud.contains(expected));
+    var matches = false;
+    if (audience != null && matchesTarget(audience)) {
+      matches = true;
+    } else if (audiences != null) {
+      for (final expected in audiences) {
+        if (matchesTarget(expected)) {
+          matches = true;
+          break;
+        }
+      }
+    }
     if (!matches) {
       return AuthFailure('Invalid JWT audience', wwwAuthenticate);
     }

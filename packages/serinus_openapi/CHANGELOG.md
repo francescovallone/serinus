@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0-dev.1
+
+- refactor!: extracted the optional static `package:analyzer` AST analyzer into companion package `serinus_openapi_analyzer` (removing `package:analyzer` and its ~50 transitive dependencies from runtime `serinus_openapi`, wired via optional `OpenApiStaticAnalyzer` / `staticAnalyzer:` parameter), and unified `OpenApiGenerator` and `SchemaDescriptor` onto a single JSON Schema intermediate representation feeding thin OAS 2.0 / 3.0 / 3.1 emitters.
+- feat: added `guards`, `enabled` toggle, `cacheControl`, and `/openapi.json` & `/openapi.yaml` sub-routes with RFC 9110 `ETag`/`304`/`Cache-Control` support on `OpenApiModule`/`OpenApiRegistry`, plus automatic `#/components/schemas/...` (`#/definitions/...` in OAS 2.0) `$ref` emission when `PayloadCodec.schemaName` or `itemSchemaName` is set.
+- fix: removed hardcoded `proxyUrl: 'https://proxy.scalar.com'` from `ScalarUIRender` (exposed optional `ScalarUIOptions.proxyUrl` defaulting to `null`), escaped `</style` in `ScalarUIOptions.customCss`, and escaped `<`, `>`, `&`, and JS line separators in inline script JSON blocks (`escapeJsonForScript`).
+- fix: filtered unsupported HTTP methods per OpenAPI version in `OpenApiGenerator`, preserved OpenAPI 3.1 nullable `items` and `format` via `SerializableSchemaObjectV31`, fixed `optimizedAnalysis` to avoid wiping untouched routes and ensured `AnalysisContextCollection.dispose()` runs in `finally`, removed dead v2 `RequestBodyVisitor` and `_statusCodeFromConstructorElement`, and added Serinus v3 `StatusCode` constant parsing to `ExceptionCollectorVisitor`.
+- fix: made `SwaggerUIOptions.themes` reachable by only defaulting `theme` when `themes == null`, and rendered the Swagger UI container `id` from `SwaggerUIOptions.domId`.
+- chore: removed unused `OpenApiRender`, `RouteResponse`, `bin/debug_analyzer.dart`, and stale `openapi.yaml`.
+- fix: avoided forbidden `$ref` sibling keywords in OAS 3.0 while preserving `nullable`, preserved inline object `items` and stopped folding `oneOf`/`anyOf` into `allOf` in OAS 2.0, preserved numeric `exclusiveMaximum`/`exclusiveMinimum`, `additionalProperties: false`, and singular `example` in OAS 3.1, supported `ApiRoute.v3` under `OpenApiModule.v31` (and vice versa), merged multi-version `HeaderVersioning` enums, skipped version headers on `versionNeutral` routes, documented `MediaTypeVersioning`, synthesized default `2xx` responses when only error responses are declared, avoided duplicate `{wildcard}` names on `/*/**`, respected `.json`/`.yaml` extensions in `OpenApiRegistry`, pinned default Swagger/Scalar CDN versions, and fixed relative `includePaths`, getter handlers, `BodyDecoder.json`/`PayloadCodec.json` collection, and `@Responses` `ApiResponse.schema` constant evaluation in `Analyzer`.
+
 ## 1.1.3
 
 - chore: update analyzer dependency to ^13.0.0 to ensure compatibility with latest Dart SDK versions and improve analysis capabilities for OpenAPI schema generation.

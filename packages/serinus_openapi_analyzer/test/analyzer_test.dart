@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:serinus_openapi/serinus_openapi.dart';
-import 'package:serinus_openapi/src/analyzer/analyzer.dart';
+import 'package:serinus_openapi_analyzer/serinus_openapi_analyzer.dart';
 import 'package:test/test.dart';
 
 void main() {

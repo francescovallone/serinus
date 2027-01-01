@@ -159,5 +159,34 @@ void main() {
         ..expectStatus(StatusCode.ok)
         ..expectHeaderValues('x-tag', ['a', 'b']);
     });
+
+    test('createClient() dispatches typed Endpoint contracts and TestCookieJar persists cookies', () async {
+      final echoEndpoint = Endpoint.post<void, void, Map<String, Object?>, Map<String, Object?>, ContractProblem>(
+        '/app/echo',
+        successStatus: 201,
+      );
+      final headEndpoint = Endpoint.head<void, void, ContractProblem>('/app');
+      expect(headEndpoint.method, ContractMethod.head);
+      expect(
+        const ApiOk<String, ContractProblem>(status: 200, data: 'hi'),
+        const ApiOk<String, ContractProblem>(status: 200, data: 'hi'),
+      );
+      expect(
+        const ContractProblem(status: 404, title: 'Not Found'),
+        const ContractProblem(status: 404, title: 'Not Found'),
+      );
+
+      final app = serinus.createTestApplication(entrypoint: AppModule());
+      addTearDown(app.close);
+
+      final client = app.createClient();
+      final clientRes = await client.call(echoEndpoint, body: {'k': 'v'});
+      expect(clientRes.unwrap()['received'], {'k': 'v'});
+
+      final jar = app.createCookieJar();
+      jar.capture(await app.post('/app/echo', body: {'a': 1}));
+      expect(jar['sid'], 'abc123');
+      expect(jar.cookies.any((c) => c.name == 'sid' && c.value == 'abc123'), isTrue);
+    });
   });
 }

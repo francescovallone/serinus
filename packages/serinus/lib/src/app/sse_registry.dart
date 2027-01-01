@@ -153,7 +153,19 @@ final class SseRegistry extends Provider with OnApplicationShutdown {
   /// Optional UTF-8 JSON codec used by [broadcastJson] / [SseClient.sendJson].
   Codec<Object?, List<int>>? jsonCodec;
 
-  SseRegistry({this.jsonCodec});
+  /// Optional upper bound on concurrent connected SSE clients. When reached,
+  /// [connect] throws `503 ServiceUnavailableException`.
+  final int? maxClients;
+
+  SseRegistry({this.jsonCodec, this.maxClients}) {
+    if (maxClients != null && maxClients! < 1) {
+      throw ArgumentError.value(
+        maxClients,
+        'maxClients',
+        'must be at least 1 when specified',
+      );
+    }
+  }
 
   int get length => _clients.length;
   Iterable<SseClient> get clients => _clients.values;
@@ -191,6 +203,14 @@ final class SseRegistry extends Provider with OnApplicationShutdown {
     }
 
     final clientId = id ?? SseClient._generateId();
+    final limit = maxClients;
+    if (limit != null &&
+        _clients.length >= limit &&
+        !_clients.containsKey(clientId)) {
+      throw ServiceUnavailableException(
+        'SSE connection limit ($limit) reached',
+      );
+    }
     late final SseClient client;
     // Closed by `SseClient.close()` / `SseRegistry.closeAll()` or client cancel.
     // ignore: close_sinks
@@ -224,7 +244,12 @@ final class SseRegistry extends Provider with OnApplicationShutdown {
         for (final room in rooms) {
           join(room, clientId);
         }
-        onConnect?.call(client);
+        try {
+          onConnect?.call(client);
+        } catch (_) {
+          cleanup();
+          rethrow;
+        }
       },
       onResume: () => client._pausedQueued = 0,
       onCancel: cleanup,

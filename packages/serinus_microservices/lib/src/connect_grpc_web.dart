@@ -21,7 +21,10 @@ enum ConnectProtocol {
   grpcWebJson('application/grpc-web+json'),
 
   /// gRPC-Web base64-encoded text (`Content-Type: application/grpc-web-text+proto`).
-  grpcWebTextProto('application/grpc-web-text+proto');
+  grpcWebTextProto('application/grpc-web-text+proto'),
+
+  /// gRPC-Web base64-encoded JSON (`Content-Type: application/grpc-web-text+json`).
+  grpcWebTextJson('application/grpc-web-text+json');
 
   final String contentType;
   const ConnectProtocol(this.contentType);
@@ -30,7 +33,8 @@ enum ConnectProtocol {
   bool get isTextMode => contentType.startsWith('application/grpc-web-text');
   bool get isJson =>
       this == ConnectProtocol.connectJson ||
-      this == ConnectProtocol.grpcWebJson;
+      this == ConnectProtocol.grpcWebJson ||
+      this == ConnectProtocol.grpcWebTextJson;
 
   static ConnectProtocol fromContentType(String? raw) {
     final lower = (raw ?? '').split(';').first.trim().toLowerCase();
@@ -39,6 +43,7 @@ enum ConnectProtocol {
       'application/grpc-web' || 'application/grpc-web+proto' => ConnectProtocol.grpcWebProto,
       'application/grpc-web+json' => ConnectProtocol.grpcWebJson,
       'application/grpc-web-text' || 'application/grpc-web-text+proto' => ConnectProtocol.grpcWebTextProto,
+      'application/grpc-web-text+json' => ConnectProtocol.grpcWebTextJson,
       _ => ConnectProtocol.connectJson,
     };
   }
@@ -70,14 +75,37 @@ abstract final class GrpcWebCodec {
     return Uint8List.fromList(ascii.encode(base64.encode(framed)));
   }
 
+  /// Decodes one or more concatenated padded base64 chunks as emitted by
+  /// Envoy / standard `application/grpc-web-text` servers (e.g. separate
+  /// base64-encoded data and trailer frames with mid-stream `=` padding).
+  static Uint8List _decodeTextModeBase64(Uint8List raw) {
+    final cleaned = ascii.decode(raw).replaceAll(RegExp(r'\s+'), '');
+    if (cleaned.isEmpty) return Uint8List(0);
+    final builder = BytesBuilder(copy: false);
+    var start = 0;
+    final len = cleaned.length;
+    while (start < len) {
+      final eq = cleaned.indexOf('=', start);
+      if (eq == -1) {
+        builder.add(base64.decode(cleaned.substring(start)));
+        break;
+      }
+      var end = eq + 1;
+      while (end < len && cleaned.codeUnitAt(end) == 0x3D /* = */ ) {
+        end++;
+      }
+      builder.add(base64.decode(cleaned.substring(start, end)));
+      start = end;
+    }
+    return builder.takeBytes();
+  }
+
   /// Decodes a gRPC-Web unary request body into its raw message bytes.
   static Uint8List decodeUnaryRequest(
     Uint8List raw, {
     bool textMode = false,
   }) {
-    final bytes = textMode
-        ? Uint8List.fromList(base64.decode(ascii.decode(raw).trim()))
-        : raw;
+    final bytes = textMode ? _decodeTextModeBase64(raw) : raw;
     if (bytes.length < 5) {
       throw const FormatException('Truncated gRPC-Web request frame.');
     }
@@ -133,9 +161,7 @@ abstract final class GrpcWebCodec {
     Map<String, String> trailers,
   })
   decodeUnaryResponse(Uint8List raw, {bool textMode = false}) {
-    final bytes = textMode
-        ? Uint8List.fromList(base64.decode(ascii.decode(raw).trim()))
-        : raw;
+    final bytes = textMode ? _decodeTextModeBase64(raw) : raw;
 
     Uint8List? message;
     final trailers = <String, String>{};
@@ -143,6 +169,12 @@ abstract final class GrpcWebCodec {
 
     while (offset + 5 <= bytes.length) {
       final flags = bytes[offset];
+      if ((flags & 0x01) != 0) {
+        throw const RpcException(
+          'Compressed gRPC-Web frames are not supported.',
+          code: 'UNIMPLEMENTED',
+        );
+      }
       final view = ByteData.sublistView(bytes, offset, offset + 5);
       final len = view.getUint32(1, Endian.big);
       final payloadStart = offset + 5;
@@ -153,7 +185,7 @@ abstract final class GrpcWebCodec {
       final payload = Uint8List.sublistView(bytes, payloadStart, payloadEnd);
       if ((flags & _flagTrailer) != 0) {
         final text = utf8.decode(payload);
-        for (final line in text.split('\r\n')) {
+        for (final line in text.split(RegExp(r'\r?\n'))) {
           final colon = line.indexOf(':');
           if (colon <= 0) continue;
           final key = line.substring(0, colon).trim().toLowerCase();
@@ -166,9 +198,21 @@ abstract final class GrpcWebCodec {
       offset = payloadEnd;
     }
 
-    final status = int.tryParse(trailers['grpc-status'] ?? '0') ?? 0;
+    if (offset != bytes.length) {
+      throw const FormatException('Truncated gRPC-Web response frame.');
+    }
+
+    final rawStatus = trailers['grpc-status'];
+    final status = rawStatus == null ? 0 : (int.tryParse(rawStatus) ?? 2);
     final rawMsg = trailers['grpc-message'];
-    final decodedMsg = rawMsg == null ? null : Uri.decodeComponent(rawMsg);
+    String? decodedMsg;
+    if (rawMsg != null) {
+      try {
+        decodedMsg = Uri.decodeComponent(rawMsg);
+      } on ArgumentError {
+        decodedMsg = rawMsg;
+      }
+    }
     return (
       message: message,
       grpcStatus: status,
@@ -202,7 +246,8 @@ final class ConnectErrorMapping {
 
   static ConnectErrorMapping fromRpcCode(String? code) {
     return switch (code?.toUpperCase()) {
-      'CANCELLED' => const ConnectErrorMapping(1, 'canceled', StatusCode.requestTimeout),
+      'CANCELLED' || 'CANCELED' => const ConnectErrorMapping(1, 'canceled', StatusCode.requestTimeout),
+      'UNKNOWN' => const ConnectErrorMapping(2, 'unknown', StatusCode.internalServerError),
       'INVALID_ARGUMENT' => const ConnectErrorMapping(3, 'invalid_argument', StatusCode.badRequest),
       'DEADLINE_EXCEEDED' => const ConnectErrorMapping(4, 'deadline_exceeded', StatusCode.gatewayTimeout),
       'NOT_FOUND' || 'PATTERN_NOT_FOUND' => const ConnectErrorMapping(5, 'not_found', StatusCode.notFound),
@@ -214,6 +259,7 @@ final class ConnectErrorMapping {
       'OUT_OF_RANGE' => const ConnectErrorMapping(11, 'out_of_range', StatusCode.badRequest),
       'UNIMPLEMENTED' => const ConnectErrorMapping(12, 'unimplemented', StatusCode.notImplemented),
       'UNAVAILABLE' => const ConnectErrorMapping(14, 'unavailable', StatusCode.serviceUnavailable),
+      'DATA_LOSS' => const ConnectErrorMapping(15, 'data_loss', StatusCode.internalServerError),
       'UNAUTHENTICATED' => const ConnectErrorMapping(16, 'unauthenticated', StatusCode.unauthorized),
       _ => const ConnectErrorMapping(13, 'internal', StatusCode.internalServerError),
     };
@@ -222,6 +268,7 @@ final class ConnectErrorMapping {
   static String rpcCodeFromGrpcStatus(int status) {
     return switch (status) {
       1 => 'CANCELLED',
+      2 => 'UNKNOWN',
       3 => 'INVALID_ARGUMENT',
       4 => 'DEADLINE_EXCEEDED',
       5 => 'NOT_FOUND',
@@ -233,6 +280,7 @@ final class ConnectErrorMapping {
       11 => 'OUT_OF_RANGE',
       12 => 'UNIMPLEMENTED',
       14 => 'UNAVAILABLE',
+      15 => 'DATA_LOSS',
       16 => 'UNAUTHENTICATED',
       _ => 'INTERNAL',
     };

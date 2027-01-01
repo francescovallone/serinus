@@ -314,14 +314,18 @@ abstract class Controller with RouteRegistrar {
 
     if (!hasBodyStage) {
       // Zero-overhead fast path: no body decoding, sync when handler is sync!
-      RouteHandler buildNoBody(List<Interceptor> interceptors) {
-        if (interceptors.isEmpty) {
-          return (ctx) => _encodeRawResult(
+      FutureOr<Response> baseHandler(RequestContext<Object?> ctx) =>
+          _encodeRawResult(
             handler(ctx as RequestContext<TBody>),
             ctx,
             defaultStatus,
           );
-        }
+
+      RouteHandler buildNoBody(
+        List<Interceptor> interceptors, {
+        CodecRegistry? codecs,
+      }) {
+        if (interceptors.isEmpty) return baseHandler;
         final chain = compileInterceptorChain(
           (c) => handler(c as RequestContext<TBody>),
           interceptors,
@@ -333,18 +337,23 @@ abstract class Controller with RouteRegistrar {
         RouteEntry(
           route: route,
           responseType: _meaningfulType<TResult>(),
-          handler: buildNoBody(const []),
-          buildWithInterceptors: buildNoBody,
+          handler: baseHandler,
+          buildHandler: buildNoBody,
         ),
       );
       return;
     }
 
-    final FutureOr<TBody> Function(RequestContext<Object?> ctx) decodeFn =
-        body != null ? body.decode : CodecRegistry.compileBodyDecoder<TBody>();
     final hasValidators = validators.isNotEmpty || validate != null;
 
-    RouteHandler buildWithBody(List<Interceptor> interceptors) {
+    RouteHandler buildWithBody(
+      List<Interceptor> interceptors, {
+      CodecRegistry? codecs,
+    }) {
+      final FutureOr<TBody> Function(RequestContext<Object?> ctx) decodeFn =
+          body != null
+          ? body.decode
+          : CodecRegistry.compileBodyDecoder<TBody>(codecs: codecs);
       final HandlerNext? interceptorChain = interceptors.isEmpty
           ? null
           : compileInterceptorChain(
@@ -430,17 +439,21 @@ abstract class Controller with RouteRegistrar {
       RouteEntry(
         route: route,
         handler: buildWithBody(const []),
-        buildWithInterceptors: buildWithBody,
+        buildHandler: buildWithBody,
         bodyType: _meaningfulType<TBody>(),
         responseType: _meaningfulType<TResult>(),
         bodyMediaType: body?.mediaType ?? MediaType.json,
         bodySchema: schema,
+        requiresBodyCodec:
+            needsAutoDecode && CodecRegistry.requiresJsonCodec<TBody>(),
       ),
     );
   }
 
-  /// Registers a constant pre-encoded value or [Response] (zero per-request
-  /// encoding).
+  /// Registers a constant value or [Response] pre-encoded once during
+  /// application bootstrap using the populated [CodecRegistry] (zero
+  /// per-request encoding or codec-identity checks, while still supporting
+  /// configured [Interceptor]s and response mutators).
   void onStatic(
     Route route,
     Object? value, {
@@ -453,20 +466,67 @@ abstract class Controller with RouteRegistrar {
         'DownloadableFile requires per-request encoding; register it via get() or on().',
       );
     }
-    final preEncoded = encodeHandlerResult(value, defaultStatus: status);
+
+    RouteHandler buildStatic(
+      List<Interceptor> interceptors, {
+      CodecRegistry? codecs,
+    }) {
+      if (interceptors.isEmpty) {
+        if (codecs != null) {
+          final preEncoded = encodeHandlerResult(
+            value,
+            defaultStatus: status,
+            codecs: codecs,
+          );
+          return (ctx) {
+            final mut = ctx.existingResponseMutator;
+            return mut != null ? mut.applyTo(preEncoded) : preEncoded;
+          };
+        }
+        Response? cached;
+        CodecRegistry? cachedForCodecs;
+        return (ctx) {
+          final res =
+              (cached != null && identical(cachedForCodecs, ctx.codecs))
+              ? cached!
+              : (cached = encodeHandlerResult(
+                  value,
+                  defaultStatus: status,
+                  codecs: cachedForCodecs = ctx.codecs,
+                ));
+          final mut = ctx.existingResponseMutator;
+          return mut != null ? mut.applyTo(res) : res;
+        };
+      }
+      final chain = compileInterceptorChain((_) => value, interceptors);
+      return (ctx) => _encodeRawResult(chain(ctx), ctx, status);
+    }
+
     _entries.add(
-      RouteEntry(route: route, handler: (_) => preEncoded, isStatic: true),
+      RouteEntry(
+        route: route,
+        handler: buildStatic(const []),
+        buildHandler: buildStatic,
+        responseType: value == null ? null : _meaningfulRuntimeType(value),
+      ),
     );
+  }
+
+  static Type? _meaningfulRuntimeType(Object value) {
+    if (value is Response) return null;
+    return value.runtimeType;
   }
 
   /// Collects controller-level middlewares, guards, and hooks (interceptors
   /// are compiled separately around the handler).
-  List<MiddlewareFn> collectControllerMiddlewares() =>
-      collectPipelineMiddlewares(
-        middlewares: middlewares,
-        guards: guards,
-        hooks: hooks,
-      );
+  List<MiddlewareFn> collectControllerMiddlewares({
+    bool separateOnResponse = false,
+  }) => collectPipelineMiddlewares(
+    middlewares: middlewares,
+    guards: guards,
+    hooks: hooks,
+    separateOnResponse: separateOnResponse,
+  );
 
   @pragma('vm:prefer-inline')
   static FutureOr<Response> _encodeRawResult(

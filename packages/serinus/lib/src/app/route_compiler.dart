@@ -72,6 +72,7 @@ RouteCompilationResult compileApplicationRoutes({
   required List<MiddlewareFn> innerGlobal,
   List<Interceptor> globalInterceptors = const [],
   required List<ExceptionFilter<Object>> globalExceptionFilters,
+  UnhandledErrorResponder? onUnhandledError,
   Logger? logger,
 }) {
   final registered = <RegisteredRoute>[];
@@ -99,9 +100,17 @@ RouteCompilationResult compileApplicationRoutes({
 
   // Pass 2: compile route pipelines with matched consumer middlewares baked in.
   for (final (scope, mod, resolvedControllers) in moduleControllers) {
-    final modMiddlewares = mod.collectModuleMiddlewares();
+    final modMiddlewares = mod.collectModuleMiddlewares(
+      separateOnResponse: true,
+    );
+    final modResponseHooks = collectResponseHookMiddlewares(mod.hooks);
     for (final controller in resolvedControllers) {
-      final ctrlMiddlewares = controller.collectControllerMiddlewares();
+      final ctrlMiddlewares = controller.collectControllerMiddlewares(
+        separateOnResponse: true,
+      );
+      final ctrlResponseHooks = collectResponseHookMiddlewares(
+        controller.hooks,
+      );
       if (controller.routes.isNotEmpty || controller is! MinimalController) {
         routesResolverLogger?.info(
           '${controller.runtimeType} {${controller.path}}',
@@ -111,6 +120,16 @@ RouteCompilationResult compileApplicationRoutes({
       for (final entry in controller.routes) {
         final route = entry.route;
         final rawFullPath = _joinPaths(controller.path, route.path);
+        if (entry.requiresBodyCodec &&
+            entry.bodyType != null &&
+            codecs.lookupJson(entry.bodyType!) == null) {
+          throw StateError(
+            'No codec registered for request body type "${entry.bodyType}" on '
+            '${route.method.value} $rawFullPath (${controller.runtimeType}). '
+            'Register `jsonCodec(${entry.bodyType}.fromJson)` on your Module '
+            'or SerinusApplication, or pass an explicit `body:` decoder.',
+          );
+        }
         final versions = route.versions ?? controller.versions;
 
         final mergedMetadata =
@@ -128,7 +147,20 @@ RouteCompilationResult compileApplicationRoutes({
           ...mod.exceptionFilters,
           ...globalExceptionFilters,
         ];
-        final routeMiddlewares = route.collectInnerMiddlewares();
+        final routeMiddlewares = route.collectInnerMiddlewares(
+          separateOnResponse: true,
+        );
+        final routeResponseHooks = collectResponseHookMiddlewares(route.hooks);
+        final responseHooks =
+            (modResponseHooks.isEmpty &&
+                ctrlResponseHooks.isEmpty &&
+                routeResponseHooks.isEmpty)
+            ? const <MiddlewareFn>[]
+            : <MiddlewareFn>[
+                ...modResponseHooks,
+                ...ctrlResponseHooks,
+                ...routeResponseHooks,
+              ];
         final openApi = _mergeControllerTags(controller.tags, route.openApi);
 
         for (final method in route.effectiveMethods) {
@@ -169,18 +201,20 @@ RouteCompilationResult compileApplicationRoutes({
                 ];
 
           final compiledPipeline = compileRoutePipeline(
-            handler: entry.resolveHandler(interceptors),
+            handler: entry.resolveHandler(interceptors, codecs: codecs),
             outerMiddlewares: outerGlobal,
+            responseMiddlewares: responseHooks,
             innerMiddlewares: innerChain,
             exceptionFilters: filters,
+            onUnhandledError: onUnhandledError,
           );
 
-          final mountedPaths = router.add(
+          final mountedPaths = router.addMapped(
             method,
             rawFullPath,
-            CompiledRoute(
+            (mountedPath) => CompiledRoute(
               moduleScope: scope,
-              routePattern: rawFullPath,
+              routePattern: mountedPath,
               metadata: mergedMetadata,
               pipeline: compiledPipeline,
             ),

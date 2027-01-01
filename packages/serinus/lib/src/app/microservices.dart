@@ -614,11 +614,23 @@ final class MicroserviceApplication {
     if (_transports.isNotEmpty) {
       logger.info('Starting microservices');
     }
-    for (final transport in _transports) {
-      await transport.start(_dispatcher!);
-      logger.info('Microservice transport "${transport.name}" started');
+    final started = <TransportAdapter>[];
+    try {
+      for (final transport in _transports) {
+        await transport.start(_dispatcher!);
+        started.add(transport);
+        logger.info('Microservice transport "${transport.name}" started');
+      }
+      await _container.notifyReady();
+    } catch (_) {
+      _running = false;
+      for (final transport in started.reversed) {
+        try {
+          await transport.close();
+        } catch (_) {}
+      }
+      rethrow;
     }
-    await _container.notifyReady();
   }
 
   void enableShutdownHooks({void Function(int exitCode)? onShutdownComplete}) {
@@ -637,14 +649,31 @@ final class MicroserviceApplication {
 
     logger.info('Shutting down microservices');
 
-    for (final dispose in _shutdownDisposers) {
-      await dispose();
+    Object? firstError;
+    StackTrace? firstStack;
+
+    Future<void> runPhase(FutureOr<void> Function() phase) async {
+      try {
+        await phase();
+      } catch (e, st) {
+        firstError ??= e;
+        firstStack ??= st;
+      }
     }
+
+    final disposers = List<Future<void> Function()>.of(_shutdownDisposers);
     _shutdownDisposers.clear();
+    for (final dispose in disposers) {
+      await runPhase(dispose);
+    }
 
     for (final transport in _transports) {
-      await transport.close();
+      await runPhase(transport.close);
     }
-    await _container.dispose();
+    await runPhase(_container.dispose);
+
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError!, firstStack!);
+    }
   }
 }

@@ -15,7 +15,7 @@ class _MockProgress extends Mock implements Progress {}
 class _MockPubUpdater extends Mock implements PubUpdater {}
 
 void main() {
-  const latestVersion = '0.0.0';
+  const latestVersion = '99.0.0';
 
   group('update', () {
     late PubUpdater pubUpdater;
@@ -173,6 +173,27 @@ void main() {
           () => logger.info('CLI is already at the latest version.'),
         ).called(1);
         verifyNever(() => logger.progress('Updating to $latestVersion'));
+        verifyNever(
+          () => pubUpdater.update(
+            packageName: any(named: 'packageName'),
+            versionConstraint: any(named: 'versionConstraint'),
+          ),
+        );
+      },
+    );
+
+    test(
+      'does not downgrade pre-release v3 users to older v2 stable',
+      () async {
+        when(
+          () => pubUpdater.getLatestVersion(any()),
+        ).thenAnswer((_) async => '2.1.6');
+        when(() => logger.progress(any())).thenReturn(_MockProgress());
+        final result = await commandRunner.run(['update']);
+        expect(result, equals(ExitCode.success.code));
+        verify(
+          () => logger.info('CLI is already at the latest version.'),
+        ).called(1);
         verifyNever(
           () => pubUpdater.update(
             packageName: any(named: 'packageName'),

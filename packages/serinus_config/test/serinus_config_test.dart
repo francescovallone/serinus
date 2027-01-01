@@ -294,6 +294,84 @@ EXACT_PORT=\${db.port}
       );
       expect(jsonWins.get<String>('db.host'), 'new-host');
       expect(jsonWins.get<String>('DSN'), 'postgres://new-host/default_db');
+
+      // 5) 3-source mixed JSON -> dotted -> JSON preserves strict source order
+      final threeSource = await Config.load(
+        sources: const [
+          JsonStringSource('{"db": {"host": "s1"}}'),
+          DotEnvStringSource('db.host=s2'),
+          JsonStringSource('{"db": {"host": "s3"}}'),
+        ],
+        useSectionKeys: true,
+      );
+      expect(threeSource.get<String>('db.host'), 's3');
+
+      // 6) .env supports quoted inline comments and multiline quoted values
+      const envContent = '''
+QUOTED="hello # world" # trailing comment
+SINGLE='abc # def' # another comment
+PEM="-----BEGIN KEY-----
+MIIE==
+-----END KEY-----"
+''';
+      final parsedEnv = const DotEnvParser().parseString(envContent);
+      expect(parsedEnv['QUOTED'], 'hello # world');
+      expect(parsedEnv['SINGLE'], 'abc # def');
+      expect(
+        parsedEnv['PEM'],
+        '-----BEGIN KEY-----\nMIIE==\n-----END KEY-----',
+      );
+
+      // 7) ConfigField.secret redaction, duration, list, \${...} escaping, coerceValues: false
+      final escapedCfg = await Config.load(
+        sources: const [
+          MemoryConfigSource({
+            'NAME': 'world',
+            'LITERAL': r'hello \${NAME} and ${NAME}',
+          }),
+        ],
+        useInterpolation: true,
+      );
+      expect(escapedCfg.get<String>('LITERAL'), r'hello ${NAME} and world');
+
+      final rawEnv = const DotEnvParser(coerceValues: false).parseString(
+        'PIN=123456\nFLAG=true\n',
+      );
+      expect(rawEnv['PIN'], '123456');
+      expect(rawEnv['FLAG'], 'true');
+
+      final richSchema = ConfigSchema<
+        ({String secret, Duration timeout, List<String> origins})
+      >(
+        fields: [
+          ConfigField.secret('API_SECRET', minLength: 10),
+          ConfigField.duration('TIMEOUT', min: const Duration(seconds: 1)),
+          ConfigField.list<String>('ORIGINS', minLength: 1),
+        ],
+        build: (v) => (
+          secret: v.require<String>('API_SECRET'),
+          timeout: v.require<Duration>('TIMEOUT'),
+          origins: v.require<List<String>>('ORIGINS'),
+        ),
+      );
+      final ok = richSchema.parse({
+        'API_SECRET': 'super-secret-value',
+        'TIMEOUT': '1m30s',
+        'ORIGINS': 'https://a.com, https://b.com ',
+      });
+      expect(ok.timeout, const Duration(seconds: 90));
+      expect(ok.origins, ['https://a.com', 'https://b.com']);
+
+      try {
+        richSchema.parse({
+          'API_SECRET': 'short9',
+          'TIMEOUT': '2s',
+          'ORIGINS': 'a',
+        });
+        fail('Expected ConfigValidationException');
+      } on ConfigValidationException catch (e) {
+        expect(e.message, isNot(contains('short9')));
+      }
     });
   });
 }

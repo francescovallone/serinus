@@ -27,11 +27,13 @@ final class ContractTransportRequest {
 final class ContractTransportResponse {
   final int status;
   final Map<String, String> headers;
+  final Map<String, List<String>>? headersAll;
   final Uint8List bodyBytes;
 
   const ContractTransportResponse({
     required this.status,
     required this.headers,
+    this.headersAll,
     required this.bodyBytes,
   });
 
@@ -44,6 +46,23 @@ final class ContractTransportResponse {
       if (entry.key.toLowerCase() == lower) return entry.value;
     }
     return null;
+  }
+
+  /// Returns all values for multi-value headers (such as `Set-Cookie`) without
+  /// comma-joining corruption.
+  List<String> headerValues(String name) {
+    final all = headersAll;
+    if (all != null) {
+      final direct = all[name];
+      if (direct != null) return direct;
+      final lower = name.toLowerCase();
+      for (final entry in all.entries) {
+        if (entry.key.toLowerCase() == lower) return entry.value;
+      }
+      return const [];
+    }
+    final single = header(name);
+    return single == null ? const [] : [single];
   }
 }
 

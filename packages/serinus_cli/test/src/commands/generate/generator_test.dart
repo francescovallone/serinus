@@ -79,6 +79,57 @@ void main() {
       expect(providerContent, contains('class SampleProvider'));
       expect(providerContent, isNot(contains('extends Provider')));
     });
+
+    test('patches final Module with comments/braces and super() lists via AST', () async {
+      final entrypoint = File(path.join(tempDir.path, 'lib', 'app_module.dart'));
+      await entrypoint.create(recursive: true);
+      await entrypoint.writeAsString('''
+import 'package:serinus/serinus.dart';
+
+// Note: braces in comments { } must not confuse AST patching.
+final class AppModule extends Module {
+  AppModule() : super(imports: [], controllers: [], providers: []);
+}
+''');
+
+      final gen = Generator(
+        outputDirectory: Directory(path.join(tempDir.path, 'lib')),
+        entrypointFile: entrypoint,
+        itemName: ReCase('orders'),
+        analyzer: SerinusAnalyzer(),
+      );
+
+      final result = await gen.generateController(
+        const GeneratedElement(
+          type: ElementType.controller,
+          name: 'OrdersController.new',
+        ),
+      );
+      expect(result.generated, isTrue);
+
+      final patched = await entrypoint.readAsString();
+      expect(patched, contains("import 'orders/orders_controller.dart';"));
+      expect(
+        patched,
+        matches(RegExp(r'controllers:\s*\[\s*OrdersController\.new,?\s*\]')),
+      );
+
+      // Re-running patch with same element is idempotent (no duplicate entry).
+      final idempotent = SerinusAnalyzer().patchModuleSource(
+        patched,
+        const [
+          GeneratedElement(
+            type: ElementType.controller,
+            name: 'OrdersController.new',
+          ),
+        ],
+        importUri: 'orders/orders_controller.dart',
+      );
+      expect(
+        RegExp(r'OrdersController\.new').allMatches(idempotent!).length,
+        1,
+      );
+    });
   });
 
   group('BuildCommand targets', () {
@@ -92,8 +143,12 @@ void main() {
         'dist/my_app.js',
       );
       expect(
-        BuildCommand.defaultOutputPath('my_app', 'exe'),
+        BuildCommand.defaultOutputPath('my_app', 'exe', isWindows: false),
         'dist/my_app',
+      );
+      expect(
+        BuildCommand.defaultOutputPath('my_app', 'exe', isWindows: true),
+        'dist/my_app.exe',
       );
       expect(
         BuildCommand.buildCompileArgs(

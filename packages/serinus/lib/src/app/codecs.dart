@@ -36,7 +36,7 @@ final class JsonCodec<T extends Object> implements ModelCodec {
   FutureOr<T> decode(Map<String, Object?> json) {
     final decoder = fromJson;
     if (decoder == null) {
-      throw BadRequestException('No JSON decoder registered for $T');
+      throw StateError('No JSON decoder registered for $T');
     }
     final T value;
     try {
@@ -44,7 +44,7 @@ final class JsonCodec<T extends Object> implements ModelCodec {
     } on HttpException {
       rethrow;
     } catch (e) {
-      throw BadRequestException('Invalid $T payload: $e', e);
+      throw BadRequestException('Invalid request body payload', e);
     }
     final v = validate;
     if (v != null) {
@@ -55,6 +55,9 @@ final class JsonCodec<T extends Object> implements ModelCodec {
     }
     return value;
   }
+
+  /// Whether this codec provides a [toJson] encoder.
+  bool get hasEncoder => toJson != null;
 
   /// Encodes [value] to a JSON map if [toJson] was provided.
   Map<String, Object?>? encode(Object value) {
@@ -88,7 +91,7 @@ final class ValueCodec<T extends Object> implements ModelCodec {
     } on HttpException {
       rethrow;
     } catch (e) {
-      throw BadRequestException('Invalid $source "$name" for type $T: $e', e);
+      throw BadRequestException('Invalid $source "$name"', e);
     }
   }
 }
@@ -127,6 +130,10 @@ final class CodecRegistry {
   final Map<Type, JsonCodec<Object>> _jsonByNullableType = {};
   final Map<Type, ValueCodec<Object>> _valueByType = {};
   final Map<Type, ValueCodec<Object>> _valueByNullableType = {};
+  bool _hasJsonEncoders = false;
+
+  /// Whether at least one registered [JsonCodec] provides a `toJson` encoder.
+  bool get hasJsonEncoders => _hasJsonEncoders;
 
   CodecRegistry([Iterable<ModelCodec> initial = const [], this.jsonCodec]) {
     registerAll(initial);
@@ -138,6 +145,7 @@ final class CodecRegistry {
       case JsonCodec<Object>():
         _jsonByType[codec.type] = codec;
         _jsonByNullableType[codec.nullableType] = codec;
+        if (codec.hasEncoder) _hasJsonEncoders = true;
       case ValueCodec<Object>():
         _valueByType[codec.type] = codec;
         _valueByNullableType[codec.nullableType] = codec;
@@ -161,6 +169,38 @@ final class CodecRegistry {
   Map<String, Object?>? tryEncode(Object value) {
     final codec = _jsonByType[value.runtimeType];
     return codec?.encode(value);
+  }
+
+  /// Recursively encodes nested DTOs inside [List]s, [Iterable]s, and [Map]s
+  /// using registered `toJson` codecs (and [JsonEncodable] values).
+  Object? encodeNested(Object? value, [int depth = 0]) {
+    if (value == null ||
+        value is String ||
+        value is num ||
+        value is bool ||
+        depth > 64) {
+      return value;
+    }
+    if (value is List) {
+      return [for (final item in value) encodeNested(item, depth + 1)];
+    }
+    if (value is Map) {
+      return {
+        for (final entry in value.entries)
+          entry.key: encodeNested(entry.value, depth + 1),
+      };
+    }
+    if (value is JsonEncodable) {
+      return encodeNested(value.toJson(), depth + 1);
+    }
+    final encoded = tryEncode(value);
+    if (encoded != null) {
+      return encodeNested(encoded, depth + 1);
+    }
+    if (value is Iterable) {
+      return [for (final item in value) encodeNested(item, depth + 1)];
+    }
+    return value;
   }
 
   /// Decodes a string route/query parameter [raw] into reified [T] using
@@ -261,12 +301,40 @@ final class CodecRegistry {
     );
   }
 
-  /// Compiles a monomorphic body decoder for reified [TBody] once at route
-  /// registration time, avoiding per-request `Type` comparisons and extra
-  /// `async` frames.
+  /// Returns `true` when automatic decoding for [TBody] requires a custom
+  /// [JsonCodec] registered in [CodecRegistry] (as opposed to built-in raw,
+  /// text, multipart, or untyped JSON map/list types).
+  static bool requiresJsonCodec<TBody>() {
+    if (TBody == Uint8List ||
+        TBody == _typeOf<Uint8List?>() ||
+        TBody == String ||
+        TBody == _typeOf<String?>() ||
+        TBody == MultipartFormData ||
+        TBody == _typeOf<MultipartFormData?>() ||
+        TBody == _typeOf<Map<String, Object?>>() ||
+        TBody == _typeOf<Map<String, Object?>?>() ||
+        TBody == _typeOf<Map<String, dynamic>>() ||
+        TBody == _typeOf<Map<String, dynamic>?>() ||
+        TBody == _typeOf<List<Object?>>() ||
+        TBody == _typeOf<List<Object?>?>() ||
+        TBody == _typeOf<List<dynamic>>() ||
+        TBody == _typeOf<List<dynamic>?>()) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Compiles a monomorphic body decoder for reified [TBody].
+  ///
+  /// When [codecs] is provided (at application bootstrap inside
+  /// `compileApplicationRoutes`), any custom `JsonCodec<TBody>` and custom
+  /// UTF-8 `jsonCodec` are resolved ONCE up front so runtime requests perform
+  /// zero `CodecRegistry` map lookups and missing codecs fail fast at
+  /// `app.initialize()`.
   static Future<TBody> Function(RequestContext<Object?> ctx)
-  compileBodyDecoder<TBody>({int? maxBytes}) {
+  compileBodyDecoder<TBody>({int? maxBytes, CodecRegistry? codecs}) {
     final isNullable = null is TBody;
+    final boundJsonCodec = codecs?.jsonCodec;
 
     if (TBody == Uint8List || TBody == _typeOf<Uint8List?>()) {
       return (ctx) => ctx.request.body
@@ -311,7 +379,7 @@ final class CodecRegistry {
               if (bytes.isEmpty && isNullable) return null as TBody;
               final parsed = rawReqBody.decodeJsonBytes(
                 bytes,
-                codec: ctx.codecs.jsonCodec,
+                codec: codecs != null ? boundJsonCodec : ctx.codecs.jsonCodec,
               );
               if (parsed == null && isNullable) return null as TBody;
               if (parsed is! Map<String, Object?>) {
@@ -336,7 +404,7 @@ final class CodecRegistry {
               if (bytes.isEmpty && isNullable) return null as TBody;
               final parsed = rawReqBody.decodeJsonBytes(
                 bytes,
-                codec: ctx.codecs.jsonCodec,
+                codec: codecs != null ? boundJsonCodec : ctx.codecs.jsonCodec,
               );
               if (parsed == null && isNullable) return null as TBody;
               if (parsed is! List<Object?>) {
@@ -345,6 +413,40 @@ final class CodecRegistry {
                 );
               }
               return parsed as TBody;
+            });
+      };
+    }
+
+    if (codecs != null) {
+      final codec = codecs.lookupJson(TBody);
+      if (codec == null) {
+        throw StateError(
+          'No codec registered for request body type "$TBody". '
+          'Register `jsonCodec($TBody.fromJson)` on your Module/Application, '
+          'or pass an explicit `body:` decoder on the route.',
+        );
+      }
+      return (ctx) {
+        final rawReqBody = ctx.request.body;
+        return rawReqBody
+            .bytes(limit: resolveEffectiveMaxBodyBytes(ctx, maxBytes))
+            .then<TBody>((bytes) {
+              if (bytes.isEmpty && isNullable) return null as TBody;
+              final parsed = rawReqBody.decodeJsonBytes(
+                bytes,
+                codec: boundJsonCodec,
+              );
+              if (parsed == null && isNullable) return null as TBody;
+              if (parsed is! Map<String, Object?>) {
+                throw BadRequestException(
+                  'Expected a JSON object for $TBody request body',
+                );
+              }
+              final decoded = codec.decode(parsed);
+              if (decoded is Future<Object>) {
+                return decoded.then((v) => v as TBody);
+              }
+              return decoded as TBody;
             });
       };
     }

@@ -83,13 +83,16 @@ Response encodeHandlerResult(
   } else if (result == null) {
     response = Response.noContent();
   } else if (result is Map || result is List) {
-    response = Response.json(result, status: defaultStatus, codec: jsonCodec);
+    final payload = codecs != null && codecs.hasJsonEncoders
+        ? codecs.encodeNested(result)
+        : result;
+    response = Response.json(payload, status: defaultStatus, codec: jsonCodec);
   } else if (result is JsonEncodable) {
-    response = Response.json(
-      result.toJson(),
-      status: defaultStatus,
-      codec: jsonCodec,
-    );
+    final raw = result.toJson();
+    final payload = codecs != null && codecs.hasJsonEncoders
+        ? codecs.encodeNested(raw)
+        : raw;
+    response = Response.json(payload, status: defaultStatus, codec: jsonCodec);
   } else if (result is String) {
     response = Response.text(result, status: defaultStatus);
   } else if (result is Uint8List) {
@@ -97,11 +100,10 @@ Response encodeHandlerResult(
   } else if (result is num || result is bool) {
     response = Response.text('$result', status: defaultStatus);
   } else if (result is Iterable) {
-    response = Response.json(
-      result.toList(),
-      status: defaultStatus,
-      codec: jsonCodec,
-    );
+    final payload = codecs != null && codecs.hasJsonEncoders
+        ? codecs.encodeNested(result)
+        : result.toList();
+    response = Response.json(payload, status: defaultStatus, codec: jsonCodec);
   } else {
     final encoded = codecs?.tryEncode(result);
     response = Response.json(
@@ -127,8 +129,11 @@ FutureOr<Response> encodeHandlerResultForRequest(
   RequestContext<Object?>? context,
 }) {
   if (result is Map || result is List) {
+    final payload = codecs != null && codecs.hasJsonEncoders
+        ? codecs.encodeNested(result)
+        : result;
     final res = Response.json(
-      result,
+      payload,
       status: defaultStatus,
       codec: codecs?.jsonCodec,
     );
@@ -224,6 +229,10 @@ mixin ScopedContextMixin {
 
   /// Synchronously resolves a dependency by typed [InjectionKey] / [Token].
   T readKey<T>(InjectionKey<T> key) {
+    final existing = existingScopeForDispose;
+    if (existing != null && existing.hasLocal(key)) {
+      return existing.getLocal<T>(key);
+    }
     final scope = _requireModuleScope();
     final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
     if (hit) return value as T;
@@ -235,6 +244,10 @@ mixin ScopedContextMixin {
 
   /// Synchronously resolves [key], returning `null` if not visible in scope.
   T? tryReadKey<T>(InjectionKey<T> key) {
+    final existing = existingScopeForDispose;
+    if (existing != null && existing.hasLocal(key)) {
+      return existing.getLocal<T>(key);
+    }
     final scope = moduleScope;
     if (scope == null) return null;
     final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
@@ -251,6 +264,10 @@ mixin ScopedContextMixin {
 
   /// Asynchronously resolves a dependency by typed [InjectionKey] / [Token].
   Future<T> readKeyAsync<T>(InjectionKey<T> key) {
+    final existing = existingScopeForDispose;
+    if (existing != null && existing.hasLocal(key)) {
+      return Future<T>.value(existing.getLocal<T>(key));
+    }
     final scope = _requireModuleScope();
     final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
     if (hit) return Future<T>.value(value as T);
@@ -263,6 +280,10 @@ mixin ScopedContextMixin {
 
   /// Asynchronously resolves [key], returning `null` if not visible in scope.
   Future<T?> tryReadKeyAsync<T>(InjectionKey<T> key) {
+    final existing = existingScopeForDispose;
+    if (existing != null && existing.hasLocal(key)) {
+      return Future<T?>.value(existing.getLocal<T>(key));
+    }
     final scope = moduleScope;
     if (scope == null) return Future<T?>.value();
     final (hit, value) = scope.tryReadInitializedSingleton<T>(key);
@@ -335,10 +356,12 @@ mixin ScopedContextMixin {
   );
 
   /// Disposes any request-scoped and disposable transient providers
-  /// instantiated during this context's lifetime.
+  /// instantiated during this context's lifetime (always marking the scope
+  /// disposed so in-flight async scoped/transient providers are disposed on
+  /// completion too).
   FutureOr<void> dispose() {
     final scope = existingScopeForDispose;
-    if (scope == null || !scope.hasInstances) return null;
+    if (scope == null) return null;
     return scope.dispose();
   }
 }

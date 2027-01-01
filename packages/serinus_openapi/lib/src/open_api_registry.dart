@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:openapi_types/openapi_types.dart';
 import 'package:serinus/serinus.dart';
 
@@ -10,6 +13,7 @@ import 'open_api_platform_stub.dart'
 import 'path_template.dart';
 import 'render/open_api_render_factory.dart';
 import 'render/swagger_ui.dart';
+import 'static_analysis.dart';
 
 /// Generates, caches, and serves the OpenAPI specification and UI HTML for a
 /// Serinus v3 application.
@@ -18,6 +22,9 @@ import 'render/swagger_ui.dart';
 /// the HTML UI [Response] and raw JSON/YAML spec [Response] so runtime HTTP
 /// requests do zero disk I/O and zero per-request serialization.
 class OpenApiRegistry with OnApplicationBootstrap {
+  /// Default `Cache-Control` header applied to OpenAPI UI and spec responses.
+  static const String defaultCacheControl = 'public, max-age=0, must-revalidate';
+
   /// The owning [SerinusApplication] (optional when generating purely from
   /// standalone [contracts]).
   final SerinusApplication? app;
@@ -40,7 +47,14 @@ class OpenApiRegistry with OnApplicationBootstrap {
 
   /// Whether to run static `package:analyzer` AST enrichment in addition to
   /// fast runtime v3 + contract introspection.
+  ///
+  /// Requires supplying [staticAnalyzer] (e.g. `const DartOpenApiStaticAnalyzer()`
+  /// from `package:serinus_openapi_analyzer`).
   final bool analyze;
+
+  /// Optional static AST analyzer implementation from
+  /// `package:serinus_openapi_analyzer`.
+  final OpenApiStaticAnalyzer? staticAnalyzer;
 
   /// Output serialization format (`yaml` or `json`).
   final OpenApiParseType parseType;
@@ -63,11 +77,23 @@ class OpenApiRegistry with OnApplicationBootstrap {
   /// document alongside (or instead of) mounted application routes.
   final List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts;
 
+  /// When `false`, skips spec generation during bootstrap.
+  final bool enabled;
+
+  /// `Cache-Control` header applied to served OpenAPI responses.
+  final String cacheControl;
+
   OpenAPIDocument<Map<String, dynamic>>? _generatedDocument;
   String? _specContent;
   String? _content;
   Response? _htmlResponse;
   Response? _rawSpecResponse;
+  Response? _jsonSpecResponse;
+  Response? _yamlSpecResponse;
+  ETag? _htmlETag;
+  ETag? _rawSpecETag;
+  ETag? _jsonSpecETag;
+  ETag? _yamlSpecETag;
 
   /// The generated [OpenAPIDocument] (available after [onApplicationBootstrap]).
   OpenAPIDocument<Map<String, dynamic>> get generatedDocument {
@@ -114,6 +140,52 @@ class OpenApiRegistry with OnApplicationBootstrap {
     return res;
   }
 
+  /// Pre-encoded OpenAPI JSON spec [Response] (with `ETag` & `Cache-Control`).
+  Response get jsonSpecResponse {
+    final res = _jsonSpecResponse;
+    if (res == null) {
+      throw StateError('OpenApiRegistry has not been bootstrapped yet.');
+    }
+    return res;
+  }
+
+  /// Pre-encoded OpenAPI YAML spec [Response] (with `ETag` & `Cache-Control`).
+  Response get yamlSpecResponse {
+    final res = _yamlSpecResponse;
+    if (res == null) {
+      throw StateError('OpenApiRegistry has not been bootstrapped yet.');
+    }
+    return res;
+  }
+
+  /// Serves the HTML UI response honoring `If-None-Match` (`304 Not Modified`).
+  Response serveHtml(Request request) =>
+      _serveConditional(request, htmlResponse, _htmlETag);
+
+  /// Serves the configured default raw spec honoring `If-None-Match`.
+  Response serveRawSpec(Request request) =>
+      _serveConditional(request, rawSpecResponse, _rawSpecETag);
+
+  /// Serves the JSON spec honoring `If-None-Match`.
+  Response serveJsonSpec(Request request) =>
+      _serveConditional(request, jsonSpecResponse, _jsonSpecETag);
+
+  /// Serves the YAML spec honoring `If-None-Match`.
+  Response serveYamlSpec(Request request) =>
+      _serveConditional(request, yamlSpecResponse, _yamlSpecETag);
+
+  Response _serveConditional(Request request, Response cached, ETag? etag) {
+    if (etag != null &&
+        request.evaluateConditional(etag: etag) ==
+            PreconditionResult.notModified) {
+      return Response.notModified(
+        etag: etag,
+        headers: Headers.from({HeaderNames.cacheControl: cacheControl}),
+      );
+    }
+    return cached;
+  }
+
   /// Resolved output spec file path, or `null` when running purely in memory.
   String? get resolvedSpecFilePath {
     final raw = specFileSavePath;
@@ -139,29 +211,50 @@ class OpenApiRegistry with OnApplicationBootstrap {
     this.specFileSavePath,
     this.options = const SwaggerUIOptions(),
     this.analyze = false,
+    this.staticAnalyzer,
     this.parseType = OpenApiParseType.yaml,
     this.optimizedAnalysis = false,
     this.reuseExistingSpecFile = false,
     this.includeGeneratedFiles = false,
     this.includePaths = const [],
     this.contracts = const [],
+    this.enabled = true,
+    this.cacheControl = defaultCacheControl,
   });
+
+  bool _isYamlFilePath(String? filePath) {
+    if (filePath != null) {
+      final lower = filePath.toLowerCase();
+      if (lower.endsWith('.json')) return false;
+      if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return true;
+    }
+    return parseType == OpenApiParseType.yaml;
+  }
 
   @override
   Future<void> onApplicationBootstrap() async {
+    if (!enabled) return;
     final specUrl = _computeRawSpecUrl();
     final targetPath = resolvedSpecFilePath;
     final parser = OpenApiParser();
+    final fileIsYaml = _isYamlFilePath(targetPath);
 
     if (!analyze && reuseExistingSpecFile && targetPath != null) {
       final rawText = await platform.readExistingSpecFile(targetPath);
       if (rawText != null) {
-        final parsedDoc = parseType == OpenApiParseType.yaml
+        final parsedDoc = fileIsYaml
             ? parser.parseFromYaml(rawText)
             : parser.parseFromJson(rawText);
+        final jsonText = fileIsYaml
+            ? parser.stringify(parsedDoc, toYaml: false)
+            : rawText;
+        final yamlText = fileIsYaml
+            ? rawText
+            : parser.stringify(parsedDoc, toYaml: true);
         _cacheOutputs(
           doc: parsedDoc,
-          specText: rawText,
+          jsonText: jsonText,
+          yamlText: yamlText,
           specUrl: specUrl,
         );
         return;
@@ -174,7 +267,16 @@ class OpenApiRegistry with OnApplicationBootstrap {
         const {};
 
     if (analyze) {
-      final analysis = await platform.runStaticAnalysis(
+      final runner = staticAnalyzer;
+      if (runner == null) {
+        throw UnsupportedError(
+          'Static AST analysis (analyze: true) moved to package:serinus_openapi_analyzer '
+          'so runtime apps do not depend on package:analyzer. Pass '
+          '`staticAnalyzer: const DartOpenApiStaticAnalyzer()` or use '
+          '`analyze: false` with runtime routes / serinus_contract Endpoints.',
+        );
+      }
+      final analysis = await runner.analyze(
         version: version,
         includeGeneratedFiles: includeGeneratedFiles,
         includePaths: includePaths,
@@ -198,38 +300,68 @@ class OpenApiRegistry with OnApplicationBootstrap {
       extraComponentSchemasV3: componentSchemasV3,
     );
 
-    final specText = parser.stringify(
-      generated,
-      toYaml: parseType == OpenApiParseType.yaml,
-    );
+    final jsonText = parser.stringify(generated, toYaml: false);
+    final yamlText = parser.stringify(generated, toYaml: true);
 
     _cacheOutputs(
       doc: generated,
-      specText: specText,
+      jsonText: jsonText,
+      yamlText: yamlText,
       specUrl: specUrl,
     );
 
     if (targetPath != null) {
-      await platform.writeSpecFile(targetPath, specText);
+      await platform.writeSpecFile(
+        targetPath,
+        fileIsYaml ? yamlText : jsonText,
+      );
     }
   }
 
   void _cacheOutputs({
     required OpenAPIDocument<Map<String, dynamic>> doc,
-    required String specText,
+    required String jsonText,
+    required String yamlText,
     required String specUrl,
   }) {
     final renderer = getRenderer(options);
     final html = renderer.render(doc, specUrl);
-    final rawMediaType = parseType == OpenApiParseType.json
-        ? MediaType.json
-        : MediaType.yaml;
+    final htmlBytes = Uint8List.fromList(utf8.encode(html));
+    final jsonBytes = Uint8List.fromList(utf8.encode(jsonText));
+    final yamlBytes = Uint8List.fromList(utf8.encode(yamlText));
+
+    final htmlETag = ETag.fromBytes(htmlBytes, weak: false);
+    final jsonETag = ETag.fromBytes(jsonBytes, weak: false);
+    final yamlETag = ETag.fromBytes(yamlBytes, weak: false);
+
+    Response buildCached(Uint8List bytes, MediaType ct, ETag etag) => Response(
+      status: StatusCode.ok,
+      headers: Headers.from({
+        HeaderNames.contentType: ct.toHeaderValue(),
+        HeaderNames.etag: etag.toHeaderValue(),
+        HeaderNames.cacheControl: cacheControl,
+      }),
+      body: BytesBody(bytes),
+    );
 
     _generatedDocument = doc;
-    _specContent = specText;
     _content = html;
-    _htmlResponse = Response.html(html);
-    _rawSpecResponse = Response.text(specText, contentType: rawMediaType);
+    _htmlETag = htmlETag;
+    _jsonSpecETag = jsonETag;
+    _yamlSpecETag = yamlETag;
+    _htmlResponse = buildCached(htmlBytes, MediaType.textHtml, htmlETag);
+    _jsonSpecResponse = buildCached(jsonBytes, MediaType.json, jsonETag);
+    _yamlSpecResponse = buildCached(yamlBytes, MediaType.yaml, yamlETag);
+
+    if (parseType == OpenApiParseType.json) {
+      _specContent = jsonText;
+      _rawSpecResponse = _jsonSpecResponse;
+      _rawSpecETag = jsonETag;
+    } else {
+      _specContent = yamlText;
+      _rawSpecResponse = _yamlSpecResponse;
+      _rawSpecETag = yamlETag;
+    }
   }
 
   String _computeRawSpecUrl() {

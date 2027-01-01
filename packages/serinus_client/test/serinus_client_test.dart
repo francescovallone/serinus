@@ -174,5 +174,40 @@ void main() {
       expect(data['echo'], 'hello-serinus');
       expect(data['path'], '/echo');
     });
+
+    test('SerinusClient preserves status/rawBody on decode failure and merges headers case-insensitively', () async {
+      final capturedHeaders = <Map<String, String>>[];
+      final transport = _FakeTransport((req) async {
+        capturedHeaders.add(req.headers);
+        return ContractTransportResponse(
+          status: 200,
+          headers: const {'content-type': 'application/json'},
+          bodyBytes: Uint8List.fromList(utf8.encode('{not-valid-json')),
+        );
+      });
+      final client = SerinusClient(
+        baseUrl: 'https://api.example.com',
+        transport: transport,
+        defaultHeaders: const {'Authorization': 'Bearer old'},
+      );
+
+      final ep = Endpoint.get<void, void, Map<String, Object?>, ContractProblem>(
+        '/broken',
+        response: PayloadCodec.jsonAny(
+          encode: (v) => v,
+          decode: (v) => v as Map<String, Object?>,
+        ),
+      );
+      final res = await client.call(
+        ep,
+        headers: const {'authorization': 'Bearer new'},
+      );
+      expect(res, isA<ApiFailure<Map<String, Object?>, ContractProblem>>());
+      final failure = res as ApiFailure<Map<String, Object?>, ContractProblem>;
+      expect(failure.status, 200);
+      expect(failure.rawBody, '{not-valid-json');
+      expect(capturedHeaders.single.keys.where((k) => k.toLowerCase() == 'authorization'), hasLength(1));
+      expect(capturedHeaders.single['authorization'], 'Bearer new');
+    });
   });
 }

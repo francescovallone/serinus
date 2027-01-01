@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0.0-dev.1
+
+- refactor: replaced regex/brace module patching in `serinus generate` (`SerinusAnalyzer.patchModuleSource`) with a lightweight `parseString` AST pass (`package:analyzer`) supporting `final class`, `super(...)` list literals, and exact AST offsets without `AnalysisContextCollection`, and extracted a testable `DevServerSupervisor` out of `RunCommand` with debounced restart coalescing and Windows/POSIX process teardown.
+- feat: added `--dry-run` preview mode to `serinus generate` and `serinus agents`, and defaulted `serinus build --target exe` output to `.exe` on Windows.
+- fix: kept `SIGINT`/`SIGTERM` handlers active across `--dev` hot-reloads in `serinus run`, awaited `process.exitCode` in non-dev mode, debounced file-watcher restarts while ignoring build/tool directories, and fixed Windows `taskkill` fallback.
+- fix: fixed `serinus generate` `--name` option parsing and Dart identifier validation, updated `serinus agents` to preserve existing `AGENTS.md`/`CLAUDE.md` content outside markers with valid doc URLs and reused HTTP client, and escaped filenames while skipping `outputFile` in `serinus build --embed-static`.
+- fix: switched CLI update checks (`SerinusCliCommandRunner` and `UpdateCommand`) to semver comparison (`isNewerVersion`) with a 2s timeout so v3 pre-release users are not downgraded to v2; switched `serinus generate models` to `dart run build_runner build -d` with drained stdout/stderr, non-zero exit handling, non-mutating keyword lists, and deduplicated model discovery; validated `serinus deploy` `--port`/`--output`/entrypoint inputs, fixed Dockerfile layer caching, and removed dead `extensions.dart` and `dockerFileFromRepository`.
+- perf: downloaded documentation in bounded concurrent batches (6 at a time) in `serinus agents`, and skipped update network checks in `CI=true` environments.
+- fix: returned non-zero exit code on existing target directories, prompted before starting spinners, closed `HttpClient` with timeouts, and rejected Dart reserved words as package names in `serinus create`; fixed multi-word PascalCase names, subfolder paths, relative imports, missing list commas, and `AnalysisContextCollection.dispose()` in `serinus generate`; preserved missing `entrypoint` as `null` in `Config.fromYaml`.
+
 ## 2.1.6
 
 - chore: update dependencies.

@@ -12,11 +12,13 @@ import 'trace_propagation.dart';
 /// automatic W3C `traceparent`/`tracestate`/`baggage` propagation.
 final class HttpRpcController extends Controller {
   final MicroserviceDispatcher Function() _resolveDispatcher;
+  final bool exposeErrorDetails;
 
   HttpRpcController({
     String path = '/rpc',
     MicroserviceDispatcher? dispatcher,
     SerinusApplication? app,
+    this.exposeErrorDetails = false,
   }) : _resolveDispatcher =
            dispatcher != null
                ? (() => dispatcher)
@@ -30,28 +32,80 @@ final class HttpRpcController extends Controller {
     post<Map<String, Object?>, Response>('/event', _handleEvent);
   }
 
+  static void _validateCommonFields(
+    Map<String, Object?> body, {
+    required bool requireId,
+  }) {
+    final pattern = body['pattern'];
+    if (pattern is! String || pattern.isEmpty) {
+      throw const BadRequestException(
+        'Expected JSON packet with non-empty string "pattern".',
+      );
+    }
+    if (requireId) {
+      final id = body['id'];
+      if (id is! String || id.isEmpty) {
+        throw const BadRequestException(
+          'Expected RequestPacket JSON with non-empty string "id".',
+        );
+      }
+    }
+    if (body.containsKey('timestamp') &&
+        body['timestamp'] != null &&
+        body['timestamp'] is! int) {
+      throw const BadRequestException('Expected integer "timestamp".');
+    }
+    if (body.containsKey('replyTo') &&
+        body['replyTo'] != null &&
+        body['replyTo'] is! String) {
+      throw const BadRequestException('Expected string "replyTo".');
+    }
+  }
+
   Future<Response> _handleMessage(RequestContext<Map<String, Object?>> ctx) async {
+    _validateCommonFields(ctx.body, requireId: true);
     final mergedHeaders = _mergeIncomingTraceHeaders(ctx.body, ctx.request);
     final raw = <String, Object?>{...ctx.body, 'headers': mergedHeaders};
-    final packet = MessagePacket.fromJson(raw);
+    final MessagePacket packet;
+    try {
+      packet = MessagePacket.fromJson(raw);
+    } catch (e) {
+      throw BadRequestException('Malformed RequestPacket JSON.', e);
+    }
     if (packet is! RequestPacket) {
       throw const BadRequestException(
         'Expected RequestPacket JSON with non-null "id" and "pattern".',
       );
     }
     final response = await _resolveDispatcher().dispatchMessage(packet);
+    final outJson = response.toJson();
+    if (!exposeErrorDetails &&
+        response.isError &&
+        outJson['payload'] is Map) {
+      final payload = Map<String, Object?>.from(outJson['payload']! as Map);
+      if (payload['code'] == null) {
+        payload['message'] = 'Internal server error';
+        outJson['payload'] = payload;
+      }
+    }
     return Response.json(
-      response.toJson(),
+      outJson,
       status: StatusCode.ok,
       codec: ctx.codecs.jsonCodec,
     );
   }
 
   Future<Response> _handleEvent(RequestContext<Map<String, Object?>> ctx) async {
+    _validateCommonFields(ctx.body, requireId: false);
     final mergedHeaders = _mergeIncomingTraceHeaders(ctx.body, ctx.request);
     final raw = <String, Object?>{...ctx.body, 'headers': mergedHeaders}
       ..remove('id');
-    final packet = MessagePacket.fromJson(raw);
+    final MessagePacket packet;
+    try {
+      packet = MessagePacket.fromJson(raw);
+    } catch (e) {
+      throw BadRequestException('Malformed EventPacket JSON.', e);
+    }
     if (packet is! EventPacket) {
       throw const BadRequestException('Expected EventPacket JSON with "pattern".');
     }
@@ -78,15 +132,19 @@ final class HttpRpcController extends Controller {
 
 /// Serinus v3 [Module] exposing all [RpcController] handlers over HTTP at [path].
 class HttpRpcModule extends Module {
-  HttpRpcModule({String path = '/rpc', super.moduleKey})
-    : super(
-        controllers: [
-          () => HttpRpcController(
-            path: path,
-            app: inject<SerinusApplication>(),
-          ),
-        ],
-      );
+  HttpRpcModule({
+    String path = '/rpc',
+    bool exposeErrorDetails = false,
+    super.moduleKey,
+  }) : super(
+         controllers: [
+           () => HttpRpcController(
+             path: path,
+             app: inject<SerinusApplication>(),
+             exposeErrorDetails: exposeErrorDetails,
+           ),
+         ],
+       );
 }
 
 /// Transport-agnostic, 100% WASM-compatible HTTP RPC [TransportClient] backed

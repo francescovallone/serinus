@@ -5,15 +5,7 @@ import 'open_api_registry.dart';
 import 'path_template.dart';
 import 'render/open_api_render_factory.dart';
 import 'render/swagger_ui.dart';
-
-/// Enum representing the available OpenAPI render types.
-enum OpenApiRender {
-  /// Swagger UI render
-  swagger,
-
-  /// Scalar UI render
-  scalar,
-}
+import 'static_analysis.dart';
 
 /// Enum representing the OpenAPI output formats.
 enum OpenApiParseType {
@@ -24,23 +16,39 @@ enum OpenApiParseType {
   yaml,
 }
 
-/// Serinus v3 controller serving the cached OpenAPI UI and raw spec with zero
-/// disk I/O per request.
+/// Serinus v3 controller serving the cached OpenAPI UI and raw JSON/YAML specs
+/// with zero disk I/O per request and RFC 9110 `ETag` / `Cache-Control` support.
 final class OpenApiController extends Controller {
   final OpenApiRegistry registry;
+  final List<Guard> _guards;
+
+  @override
+  List<Guard> get guards => _guards;
 
   OpenApiController({
     required this.registry,
     required String path,
-  }) : super(OpenApiPathTemplates.normalizePath(path)) {
+    List<Guard> guards = const [],
+  }) : _guards = guards,
+       super(OpenApiPathTemplates.normalizePath(path)) {
     get<Response>(
       '/',
       (ctx) {
         if (ctx.query<bool?>('raw') == true) {
-          return registry.rawSpecResponse;
+          return registry.serveRawSpec(ctx.request);
         }
-        return registry.htmlResponse;
+        return registry.serveHtml(ctx.request);
       },
+      versions: const [versionNeutral],
+    );
+    get<Response>(
+      '/openapi.json',
+      (ctx) => registry.serveJsonSpec(ctx.request),
+      versions: const [versionNeutral],
+    );
+    get<Response>(
+      '/openapi.yaml',
+      (ctx) => registry.serveYamlSpec(ctx.request),
       versions: const [versionNeutral],
     );
   }
@@ -66,6 +74,9 @@ class OpenApiModule extends Module {
   /// Whether to run optional static `package:analyzer` AST enrichment.
   final bool analyze;
 
+  /// Optional static AST analyzer from `package:serinus_openapi_analyzer`.
+  final OpenApiStaticAnalyzer? staticAnalyzer;
+
   /// The output format (`yaml` or `json`).
   final OpenApiParseType parseType;
 
@@ -86,6 +97,16 @@ class OpenApiModule extends Module {
   /// Optional standalone or additional `serinus_contract` [Endpoint]s.
   final List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts;
 
+  /// When `false`, disables OpenAPI route mounting and spec generation (useful
+  /// for toggling docs off in production via `enabled: !isProd`).
+  final bool enabled;
+
+  /// Optional [Guard]s protecting the OpenAPI UI and spec routes.
+  final List<Guard> routeGuards;
+
+  /// Optional `Cache-Control` header applied to served OpenAPI responses.
+  final String cacheControl;
+
   OpenApiModule._(
     OpenAPIDocument<Map<String, dynamic>> document, {
     this.path = 'openapi',
@@ -93,13 +114,18 @@ class OpenApiModule extends Module {
     this.version = OpenApiVersion.v3_1,
     this.options = const SwaggerUIOptions(),
     this.analyze = false,
+    this.staticAnalyzer,
     this.parseType = OpenApiParseType.yaml,
     this.optimizedAnalysis = false,
     this.reuseExistingSpecFile = false,
     this.includePaths = const [],
     this.includeGeneratedFiles = false,
     this.contracts = const [],
-  }) : super(
+    this.enabled = true,
+    List<Guard> guards = const [],
+    this.cacheControl = OpenApiRegistry.defaultCacheControl,
+  }) : routeGuards = guards,
+       super(
          providers: [
            provide<OpenApiRegistry>(
              () => OpenApiRegistry(
@@ -110,21 +136,27 @@ class OpenApiModule extends Module {
                specFileSavePath: specFileSavePath,
                options: options,
                analyze: analyze,
+               staticAnalyzer: staticAnalyzer,
                parseType: parseType,
                optimizedAnalysis: optimizedAnalysis,
                reuseExistingSpecFile: reuseExistingSpecFile,
                includePaths: includePaths,
                includeGeneratedFiles: includeGeneratedFiles,
                contracts: contracts,
+               enabled: enabled,
+               cacheControl: cacheControl,
              ),
            ),
          ],
-         controllers: [
-           () => OpenApiController(
-             registry: inject<OpenApiRegistry>(),
-             path: path,
-           ),
-         ],
+         controllers: enabled
+             ? [
+                 () => OpenApiController(
+                   registry: inject<OpenApiRegistry>(),
+                   path: path,
+                   guards: guards,
+                 ),
+               ]
+             : const [],
          exports: const [OpenApiRegistry],
          moduleKey: OpenApiPathTemplates.normalizePath(path),
        );
@@ -144,6 +176,7 @@ class OpenApiModule extends Module {
     String? specFileSavePath,
     RenderOptions options = const SwaggerUIOptions(),
     bool analyze = false,
+    OpenApiStaticAnalyzer? staticAnalyzer,
     OpenApiParseType parseType = OpenApiParseType.yaml,
     bool optimizedAnalysis = false,
     bool reuseExistingSpecFile = false,
@@ -151,6 +184,9 @@ class OpenApiModule extends Module {
     bool includeGeneratedFiles = false,
     List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts =
         const [],
+    bool enabled = true,
+    List<Guard> guards = const [],
+    String cacheControl = OpenApiRegistry.defaultCacheControl,
   }) {
     final document = DocumentV2(
       info: info,
@@ -167,12 +203,16 @@ class OpenApiModule extends Module {
       version: OpenApiVersion.v2,
       options: options,
       analyze: analyze,
+      staticAnalyzer: staticAnalyzer,
       parseType: parseType,
       optimizedAnalysis: optimizedAnalysis,
       reuseExistingSpecFile: reuseExistingSpecFile,
       includePaths: includePaths,
       includeGeneratedFiles: includeGeneratedFiles,
       contracts: contracts,
+      enabled: enabled,
+      guards: guards,
+      cacheControl: cacheControl,
     );
   }
 
@@ -188,6 +228,7 @@ class OpenApiModule extends Module {
     String? specFileSavePath,
     RenderOptions options = const SwaggerUIOptions(),
     bool analyze = false,
+    OpenApiStaticAnalyzer? staticAnalyzer,
     OpenApiParseType parseType = OpenApiParseType.yaml,
     bool optimizedAnalysis = false,
     bool reuseExistingSpecFile = false,
@@ -195,6 +236,9 @@ class OpenApiModule extends Module {
     bool includeGeneratedFiles = false,
     List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts =
         const [],
+    bool enabled = true,
+    List<Guard> guards = const [],
+    String cacheControl = OpenApiRegistry.defaultCacheControl,
   }) {
     final document = DocumentV3(
       info: info,
@@ -212,12 +256,16 @@ class OpenApiModule extends Module {
       version: OpenApiVersion.v3_0,
       options: options,
       analyze: analyze,
+      staticAnalyzer: staticAnalyzer,
       parseType: parseType,
       optimizedAnalysis: optimizedAnalysis,
       reuseExistingSpecFile: reuseExistingSpecFile,
       includePaths: includePaths,
       includeGeneratedFiles: includeGeneratedFiles,
       contracts: contracts,
+      enabled: enabled,
+      guards: guards,
+      cacheControl: cacheControl,
     );
   }
 
@@ -233,6 +281,7 @@ class OpenApiModule extends Module {
     String? specFileSavePath,
     RenderOptions options = const SwaggerUIOptions(),
     bool analyze = false,
+    OpenApiStaticAnalyzer? staticAnalyzer,
     OpenApiParseType parseType = OpenApiParseType.yaml,
     bool optimizedAnalysis = false,
     bool reuseExistingSpecFile = false,
@@ -240,6 +289,9 @@ class OpenApiModule extends Module {
     bool includeGeneratedFiles = false,
     List<Endpoint<dynamic, dynamic, dynamic, dynamic, dynamic>> contracts =
         const [],
+    bool enabled = true,
+    List<Guard> guards = const [],
+    String cacheControl = OpenApiRegistry.defaultCacheControl,
   }) {
     final document = DocumentV31(
       info: info,
@@ -259,12 +311,16 @@ class OpenApiModule extends Module {
       version: OpenApiVersion.v3_1,
       options: options,
       analyze: analyze,
+      staticAnalyzer: staticAnalyzer,
       parseType: parseType,
       optimizedAnalysis: optimizedAnalysis,
       reuseExistingSpecFile: reuseExistingSpecFile,
       includePaths: includePaths,
       includeGeneratedFiles: includeGeneratedFiles,
       contracts: contracts,
+      enabled: enabled,
+      guards: guards,
+      cacheControl: cacheControl,
     );
   }
 }

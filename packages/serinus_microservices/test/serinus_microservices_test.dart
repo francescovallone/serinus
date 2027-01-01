@@ -296,5 +296,16 @@ void main() {
       final rpcSpan = tracer.spans.firstWhere((s) => s.name == 'rpc math.add');
       expect(rpcSpan.extractedHeaders['traceparent'], trace.traceparent);
     });
+
+    test('MessageChannel.memoryPair close() completes even when peer never listened', () async {
+      final (serverChannel, _) = MessageChannel.memoryPair();
+      final app = serinus.createMicroservice(
+        entrypoint: MathModule(),
+        transport: ChannelTransport(serverChannel),
+        logger: const NoopLogger(),
+      );
+      await app.serve();
+      await app.close().timeout(const Duration(seconds: 2));
+    });
   });
 }

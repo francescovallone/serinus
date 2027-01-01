@@ -998,7 +998,87 @@ void main() {
       expect(received[1], '{"from":"broadcastJson"}');
       expect(wsSpy.encodeCalls, 2);
     });
+
+    test(
+      'bootstrap compiles DTO body decoders and pre-encodes onStatic once at initialize()',
+      () async {
+        var staticEncodeCalls = 0;
+        var dtoDecodeCalls = 0;
+
+        final engine = InMemoryHttpEngine();
+        final app = serinus.createApplication(
+          entrypoint: Module(
+            controllers: [_BootstrapCompiledController.new],
+            codecs: [
+              jsonCodec<_BootstrapDto>(
+                (json) {
+                  dtoDecodeCalls++;
+                  return _BootstrapDto(json['name']! as String);
+                },
+                toJson: (dto) {
+                  staticEncodeCalls++;
+                  return {'name': dto.name};
+                },
+              ),
+            ],
+          ),
+          engine: engine,
+        );
+
+        expect(staticEncodeCalls, 0);
+        await app.initialize();
+        addTearDown(app.close);
+
+        // onStatic pre-encoded eagerly during initialize() using module codecs.
+        expect(staticEncodeCalls, 1);
+
+        await app.serve();
+
+        // Repeated requests to onStatic never re-encode the DTO.
+        final s1 = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/boot/static')),
+        );
+        final s2 = await engine.dispatch(
+          Request(method: HttpMethod.get, uri: Uri.parse('/boot/static')),
+        );
+        expect(s1.status, StatusCode.ok);
+        expect(s1.bodyJson, {'name': 'ready'});
+        expect(s2.bodyJson, {'name': 'ready'});
+        expect(staticEncodeCalls, 1);
+
+        // DTO body decoder compiled at bootstrap decodes requests directly.
+        final p1 = await engine.dispatch(
+          Request(
+            method: HttpMethod.post,
+            uri: Uri.parse('/boot/dto'),
+            headers: Headers.defaultJson,
+            body: RequestBody.bytes(
+              Uint8List.fromList(utf8.encode('{"name":"ada"}')),
+              headers: Headers.defaultJson,
+            ),
+          ),
+        );
+        expect(p1.status, StatusCode.created);
+        expect(p1.bodyJson, {'received': 'ada'});
+        expect(dtoDecodeCalls, 1);
+      },
+    );
   });
+}
+
+final class _BootstrapDto {
+  final String name;
+  const _BootstrapDto(this.name);
+}
+
+final class _BootstrapCompiledController extends Controller {
+  _BootstrapCompiledController() : super('/boot') {
+    onStatic(const Route.get('/static'), const _BootstrapDto('ready'));
+    post<_BootstrapDto, Map<String, Object?>>(
+      '/dto',
+      (ctx) => {'received': ctx.body.name},
+    );
+  }
 }
 
 final class _SpyWsGateway extends WebSocketGateway {

@@ -169,5 +169,27 @@ void main() {
           OpenApiParser().parseFromJson(rawRes.bodyText) as DocumentV31;
       expect(parsed.paths?.containsKey('/items/{id}'), isTrue);
     });
+
+    test('throws UnsupportedError when analyze: true omits staticAnalyzer', () async {
+      final registry = OpenApiRegistry(
+        version: OpenApiVersion.v3_1,
+        document: DocumentV31(
+          info: const InfoObjectV31(title: 'API', version: '1.0.0'),
+          structure: PathsWebhooksComponentsV31(paths: const {}),
+        ),
+        analyze: true,
+      );
+
+      await expectLater(
+        registry.onApplicationBootstrap(),
+        throwsA(
+          isA<UnsupportedError>().having(
+            (e) => e.message,
+            'message',
+            contains('serinus_openapi_analyzer'),
+          ),
+        ),
+      );
+    });
   });
 }

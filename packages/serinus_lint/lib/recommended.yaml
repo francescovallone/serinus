@@ -10,7 +10,6 @@ analyzer:
     - build/**
 
   errors:
-    close_sinks: ignore
     missing_required_param: error
     missing_return: error
 
@@ -26,8 +25,8 @@ linter:
     - avoid_classes_with_only_static_members
     - avoid_futureor_void
     - avoid_print
-    - avoid_returning_null_for_void
     - cancel_subscriptions
+    - close_sinks
     - directives_ordering
     - eol_at_end_of_file
     - prefer_adjacent_string_concatenation
@@ -40,6 +39,4 @@ linter:
     - unnecessary_await_in_return
     - unnecessary_getters_setters
     - unnecessary_late
-    - unnecessary_new
-    - unnecessary_this
     - use_super_parameters

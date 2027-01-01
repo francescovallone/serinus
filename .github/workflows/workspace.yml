@@ -1,0 +1,60 @@
+name: Workspace CI
+
+on:
+  push:
+    branches:
+      - main
+      - v3
+  pull_request:
+    branches:
+      - main
+      - v3
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.package }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        package:
+          - serinus
+          - serinus_contract
+          - serinus_client
+          - serinus_openapi
+          - serinus_cli
+          - serinus_config
+          - serinus_frontier
+          - serve_static
+          - serinus_test
+          - serinus_microservices
+          - serinus_lint
+        include:
+          - os: windows-latest
+            package: serinus
+          - os: windows-latest
+            package: serinus_cli
+          - os: windows-latest
+            package: serve_static
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Dart
+        uses: dart-lang/setup-dart@v1
+
+      - name: Install Workspace Dependencies
+        run: dart pub get
+
+      - name: Analyze
+        working-directory: packages/${{ matrix.package }}
+        run: dart analyze --fatal-warnings .
+
+      - name: Run Tests
+        if: matrix.package != 'serinus_lint'
+        working-directory: packages/${{ matrix.package }}
+        run: dart test

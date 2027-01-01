@@ -36,12 +36,34 @@ class ModelProviderInvocationCollector extends RecursiveAstVisitor<void> {
     }
 
     if (name == 'jsonCodec') {
-      final staticType = node.staticType;
-      if (staticType is InterfaceType && staticType.typeArguments.isNotEmpty) {
-        final arg = staticType.typeArguments.first;
-        if (arg is InterfaceType) {
-          codecModelTypes.add(arg);
-        }
+      _recordTypeArg(node.staticType);
+      return;
+    }
+
+    if (name == 'json') {
+      final targetName = node.target?.toSource();
+      if (targetName == 'BodyDecoder' || targetName == 'PayloadCodec') {
+        _recordTypeArg(node.staticType);
+      }
+    }
+  }
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    super.visitInstanceCreationExpression(node);
+    final typeName = node.constructorName.type.name.lexeme;
+    final ctorName = node.constructorName.name?.name;
+    if (ctorName == 'json' &&
+        (typeName == 'BodyDecoder' || typeName == 'PayloadCodec')) {
+      _recordTypeArg(node.staticType);
+    }
+  }
+
+  void _recordTypeArg(DartType? staticType) {
+    if (staticType is InterfaceType && staticType.typeArguments.isNotEmpty) {
+      final arg = staticType.typeArguments.first;
+      if (arg is InterfaceType) {
+        codecModelTypes.add(arg);
       }
     }
   }

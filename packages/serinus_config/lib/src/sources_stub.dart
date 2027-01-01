@@ -49,8 +49,13 @@ final class JsonFile implements ConfigSource {
 final class SystemEnv implements ConfigSource {
   final String? prefix;
   final bool stripPrefix;
+  final ConfigValueConverter converter;
 
-  const SystemEnv({this.prefix, this.stripPrefix = false});
+  const SystemEnv({
+    this.prefix,
+    this.stripPrefix = false,
+    this.converter = const ConfigValueConverter(),
+  });
 
   @override
   FutureOr<Map<String, Object?>> load() => const {};

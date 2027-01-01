@@ -46,29 +46,38 @@ class GenerateModelsCommand extends Command<int> {
 
   @override
   Future<int> run([String? output]) async {
+    final logger = _logger ?? Logger();
     final Config config;
     try {
-      config = await getProjectConfiguration(_logger!, deps: true);
+      config = await getProjectConfiguration(logger, deps: true);
     } catch (e) {
-      _logger?.err('Failed to load project configuration: $e');
+      logger.err('Failed to load project configuration: $e');
       return ExitCode.config.code;
     }
     if (config.devDependencies.isNotEmpty &&
         config.devDependencies['build_runner'] != null) {
-      final modelProgress = _logger.progress(
+      final modelProgress = logger.progress(
         'Run build_runner to generate models from third-party packages...',
       );
       final process = await Process.start(
         'dart',
-        ['pub', 'run', 'build_runner', 'build', '-d'],
+        ['run', 'build_runner', 'build', '-d'],
       );
-      process.stderr.transform(utf8.decoder).listen(
-            _logger.err,
-          );
-      await process.exitCode;
+      final stdoutDone = process.stdout
+          .transform(utf8.decoder)
+          .forEach(logger.detail);
+      final stderrDone = process.stderr
+          .transform(utf8.decoder)
+          .forEach(logger.err);
+      final exitCode = await process.exitCode;
+      await Future.wait([stdoutDone, stderrDone]);
+      if (exitCode != 0) {
+        modelProgress.fail('build_runner failed with exit code $exitCode.');
+        return exitCode;
+      }
       modelProgress.complete('🐤 Models generated successfully!');
     } else {
-      _logger.info(
+      logger.info(
         'No build_runner dependency found. Skipping model generation from third-party packages.',
       );
     }
@@ -95,10 +104,14 @@ class GenerateModelsCommand extends Command<int> {
     if (!modelProvider.existsSync()) {
       modelProvider.createSync(recursive: true);
     }
-    final deserializeKeywords = (modelsConfig?.deserializeKeywords ?? [])
-      ..add(const DeserializeKeyword(keyword: 'fromJson'));
-    final serializeKeywords = (modelsConfig?.serializeKeywords ?? [])
-      ..add(const SerializeKeyword(keyword: 'toJson'));
+    final deserializeKeywords = [
+      ...?modelsConfig?.deserializeKeywords,
+      const DeserializeKeyword(keyword: 'fromJson'),
+    ];
+    final serializeKeywords = [
+      ...?modelsConfig?.serializeKeywords,
+      const SerializeKeyword(keyword: 'toJson'),
+    ];
     final externalFiles = <File>[];
     final extraPaths = modelsConfig?.extraPaths ?? [];
     final dependencyMap = <String, String>{};
@@ -216,33 +229,26 @@ class GenerateModelsCommand extends Command<int> {
       ...(config?.extensions ?? []).map((e) => '.$e'),
     ];
     final entities = dir.listSync();
-    final generatedEntities = <String>[];
+    final seenPaths = <String>{};
     for (final entity in entities) {
       if (entity is File) {
         if (!entity.path.endsWith('.dart')) {
           continue;
         }
-        final path = entity.path
+        final relPath = entity.path
             .replaceAll(dir.path, '')
             .replaceAll(Platform.pathSeparator, '');
-        if (generatedEntities.contains(path)) {
-          files.add(entity);
-          continue;
-        }
-        if (extensions.any(path.contains) && path.split('.').length > 2) {
-          final generatedPath = path.split('.')
+        if (extensions.any(relPath.contains) && relPath.split('.').length > 2) {
+          final generatedPath = relPath.split('.')
             ..removeWhere((element) => extensions.contains('.$element'));
-          if (!generatedEntities.contains(generatedPath.join('.'))) {
-            final filePath = entity.path.split(Platform.pathSeparator);
-            // ignore: cascade_invocations
-            filePath
-              ..removeLast()
-              ..add(generatedPath.join('.'));
-            files.add(
-              File(
-                filePath.join(Platform.pathSeparator),
-              ),
-            );
+          final baseName = generatedPath.join('.');
+          final filePath = entity.path.split(Platform.pathSeparator)
+            ..removeLast()
+            ..add(baseName);
+          final sourceFile = File(filePath.join(Platform.pathSeparator));
+          if (sourceFile.existsSync() &&
+              seenPaths.add(sourceFile.absolute.path)) {
+            files.add(sourceFile);
           }
           continue;
         }
@@ -252,7 +258,9 @@ class GenerateModelsCommand extends Command<int> {
                 deserializeKeywords.any((e) => content.contains(e.keyword))) &&
             !entity.path.endsWith('model_provider.dart') &&
             !entity.path.endsWith('model_codecs.dart')) {
-          files.add(entity);
+          if (seenPaths.add(entity.absolute.path)) {
+            files.add(entity);
+          }
         }
       } else if (entity is Directory) {
         files.addAll(

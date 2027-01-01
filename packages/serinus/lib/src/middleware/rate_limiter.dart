@@ -50,8 +50,11 @@ abstract interface class RateLimitStore {
 
 final class _FixedWindowEntry {
   int count;
+  final int limit;
   DateTime resetAt;
-  _FixedWindowEntry(this.count, this.resetAt);
+  _FixedWindowEntry(this.count, this.limit, this.resetAt);
+
+  bool get isBlocked => count >= limit;
 }
 
 /// Bounded, auto-evicting in-memory fixed-window [RateLimitStore].
@@ -67,14 +70,25 @@ final class InMemoryRateLimitStore implements RateLimitStore {
   bool _expiryOrdered = true;
 
   InMemoryRateLimitStore({this.maxEntries = 10000, DateTime Function()? clock})
-    : _now = clock ?? _defaultNow;
+    : _now = clock ?? _defaultNow {
+    if (maxEntries <= 0) {
+      throw ArgumentError.value(
+        maxEntries,
+        'maxEntries',
+        'must be greater than 0',
+      );
+    }
+  }
 
   static DateTime _defaultNow() => DateTime.now().toUtc();
 
   int get length => _entries.length;
 
-  void _evictIfNeeded(DateTime now) {
-    if (_entries.length < maxEntries) return;
+  /// Purges expired entries and, if still at capacity, evicts the oldest
+  /// non-blocked entry so active bans cannot be cleared by key-flooding.
+  /// Returns `false` if every slot is currently held by an active blocked entry.
+  bool _evictIfNeeded(DateTime now) {
+    if (_entries.length < maxEntries) return true;
     if (_expiryOrdered) {
       // Insertion order matches expiry order for a single fixed window, so pop
       // leading expired entries in O(1) amortized.
@@ -102,8 +116,19 @@ final class InMemoryRateLimitStore implements RateLimitStore {
       }
     }
     while (_entries.length >= maxEntries) {
-      _entries.remove(_entries.keys.first);
+      String? victimKey;
+      for (final entry in _entries.entries) {
+        if (!entry.value.isBlocked) {
+          victimKey = entry.key;
+          break;
+        }
+      }
+      if (victimKey == null) {
+        return false;
+      }
+      _entries.remove(victimKey);
     }
+    return true;
   }
 
   @override
@@ -117,7 +142,15 @@ final class InMemoryRateLimitStore implements RateLimitStore {
         // and eviction order stays aligned with expiry order.
         _entries.remove(key);
       }
-      _evictIfNeeded(now);
+      if (!_evictIfNeeded(now)) {
+        final resetAt = _entries.values.first.resetAt;
+        return RateLimitDecision(
+          allowed: false,
+          limit: maxRequests,
+          remaining: 0,
+          resetAt: resetAt,
+        );
+      }
       final resetAt = now.add(window);
       if (_lastResetAt != null && resetAt.isBefore(_lastResetAt!)) {
         _expiryOrdered = false;
@@ -126,7 +159,7 @@ final class InMemoryRateLimitStore implements RateLimitStore {
         _nextExpiryAt = resetAt;
       }
       _lastResetAt = resetAt;
-      _entries[key] = _FixedWindowEntry(1, resetAt);
+      _entries[key] = _FixedWindowEntry(1, maxRequests, resetAt);
       return RateLimitDecision(
         allowed: true,
         limit: maxRequests,

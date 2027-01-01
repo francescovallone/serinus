@@ -25,7 +25,7 @@ final class WebSocketMountHandle {
 /// Creates the default [HttpEngine] when none is explicitly provided.
 HttpEngine createDefaultHttpEngine({
   Object? host,
-  int port = 3000,
+  int? port,
   Object? securityContext,
   bool shared = false,
   int maxBodySize = RequestBody.defaultMaxBytes,

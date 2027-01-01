@@ -94,16 +94,20 @@ final class _TypedConfigModule<T extends Object> extends ConfigModule {
 
   @override
   Future<DynamicDiModule> configureAsync(DependencyRef ref) async {
+    late final T validated;
     final loaded = await Config.load(
       sources: sources,
       useInterpolation: useInterpolation,
       useSectionKeys: useSectionKeys,
       sectionSeparator: sectionSeparator,
+      schema: (values) {
+        validated = typedSchema.parse(
+          values,
+          sectionSeparator: sectionSeparator,
+        );
+        return values;
+      },
       extensions: extensions,
-    );
-    final validated = typedSchema.parse(
-      loaded.values,
-      sectionSeparator: sectionSeparator,
     );
     final service = ConfigService(loaded);
     return DynamicDiModule(

@@ -89,29 +89,32 @@ extension ContractRouteRegistrar on RouteRegistrar {
     Map<String, Object?> metadata = const {},
   }) {
     final relativePath = _resolveRelativePath(this, endpoint.path);
+    final defaultStatus = StatusCode(endpoint.successStatus);
+    final encodeInterceptor = _ContractSuccessEncodeInterceptor(
+      endpoint,
+      defaultStatus,
+    );
     final route = _buildRoute(
       endpoint: endpoint,
       path: relativePath,
       versions: versions,
       middlewares: middlewares,
       guards: guards,
-      interceptors: interceptors,
+      interceptors: [encodeInterceptor, ...interceptors],
       hooks: hooks,
       exceptionFilters: exceptionFilters,
       metadata: metadata,
     );
     final bodyDecoder = _buildBodyDecoder(endpoint);
-    final defaultStatus = StatusCode(endpoint.successStatus);
 
-    on<TBody, Object?>(
+    on<TBody, TRes>(
       route,
-      (ctx) async {
+      (ctx) {
         final contractCtx = _buildContractContext(
           endpoint,
           ctx,
         );
-        final result = await handler(contractCtx);
-        return _encodeSuccess(endpoint, result, defaultStatus);
+        return handler(contractCtx);
       },
       body: bodyDecoder,
       validators: validators,
@@ -389,6 +392,37 @@ _buildContractContext<TParams, TQuery, TBody, TRes, TErr>(
     params: decodedParams,
     query: decodedQuery,
   );
+}
+
+final class _ContractSuccessEncodeInterceptor<TParams, TQuery, TBody, TRes, TErr>
+    extends Interceptor {
+  final Endpoint<TParams, TQuery, TBody, TRes, TErr> endpoint;
+  final StatusCode defaultStatus;
+
+  const _ContractSuccessEncodeInterceptor(this.endpoint, this.defaultStatus);
+
+  @override
+  FutureOr<Object?> intercept(
+    RequestContext<Object?> ctx,
+    HandlerNext next,
+  ) {
+    Object? encode(Object? result) {
+      if (result is Response) return result;
+      if (!endpoint.hasResponse || defaultStatus.forbidsBody) {
+        return Response(status: defaultStatus);
+      }
+      if (result is TRes) {
+        return _encodeSuccess(endpoint, result, defaultStatus);
+      }
+      return result;
+    }
+
+    final result = next(ctx);
+    if (result is Future<Object?>) {
+      return result.then(encode);
+    }
+    return encode(result);
+  }
 }
 
 Object? _encodeSuccess<TParams, TQuery, TBody, TRes, TErr>(
