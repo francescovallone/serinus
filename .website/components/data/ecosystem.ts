@@ -4,7 +4,7 @@ export const plugins = [
 	{
 		title: 'OpenAPI',
 		pub: 'https://pub.dev/packages/serinus_openapi',
-		desc: 'Generate complete API documentation automatically.',
+		desc: 'Serve interactive Scalar or Swagger docs straight from your routes.',
 		link: '/openapi/',
 		slot: 'openapi',
 		icon: BracesFile
@@ -12,7 +12,7 @@ export const plugins = [
 	{
 		title: 'Database',
 		pub: 'https://pub.dev/packages/serinus_loxia',
-		desc: 'Use your database as a source of truth with an intuitive ORM.',
+		desc: 'Wire PostgreSQL, Drift, Loxia, or any Dart driver with auto cleanup.',
 		link: '/techniques/database',
 		slot: 'database',
 		icon: CodeFile
@@ -20,15 +20,15 @@ export const plugins = [
 	{
 		title: 'Auth',
 		pub: 'https://pub.dev/packages/serinus_frontier',
-		desc: 'Flexible authentication with hooks and middlewares.',
+		desc: 'Protect routes with JWT, OIDC/JWKS, API keys, and role guards.',
 		link: '/security/authentication',
 		slot: 'authentication',
 		icon: ShieldCheckIcon
 	},
 	{
-		title: 'Cron',
-		pub: 'https://pub.dev/packages/serinus_schedule',
-		desc: 'Schedule background tasks with cron expressions.',
+		title: 'Background Tasks',
+		pub: 'https://pub.dev/packages/serinus',
+		desc: 'Run periodic workers with clean startup and shutdown hooks.',
 		link: '/techniques/task_scheduling',
 		slot: 'cron_jobs',
 		icon: ClockIcon
@@ -36,7 +36,7 @@ export const plugins = [
 	{
 		title: 'WebSockets',
 		pub: 'https://pub.dev/packages/serinus',
-		desc: 'Real-time bidirectional communication',
+		desc: 'Rooms, broadcasts, and auth guards for live two-way communication.',
 		link: '/websockets/gateways',
 		slot: 'websockets',
 		icon: RadioIcon
@@ -44,7 +44,7 @@ export const plugins = [
 	{
 		title: 'Testing',
 		pub: 'https://pub.dev/packages/serinus_test',
-		desc: 'Built-in utilities for testing your applications.',
+		desc: 'Test your full API in milliseconds, in memory, with zero sockets.',
 		link: '/recipes/testing',
 		slot: 'testing',
 		icon: TestTubeIcon
@@ -52,7 +52,7 @@ export const plugins = [
 	{
 		title: 'Config',
 		pub: 'https://pub.dev/packages/serinus_config',
-		desc: 'Environment-based configuration.',
+		desc: 'Load .env files and validate environment variables at startup.',
 		link: '/techniques/configuration',
 		slot: 'configuration',
 		icon: CogIcon

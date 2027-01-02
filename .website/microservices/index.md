@@ -1,101 +1,87 @@
-# Introduction
+# Microservices
 
-In addition to building monolithic applications, Serinus natively supports the development of microservices architectures. This allows developers to create small, independent services that can communicate with each other, enabling scalability, flexibility, and easier maintenance.
-
-In Serinus microservices are fundamentally applications that uses a different **transport layer** than HTTP.
+When you split a backend into multiple services that talk to each other over TCP, gRPC, HTTP RPC, or message channels, `serinus_microservices` lets you reuse the exact same `Module`, `Controller`, and Dependency Injection patterns you already use for HTTP APIs.
 
 ## Installation
 
-To start building microservices with Serinus, you need to install the `serinus_microservices` package.
-
-```console
+```bash
 dart pub add serinus_microservices
 ```
 
-## Getting started
+The package has two entrypoints:
+- **`package:serinus_microservices/serinus_microservices.dart`**: portable transports (`HttpRpcModule`, `ConnectRpcModule`, `ChannelTransport`, `InMemoryTransport`) and `W3cTraceContext`.
+- **`package:serinus_microservices/io.dart`**: Dart VM / AOT socket transports (`TcpTransport`/`TcpClient`, `GrpcTransport`/`GrpcClient`).
 
-To instantiate a microservice application, you can use the `createMicroservice` method from the `serinus` package. This method allows you to create a microservice application with a specified transport layer.
+## Step 1: Define an RPC Controller
+
+Mix `RpcController` into any `Controller` and register two kinds of handlers:
+- **`onMessage`**: request/response (returns a value back to the caller).
+- **`onEvent`**: fire-and-forget (handles an event without replying).
 
 ```dart
 import 'package:serinus/serinus.dart';
-import 'package:serinus_microservices/serinus_microservices.dart';
+
+final class MathController extends Controller with RpcController {
+  MathController() : super('/math') {
+    onMessage('math.sum', (RpcContext ctx) {
+      final nums = (ctx.payload as List).cast<num>();
+      return nums.fold<num>(0, (a, b) => a + b);
+    });
+
+    onEvent('math.audited', (RpcContext ctx) {
+      // Handle background event (no reply expected)
+    });
+  }
+}
+```
+
+## Step 2: Run as a Standalone Microservice (TCP)
+
+Start a microservice with `serinus.createMicroservice(...)` and a transport such as `TcpTransport`:
+
+```dart
+import 'package:serinus/serinus.dart';
+import 'package:serinus_microservices/io.dart';
 
 Future<void> main() async {
-  final application = await serinus.createMicroservice(
-    entrypoint: AppModule(),
-    transport: TcpTransport(TcpOptions(port: 3001)),
+  final app = serinus.createMicroservice(
+    entrypoint: MathModule(),
+    transport: TcpTransport(
+      const TcpOptions(host: '0.0.0.0', port: 4001),
+    ),
   );
-  await application.serve();
+  await app.serve();
 }
 ```
 
-In this example, we create a microservice application that uses the `TcpTransport` transport layer.
-
-Each transport layer has its own options that can be configured.
-
-The `TcpTransport` layer, for instance, allows you to specify the following options:
-
-| Option | Description |
-|--------|-------------|
-| port   | The port number to listen on. |
-| socket | The socket class to use for the TCP connection. (default: JsonSocket) |
-
-::: tip
-These may vary for each transport layer. Please refer to the each transport layer documentation for more details.
-:::
-
-## Message and Event patterns
-
-Serinus recognizes both messages and events by their patterns. These patterns are used to identify the type of message or event being sent or received. Thanks to this, senders and consumers can communicate effectively by knowing exactly which handler to invoke for a given pattern.
-
-## Request-response
-
-In a request-response communication pattern, a client sends a request message to a server and waits for a response message. The server processes the request and sends back a response. To enable this pattern in Serinus, you need to augment your controller with the `RpcController` mixin and use the `onMessage` method to define message handlers.
+Call it from another service using `TcpClient`:
 
 ```dart
-import 'package:serinus/serinus.dart';
-import 'package:serinus_microservices/serinus_microservices.dart';
+final client = TcpClient(const TcpClientOptions(host: '127.0.0.1', port: 4001));
+await client.connect();
 
-class MathController extends Controller with RpcController {
-  
-  MathController(): super('/math') {
-    onMessage(RpcRoute(pattern: 'add'), _add);
-  }
+final sum = await client.send<num>('math.sum', [10, 20, 12]); // 42
 
-  Future<int> _add(RpcContext context) async {
-    final a = context.payload['a'] as int;
-    final b = context.payload['b'] as int;
-    return a + b;
-  }
-
-}
+await client.close();
 ```
 
-## Event-based
+## Hybrid Apps (HTTP + Microservice Together)
 
-While request-response is a common pattern, and perfectly suited for exchanging  data between services, sometimes you may want to simply notify other services that something happened without expecting a response. This is where event-based communication comes into play.
+A single process can serve both an HTTP API and one or more microservice transports via `connectMicroservice(...)`:
 
 ```dart
-import 'package:serinus/serinus.dart';
-import 'package:serinus_microservices/serinus_microservices.dart';
+final app = serinus.createApplication(entrypoint: AppModule(), port: 3000);
+app.connectMicroservice(TcpTransport(const TcpOptions(port: 4001)));
 
-class UserController extends Controller with RpcController {
-
-  UserController(): super('/user') {
-    onEvent(RpcRoute(pattern: 'user.created'), _userCreated);
-  }
-
-  Future<void> _userCreated(RpcContext context) async {
-    final userId = context.payload['id'] as String;
-    // Handle the user created event
-  }
-
-}
+await app.startAllMicroservices();
+await app.serve();
 ```
 
-## Transport Layers
+## Other Transports
 
-Serinus microservices support multiple transport layers out of the box. Each transport layer has its own advantages and use cases. Currently supported transport layers include:
+- **gRPC & Connect / gRPC-Web**: See **[gRPC & Connect](/microservices/grpc)**.
+- **HTTP RPC (`HttpRpcModule` + `HttpRpcClient`)**: Exposes `POST /rpc/message` and `POST /rpc/event` over standard HTTP (works from Flutter, browsers, and WASM).
+- **Channel (`ChannelTransport` + `ChannelTransportClient`)**: Bridges any `MessageChannel` (Isolates, WebSockets, Web Workers).
+- **In-Memory (`InMemoryTransport`)**: Fast, zero-socket testing transport (`transport.createClient()`).
 
-- TCP Transport
-- gRPC Transport
+Every client accepts `traceHeadersProvider:` to propagate W3C trace headers (`traceparent`, `tracestate`, `baggage`) across service boundaries automatically.

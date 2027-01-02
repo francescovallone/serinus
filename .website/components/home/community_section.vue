@@ -27,7 +27,7 @@ import { HeartIcon } from './icons';
             <div class="text-4xl md:text-5xl lg:text-6xl font-display font-bold leading-tight mb-6">
               Build with
               <br />
-              <span class="text-primary">like-minded</span>
+              <span class="text-primary-ink">like-minded</span>
               <br />
               developers
             </div>

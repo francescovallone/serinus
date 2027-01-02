@@ -1,6 +1,6 @@
 ---
 title: Playground
-description: Interactive Serinus v3 WebAssembly Playground with a Bruno-inspired API client and live Dart editor.
+description: Interactive Serinus WebAssembly Playground with a Bruno-inspired API client and live Dart editor.
 layout: page
 sidebar: false
 footer: false

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
-import 'dart:typed_data';
 
 import 'package:serinus/io.dart';
 import 'package:serinus_serve_static/serinus_serve_static.dart';
@@ -87,6 +86,63 @@ List<DatasetItem> loadDataset(String datasetPath) {
   ]);
 }
 
+/// Reverses every JSON array in [root] (at every depth) and rotates each array
+/// right by `k mod length` in place using an explicit stack (safe against deep
+/// nesting).
+///
+/// Algebraically, reversing an array of length `n` and then rotating right by
+/// `s = k % n` is identical to reversing `[0, s - 1]` and `[s, n - 1]` in
+/// place with zero intermediate allocations.
+Object? reorderJsonArrays(Object? root, int k) {
+  if (root is! List && root is! Map) return root;
+  final stack = <Object?>[root];
+  while (stack.isNotEmpty) {
+    final node = stack.removeLast();
+    if (node is List<Object?>) {
+      final n = node.length;
+      if (n >= 2) {
+        final shift = k % n;
+        _reverseRange(node, 0, shift - 1);
+        _reverseRange(node, shift, n - 1);
+      }
+      for (var i = 0; i < n; i++) {
+        final child = node[i];
+        if (child is List || child is Map) {
+          stack.add(child);
+        }
+      }
+    } else if (node is Map) {
+      for (final value in node.values) {
+        if (value is List || value is Map) {
+          stack.add(value);
+        }
+      }
+    }
+  }
+  return root;
+}
+
+void _reverseRange(List<Object?> list, int start, int end) {
+  var left = start;
+  var right = end;
+  while (left < right) {
+    final tmp = list[left];
+    list[left] = list[right];
+    list[right] = tmp;
+    left++;
+    right--;
+  }
+}
+
+/// Creates a `dart:io` [io.SecurityContext] configured for HTTP/1.1 TLS
+/// (port 8081) with ALPN `http/1.1`.
+io.SecurityContext createTlsSecurityContext(String certPath, String keyPath) {
+  return io.SecurityContext()
+    ..useCertificateChain(certPath)
+    ..usePrivateKey(keyPath)
+    ..setAlpnProtocols(const ['http/1.1'], true);
+}
+
 /// High-throughput synchronous WebSocket echo gateway for HttpArena `/ws`.
 final class EchoWebSocketGateway extends WebSocketGateway {
   EchoWebSocketGateway() : super('/ws');
@@ -97,24 +153,88 @@ final class EchoWebSocketGateway extends WebSocketGateway {
   }
 }
 
-/// Core HttpArena HTTP routes (`baseline11`, `pipeline`, `json`, `upload`).
+/// Lifecycle provider that boots a companion HTTPS/1.1 Serinus application on
+/// port 8081 inside the same worker isolate when TLS certificates are mounted.
+final class TlsCompanionService
+    with OnApplicationReady, OnApplicationShutdown {
+  final String host;
+  final int port;
+  final bool shared;
+  final String certPath;
+  final String keyPath;
+  final String datasetPath;
+  final String staticDir;
+  final int maxBodySize;
+  final int backlog;
+  final Duration idleTimeout;
+  final Logger logger;
+
+  SerinusApplication? _tlsApp;
+
+  TlsCompanionService({
+    required this.host,
+    required this.port,
+    required this.shared,
+    required this.certPath,
+    required this.keyPath,
+    required this.datasetPath,
+    required this.staticDir,
+    required this.maxBodySize,
+    required this.backlog,
+    required this.idleTimeout,
+    required this.logger,
+  });
+
+  int? get boundPort => _tlsApp?.port;
+
+  @override
+  Future<void> onApplicationReady() async {
+    if (!io.File(certPath).existsSync() || !io.File(keyPath).existsSync()) {
+      return;
+    }
+    final secCtx = createTlsSecurityContext(certPath, keyPath);
+    final tlsApp = buildArenaApplication(
+      engine: DartIoHttpEngine(
+        host: host,
+        port: port,
+        shared: shared,
+        securityContext: secCtx,
+        backlog: backlog,
+        idleTimeout: idleTimeout,
+        maxBodySize: maxBodySize,
+        serverHeader: 'serinus',
+      ),
+      datasetPath: datasetPath,
+      staticDir: staticDir,
+      enableCompression: false,
+      logger: logger,
+    );
+    await tlsApp.serve();
+    _tlsApp = tlsApp;
+  }
+
+  @override
+  Future<void> onApplicationShutdown() async {
+    final tlsApp = _tlsApp;
+    _tlsApp = null;
+    if (tlsApp != null) {
+      await tlsApp.close();
+    }
+  }
+}
+
+/// HttpArena HTTP/1.1 routes covering all `h1` profiles:
+/// - `GET` & `POST /baseline11` (`baseline`, `limited-conn`, `uneven-con`,
+///   `latency-10k`, `latency-1m`, `connections-1m`)
+/// - `GET /delay/:ms` (`async`)
+/// - `POST /json?k=<k>` (`json`)
+/// - `GET /json/:count?m=<multiplier>` (`json-comp`, `json-tls`)
+/// - `POST /echo` (`8gbit`)
 final class ArenaController extends Controller {
   final List<DatasetItem> _dataset;
 
-  static final Response _okPlain = Response(
-    status: StatusCode.ok,
-    headers: Headers.defaultTextPlain,
-    body: BytesBody(Uint8List.fromList(utf8.encode('ok'))),
-  );
-
-  static final Response _helloPlain = Response(
-    status: StatusCode.ok,
-    headers: Headers.defaultTextPlain,
-    body: BytesBody(Uint8List.fromList(utf8.encode('Hello, World!'))),
-  );
-
   ArenaController(this._dataset) : super('/') {
-    // Baseline HTTP/1.1 GET (supports optional query params) & POST.
+    // Baseline HTTP/1.1 GET (sum of query params) & POST (sum of query + body).
     get<Response>('/baseline11', _handleBaselineGet);
     post<Object?, Response>(
       '/baseline11',
@@ -122,41 +242,84 @@ final class ArenaController extends Controller {
       status: StatusCode.ok,
     );
 
-    // Pipelined plaintext endpoint (pre-encoded static response).
-    onStatic(const Route.get('/pipeline'), _okPlain);
+    // Async timer concurrency profile: GET /delay/:ms
+    get<Response>('/delay/:ms', _handleDelay);
 
-    // JSON workload + compression: GET /json/:count?m=<multiplier>
+    // Dynamic JSON round-trip profile: POST /json?k=<k>
+    post<Object?, Response>(
+      '/json',
+      _handleJsonTransform,
+      status: StatusCode.ok,
+    );
+
+    // Dataset JSON profiles (json-comp on 8080, json-tls on 8081).
     get<Map<String, Object?>>('/json/:count', _handleJsonCount);
     get<Map<String, Object?>>('/json', _handleJsonAll);
 
-    // Streaming upload ingest: POST /upload (counts bytes without buffering).
+    // 8Gbit verbatim binary echo profile: POST /echo (Content-Length & chunked)
     post<Object?, Response>(
-      '/upload',
-      _handleUpload,
+      '/echo',
+      _handleEcho,
       status: StatusCode.ok,
     );
   }
 
   Response _handleBaselineGet(HttpContext ctx) {
-    final a = ctx.query<int?>('a');
-    final b = ctx.query<int?>('b');
-    if (a != null && b != null) {
-      return Response.text('${a + b}');
-    }
-    return _helloPlain;
+    final a = ctx.query<int?>('a') ?? 0;
+    final b = ctx.query<int?>('b') ?? 0;
+    return Response.text('${a + b}');
   }
 
   Future<Response> _handleBaselinePost(HttpContext ctx) async {
-    var total = 0;
-    await for (final chunk in ctx.request.body.stream()) {
-      total += chunk.length;
+    final a = ctx.query<int?>('a') ?? 0;
+    final b = ctx.query<int?>('b') ?? 0;
+    final raw = (await ctx.request.body.text()).trim();
+    final bodyValue = raw.isEmpty ? 0 : (int.tryParse(raw) ?? 0);
+    return Response.text('${a + b + bodyValue}');
+  }
+
+  Future<Response> _handleDelay(HttpContext ctx) async {
+    final rawMs = ctx.params['ms'];
+    final ms = rawMs == null ? null : int.tryParse(rawMs);
+    if (ms == null || ms < 0) {
+      throw const BadRequestException('Invalid delay milliseconds');
     }
-    final a = ctx.query<int?>('a');
-    final b = ctx.query<int?>('b');
-    if (a != null && b != null) {
-      return Response.text('${a + b + total}');
+    if (ms > 0) {
+      await Future<void>.delayed(Duration(milliseconds: ms));
     }
-    return Response.text('$total');
+    return Response.text('$ms');
+  }
+
+  Future<Response> _handleJsonTransform(HttpContext ctx) async {
+    final rawK = ctx.query<String?>('k');
+    final int k;
+    if (rawK == null || rawK.isEmpty) {
+      k = 0;
+    } else {
+      final parsed = int.tryParse(rawK);
+      if (parsed == null || parsed < 0) {
+        throw const BadRequestException('Invalid k query parameter');
+      }
+      k = parsed;
+    }
+
+    final bytes = await ctx.request.body.bytes();
+    if (bytes.isEmpty) {
+      throw const BadRequestException('Empty JSON body');
+    }
+
+    final Object? decoded;
+    try {
+      final text = utf8.decode(bytes);
+      decoded = jsonDecode(text);
+    } on FormatException {
+      throw const BadRequestException('Invalid JSON body');
+    } on StackOverflowError {
+      throw const BadRequestException('JSON nesting depth exceeded');
+    }
+
+    final transformed = reorderJsonArrays(decoded, k);
+    return Response.json(transformed);
   }
 
   Map<String, Object?> _handleJsonCount(HttpContext ctx) {
@@ -177,12 +340,9 @@ final class ArenaController extends Controller {
     return <String, Object?>{'items': items, 'count': _dataset.length};
   }
 
-  Future<Response> _handleUpload(HttpContext ctx) async {
-    var received = 0;
-    await for (final chunk in ctx.request.body.stream()) {
-      received += chunk.length;
-    }
-    return Response.text('$received');
+  Future<Response> _handleEcho(HttpContext ctx) async {
+    final bytes = await ctx.request.body.bytes();
+    return Response.bytes(bytes);
   }
 }
 
@@ -190,53 +350,70 @@ final class ArenaController extends Controller {
 final class ArenaWorkerData {
   final String datasetPath;
   final String staticDir;
+  final int tlsPort;
+  final String tlsCertPath;
+  final String tlsKeyPath;
   final int maxBodySize;
   final int backlog;
+  final Duration idleTimeout;
 
   const ArenaWorkerData({
     required this.datasetPath,
     required this.staticDir,
-    this.maxBodySize = 64 * 1024 * 1024,
+    this.tlsPort = 8081,
+    this.tlsCertPath = '/certs/server.crt',
+    this.tlsKeyPath = '/certs/server.key',
+    this.maxBodySize = 16 * 1024 * 1024,
     this.backlog = 4096,
+    this.idleTimeout = const Duration(seconds: 30),
   });
 }
 
-/// Builds one Serinus v3 application instance (used both per-isolate in
-/// `serveCluster` and directly in local validation tests).
+/// Builds one Serinus v3 application instance (used per-isolate in
+/// `serveCluster`, for the companion TLS listener, and in local validation
+/// tests).
 SerinusApplication buildArenaApplication({
   required HttpEngine engine,
   required String datasetPath,
   required String staticDir,
+  bool enableCompression = true,
+  bool enableWebSocket = true,
+  TlsCompanionService? tlsCompanion,
   Logger? logger,
 }) {
   final dataset = loadDataset(datasetPath);
-  final staticDirExists = io.Directory(staticDir).existsSync();
+  final effectiveLogger = logger ?? const NoopLogger(name: 'HttpArena');
 
   final app = serinus.createApplication(
     entrypoint: Module(
       imports: [
-        if (staticDirExists)
-          ServeStaticModule(
-            rootDirectory: staticDir,
-            serveRoot: '/static',
-            enableETag: true,
-            enableRanges: true,
-          ),
+        ServeStaticModule(
+          rootDirectory: staticDir,
+          serveRoot: '/static',
+          precompressed: true,
+          enableETag: true,
+          enableRanges: true,
+        ),
       ],
-      providers: [provide(EchoWebSocketGateway.new)],
+      providers: [
+        if (enableWebSocket) provide(EchoWebSocketGateway.new),
+        if (tlsCompanion != null) provideValue(tlsCompanion),
+      ],
       controllers: [ArenaController(dataset)],
     ),
     engine: engine,
-    logger: logger ?? const NoopLogger(name: 'HttpArena'),
+    logger: effectiveLogger,
   );
 
-  app.use(
-    CompressionMiddleware(
-      threshold: 256,
-      level: 4,
-      asyncThreshold: 512 * 1024,
-    ),
-  );
+  if (enableCompression) {
+    app.use(
+      CompressionMiddleware(
+        threshold: 128,
+        level: 6,
+        asyncThreshold: 512 * 1024,
+      ),
+    );
+  }
 
   return app;
 }
@@ -244,14 +421,33 @@ SerinusApplication buildArenaApplication({
 SerinusApplication _buildClusterWorker(
   ClusterWorkerConfig<ArenaWorkerData> cfg,
 ) {
+  final data = cfg.data;
+  final logger = const NoopLogger(name: 'HttpArena');
+  final tlsCompanion = TlsCompanionService(
+    host: cfg.host,
+    port: data.tlsPort,
+    shared: true,
+    certPath: data.tlsCertPath,
+    keyPath: data.tlsKeyPath,
+    datasetPath: data.datasetPath,
+    staticDir: data.staticDir,
+    maxBodySize: data.maxBodySize,
+    backlog: data.backlog,
+    idleTimeout: data.idleTimeout,
+    logger: logger,
+  );
+
   return buildArenaApplication(
     engine: cfg.createSharedEngine(
-      backlog: cfg.data.backlog,
-      maxBodySize: cfg.data.maxBodySize,
+      backlog: data.backlog,
+      idleTimeout: data.idleTimeout,
+      maxBodySize: data.maxBodySize,
       serverHeader: 'serinus',
     ),
-    datasetPath: cfg.data.datasetPath,
-    staticDir: cfg.data.staticDir,
+    datasetPath: data.datasetPath,
+    staticDir: data.staticDir,
+    tlsCompanion: tlsCompanion,
+    logger: logger,
   );
 }
 
@@ -259,16 +455,22 @@ Future<void> main() async {
   final env = io.Platform.environment;
   final host = env['HOST'] ?? '0.0.0.0';
   final port = int.tryParse(env['PORT'] ?? '') ?? 8080;
+  final tlsPort = int.tryParse(env['TLS_PORT'] ?? '') ?? 8081;
   final workers =
       int.tryParse(env['WORKERS'] ?? '') ?? io.Platform.numberOfProcessors;
   final datasetPath = env['DATASET_PATH'] ?? '/data/dataset.json';
   final staticDir = env['STATIC_DIR'] ?? '/data/static';
+  final tlsCertPath = env['TLS_CERT'] ?? '/certs/server.crt';
+  final tlsKeyPath = env['TLS_KEY'] ?? '/certs/server.key';
 
   final cluster = await serveCluster<ArenaWorkerData>(
     _buildClusterWorker,
     config: ArenaWorkerData(
       datasetPath: datasetPath,
       staticDir: staticDir,
+      tlsPort: tlsPort,
+      tlsCertPath: tlsCertPath,
+      tlsKeyPath: tlsKeyPath,
     ),
     isolates: workers,
     host: host,

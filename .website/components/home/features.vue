@@ -6,39 +6,45 @@
   const features: any[] = [
     {
       number: '01',
-      title: 'Just Return',
-      description: 'Return anything from handlers: Strings, Maps, Lists, Streams, Files, Futures. Zero boilerplate.',
+      title: 'Just Return Values',
+      description: 'Return Maps, Lists, Models, Strings, Streams, or Files directly from handlers. Serinus handles serialization and status codes for you.',
       icon: LightningIcon,
+      link: '/controllers',
     },
     {
       number: '02',
-      title: 'Specialized Tools',
-      description: 'Hooks, Exception Filters, and Pipes. Full control over your application flow.',
+      title: 'Clear Request Pipeline',
+      description: 'Add auth guards, body validation, middleware, interceptors, and consistent JSON error handling without cluttering your routes.',
       icon: SettingsIcon,
+      link: '/how_it_works',
     },
     {
       number: '03',
-      title: 'Real-time Ready',
-      description: 'WebSockets and SSE built-in. Push updates instantly with zero config.',
+      title: 'Real-Time Built In',
+      description: 'Ship chat rooms, live dashboards, and streaming updates using first-class WebSockets and Server-Sent Events.',
       icon: RadioIcon,
+      link: '/websockets/gateways',
     },
     {
       number: '04',
-      title: 'Universal Adapters',
-      description: 'REST APIs, Microservices, and more. Same framework, different adapters.',
+      title: 'Deploy Anywhere',
+      description: 'Compile to a standalone native binary, scale across all CPU cores, test in memory with zero sockets, or target WebAssembly.',
       icon: PuzzleIcon,
+      link: '/deployment/docker',
     },
     {
       number: '05',
-      title: 'Type-Safe',
-      description: 'Leverage Dart\'s type system. Catch errors at compile time, not runtime.',
+      title: 'End-to-End Type Safety',
+      description: 'Typed route params, validated JSON bodies, and shared pure-Dart API contracts between your backend and Flutter app.',
       icon: ShieldIcon,
+      link: '/techniques/contracts',
     },
     {
       number: '06',
-      title: 'OpenAPI Native',
-      description: 'Unique in Dart. Generate complete API docs with just one import.',
+      title: 'Automatic OpenAPI Docs',
+      description: 'Serve interactive Scalar or Swagger API documentation directly from your routes and contracts with one module import.',
       icon: CodeFile,
+      link: '/openapi/',
     },
   ];
 </script>
@@ -84,14 +90,15 @@
 
         <!-- Features Grid - Offset layout -->
         <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-px bg-border">
-        	<motion.div
+        	<motion.a
         	  :key="feature.title"
+        	  :href="feature.link"
         	  :variants="scrollVariants.scaleIn"
         	  initial="hidden"
         	  whileInView="visible"
         	  :inViewOptions="{ once: true, amount: 0.2 }"
         	  :transition="{ duration: 0.5, delay: index * 0.1 }"
-        	  class="group bg-background p-8 hover:bg-card transition-colors relative"
+        	  class="group bg-background p-8 hover:bg-card transition-colors relative block no-underline!"
 			      v-for="(feature, index) in features"
         	>
             <!-- Number -->
@@ -106,13 +113,13 @@
          	    <component :is="feature.icon" class="w-5 h-5 text-primary" />
         	  </motion.div>
 		  
-        	  <div class="text-xl font-display font-semibold text-foreground mb-3">
+        	  <div class="text-xl font-display font-semibold text-foreground mb-3 group-hover:text-primary transition-colors">
         	    {{feature.title}}	
         	  </div>
         	  <p class="text-sm text-muted-foreground leading-relaxed">
         	    {{feature.description}}
         	  </p>
-        	</motion.div>
+        	</motion.a>
         </div>
       </div>
     </section>

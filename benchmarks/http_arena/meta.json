@@ -1,23 +1,37 @@
 {
-  "name": "serinus",
+  "display_name": "serinus",
   "language": "Dart",
-  "type": "flagship",
+  "type": "emerging",
   "mode": "standard",
+  "completeness": {
+    "routing": true,
+    "middleware": true,
+    "request": true,
+    "response": true
+  },
+  "engine": "dart:io",
+  "description": "Serinus v3, a modular Dart backend framework with radix routing, zero-reflection DI, unified middleware pipeline, and multi-isolate clustering on dart:io.",
   "repo": "https://github.com/francescovallone/serinus",
   "website": "https://serinus.app",
-  "maintainers": [
-    "francescovallone"
-  ],
+  "enabled": true,
   "tests": [
     "baseline",
-    "pipelined",
     "limited-conn",
+    "uneven-con",
+    "async",
+    "connections-1m",
+    "latency-10k",
+    "latency-1m",
     "json",
     "json-comp",
-    "upload",
-    "static",
-    "ws",
-    "noisy",
-    "mixed"
+    "json-tls",
+    "8gbit",
+    "static-tls",
+    "echo-ws",
+    "echo-ws-pipeline",
+    "echo-ws-limited"
+  ],
+  "maintainers": [
+    "francescovallone"
   ]
 }

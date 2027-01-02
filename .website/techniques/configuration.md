@@ -1,394 +1,152 @@
-# Config
+# Configuration
 
-A lot of times, applications need to manage configuration variables, such as database connection strings, API keys, and other sensitive information. The `serinus_config` plugin provides a simple way to manage these configuration variables using environment variables.
-
-::: info
-This plugin uses the [dotenv_plus](https://pub.dev/packages/dotenv_plus) package to load the .env files.
-:::
+Applications need different settings across local development, staging, and production (ports, database URLs, API keys). `serinus_config` loads configuration from `.env` files, JSON files, and environment variables, and can validate every required key at startup so misconfigured deployments fail immediately.
 
 ## Installation
-
-The installation of the plugin is immediate and can be done using the following command:
 
 ```bash
 dart pub add serinus_config
 ```
 
-## Getting Started
+## Quick Setup (`.env` + Environment Variables)
 
-Once the plugin is installed, you can import the `ConfigModule` in your root module.
+Import `ConfigModule` in your root `AppModule`. Sources are merged in order, so later sources override earlier ones (here, real environment variables override `.env`):
 
 ```dart
-import 'package:serinus_config/serinus_config.dart';
 import 'package:serinus/serinus.dart';
+import 'package:serinus_config/serinus_config.dart';
 
-class AppModule extends Module {
-
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
-        ]
-      )
-    ]
-  );
-
+final class AppModule extends Module {
+  AppModule()
+      : super(
+          imports: [
+            ConfigModule(
+              sources: const [
+                EnvFile('.env', optional: true),
+                SystemEnv(),
+              ],
+            ),
+          ],
+          controllers: [AppController.new],
+        );
 }
 ```
 
-The above code will load the `.env` file located in the root of your project and make the variables available throughout the application using the `ConfigService`.
-
-To use the `ConfigService`, you need to inject it into your controller or service using the `context.use<ConfigService>()` method.
+`ConfigModule` is global by default, so any controller or provider can inject `ConfigService`:
 
 ```dart
-import 'package:serinus/serinus.dart';
+final class AppController extends Controller {
+  final ConfigService _config = inject();
 
-class MyController extends Controller {
-
-  MyController() : super('/') {
-    on(Route.get('/'), _handleHelloWorld);
+  AppController() : super('/') {
+    get('/info', (ctx) {
+      final port = _config.getOrDefault<int>('PORT', 3000);
+      final dbUrl = _config.getOrThrow<String>('DATABASE_URL');
+      return {'port': port, 'hasDb': dbUrl.isNotEmpty};
+    });
   }
-
-  String _handleHelloWorld(RequestContext context) {
-    final config = context.use<ConfigService>();
-    final apiUrl = config.get('API_URL');
-    return 'API URL is: $apiUrl';
-  }
-
-}
-
-```
-
-## Available Sources
-
-Currently the `serinus_config` plugin supports the following sources:
-
-- `EnvFile`: Loads configuration variables from a .env file. You can specify the path to the .env file as an argument.
-- `SystemEnv`: Loads configuration variables from the environment variables of the operating system.
-- `JsonFile`: Allows you to load configuration variables from a JSON file. You can specify the path to the JSON file as an argument.
-
-You can use multiple sources at the same time, and the plugin will merge the configuration variables from all sources. If there are duplicate keys, the values from the last source will take precedence.
-
-Also, you can create your own custom sources by implementing the `ConfigSource` interface.
-
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env.production'),
-          SystemEnv(),
-        ]
-      )
-    ]
-  );
 }
 ```
 
-## Use module globally
+Use `_config.section('database')` to read nested keys (for example `database.host` from a JSON config file).
 
-If you want to use the `ConfigModule` globally, you can set the `global` property to `true` when importing the module.
+## Typed, Fail-Fast Configuration (`ConfigModule.typed`)
 
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
-        ],
-        isGlobal: true,
-      )
-    ]
-  );
-}
-```
-
-## Custom configuration classes
-
-`dotenv_plus` allows you to define custom extensions to parse the configuration variables into custom classes. This can be useful to group related configuration variables together.
-
-For example, you can define a `DatabaseConfig` class to group the database connection variables together.
+For production apps, reading raw string keys everywhere makes it easy to miss a typo until runtime. With `ConfigModule.typed<T>`, you declare a schema once. Serinus validates every variable at startup (throwing `ConfigValidationException` if anything is missing or invalid) and lets you inject a strongly typed `AppConfig` object:
 
 ```dart
-import 'package:serinus_config/serinus_config.dart';
 import 'package:serinus/serinus.dart';
+import 'package:serinus_config/serinus_config.dart';
 
-class DatabaseConfig {
-  final String host;
+// 1. Define a plain Dart class for your settings
+final class AppConfig {
   final int port;
-  final String username;
-  final String password;
+  final Uri apiUrl;
+  final String jwtSecret;
+  final Duration requestTimeout;
 
-  DatabaseConfig({
-    required this.host,
+  const AppConfig({
     required this.port,
-    required this.username,
-    required this.password,
+    required this.apiUrl,
+    required this.jwtSecret,
+    required this.requestTimeout,
   });
 }
 
-// Configuration initialization
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
-        ],
-        extensions: [
-          return (ConfigBuilder builder) {
-            builder.map<DatabaseConfig>('database', (ctx) {
-              return DatabaseConfig(
-                host: ctx.get<String>('DB_HOST'),
-                port: ctx.get<int>('DB_PORT'),
-                username: ctx.get<String>('DB_USERNAME'),
-                password: ctx.get<String>('DB_PASSWORD'),
-              );
-            });
-          };
-        ]
-      )
-    ]
-  );
-}
-```
+// 2. Declare validation rules and how to build AppConfig
+final appConfigSchema = ConfigSchema<AppConfig>(
+  fields: [
+    ConfigField.integer('PORT', defaultValue: 3000, min: 1, max: 65535),
+    ConfigField.uri('API_URL', allowedSchemes: const ['https', 'http']),
+    ConfigField.secret('JWT_SECRET', minLength: 32),
+    ConfigField.duration('REQUEST_TIMEOUT', defaultValue: const Duration(seconds: 15)),
+  ],
+  build: (v) => AppConfig(
+    port: v.require<int>('PORT'),
+    apiUrl: v.require<Uri>('API_URL'),
+    jwtSecret: v.require<String>('JWT_SECRET'),
+    requestTimeout: v.require<Duration>('REQUEST_TIMEOUT'),
+  ),
+);
 
-Now we can call the `get` method with the `DatabaseConfig` type to get the configuration variables as an instance of the `DatabaseConfig` class.
-
-```dart
-final config = context.use<ConfigService>();
-final databaseConfig = config.get<DatabaseConfig>('database');
-print(databaseConfig.host); // prints the value of DB_HOST
-```
-
-## Namespaces
-
-The `serinus_config` plugin also supports namespaces, which allow you to group related configuration variables together under a common prefix. This can be useful to avoid naming conflicts and to organize your configuration variables better.
-
-To use namespaces, you can specify the `useSectionKeys` property when importing the `ConfigModule`.
-
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
-        ],
-        useSectionKeys: true,
-      )
-    ]
-  );
-}
-```
-
-By default the section keys are separated by a dot (`.`), but you can change the separator by specifying the `sectionSeparator` property.
-
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-    AppModule() : super(
-      imports: [
-        ConfigModule(
-          sources: [
-            EnvFile('.env'),
+// 3. Register ConfigModule.typed in AppModule
+final class AppModule extends Module {
+  AppModule()
+      : super(
+          imports: [
+            ConfigModule.typed<AppConfig>(
+              schema: appConfigSchema,
+              sources: const [
+                EnvFile('.env', optional: true),
+                JsonFile('config.json', optional: true),
+                SystemEnv(),
+              ],
+              useInterpolation: true, // supports ${VAR:-default}
+            ),
           ],
-          useSectionKeys: true,
-          sectionSeparator: '_',
-        )
-      ]
-    );
+          controllers: [AppController.new],
+        );
+}
+```
+
+Now inject `AppConfig` anywhere with full autocomplete and type safety (both `AppConfig` and `ConfigService` are exported):
+
+```dart
+final class AppController extends Controller {
+  final AppConfig _config = inject();
+
+  AppController() : super('/') {
+    get('/info', (ctx) => {'apiUrl': _config.apiUrl.toString()});
   }
-```
-
-With the above configuration, if you have a variable named `DATABASE_HOST` in your .env file, you can access it using the `database.host` key.
-
-```dart
-final config = context.use<ConfigService>();
-final databaseHost = config.get<String>('database.host');
-print(databaseHost); // prints the value of DATABASE_HOST
-```
-
-Also you can lookup at a specific section of the configuration using the `section` method.
-
-```dart
-final config = context.use<ConfigService>();
-final databaseConfig = config.section('database'); // This returns a Config object that contains only the variables that start with 'database.'
-final host = databaseConfig.get<String>('host');
-print(host); // prints the value of DATABASE_HOST
-```
-
-## Schema validation
-
-It is standard practice to validate the configuration variables before using them in the application and throw an error if any required variable is missing or if any variable has an invalid value. You can use the `schema` property of the `ConfigModule` to validate the configuration variables against a schema.
-
-In this example we will use the `acanthis` package to define a schema for our configuration variables.
-
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:acanthis/acanthis.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
-        ],
-        schema: (Map<String, dynamic> config) {
-          final schema = object({
-            'API_URL': string().notEmpty(),
-            'DB_HOST': string().notEmpty(),
-            'DB_PORT': integer(),
-            'DB_USERNAME': string().notEmpty(),
-            'DB_PASSWORD': string().notEmpty(),
-          }).passthrough();
-          final result = schema.parse(config);
-          return result.value;
-        },
-      )
-    ]
-  );
 }
 ```
 
-## Conditional module configuration
+## Conditional Modules
 
-You can register Modules conditionally based on the value of a configuration variable. This can be useful to load different modules based on the environment (e.g., development, production, etc.).
-
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
-        ]
-      ),
-      ConditionalModule.registerWhenEnv(
-        module: FooModule(),
-        envVar: 'FOO_ENABLED',
-      )
-    ]
-  );
-
-}
-```
-
-In the above example, the `FooModule` will be registered only if the `FOO_ENABLED` environment variable is set to `true`. You can also specify a custom condition yourself, a function receiving the configuration values and that must return a boolean.
+Load a module only when an environment variable is enabled (handy for debug tools or optional integrations):
 
 ```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
-        ]
-      ),
-      ConditionalModule.registerWhen(
-        module: FooModule(),
-        condition: (config) => config.get<bool>('FOO_ENABLED') == true,
-      )
-    ]
-  );
-
-}
+imports: [
+  ConditionalModule.registerWhenEnv(
+    module: DebugToolsModule(),
+    envVar: 'ENABLE_DEBUG_TOOLS',
+  ),
+]
 ```
 
-## Interpolation
+## Reference: Sources & Field Validators
 
-You can also use interpolation to reference other configuration variables in your configuration values. This can be useful to avoid duplication and to create more complex configuration values.
+### Built-in Sources
+- **Dart VM / AOT**: `EnvFile('.env', optional: true)`, `JsonFile('config.json', optional: true)`, `SystemEnv(prefix: 'APP_', stripPrefix: true)`
+- **Portable / Tests / WASM**: `MemoryConfigSource({...})`, `DotEnvStringSource(raw)`, `JsonStringSource(raw)`, `LoaderConfigSource(() async => ...)`, `JsEnvConfigSource(jsEnv)`
 
-```txt
-APP_URL=http://localhost:3000
-API_URL=${APP_URL}/api
-```
-
-In the above example, the `API_URL` variable will be resolved to `http://localhost:3000/api` by referencing the `APP_URL` variable.
-
-To enable this feature, you need to set the `useInterpolation` property to `true` when importing the `ConfigModule`.
-
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-    AppModule() : super(
-      imports: [
-        ConfigModule(
-          sources: [
-            EnvFile('.env'),
-          ],
-          useInterpolation: true,
-        )
-      ]
-    );
-  }
-```
-
-## Using in the main function
-
-You can also use the `ConfigService` in the main function before the application is initialized. This can be useful to perform some setup based on the configuration variables.
-
-First of all you need to import the ConfigModule with the `isGlobal` property set to `true` in your root module.
-
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
-        ],
-        isGlobal: true,
-      )
-    ]
-  );
-}
-```
-
-Also in the main function you need to call the `initialize` method of the application to load the module scopes and make the `ConfigService` available.
-
-```dart
-import 'package:serinus_config/serinus_config.dart';
-import 'package:serinus/serinus.dart';
-
-import 'app_module.dart';
-
-void main() async {
-  final app = await serinus.createApplication(
-    entrypoint: AppModule(),
-  );
-  await app.initialize();
-  final config = app.useService<ConfigService>();
-  final apiUrl = config.get('API_URL');
-  print('API URL is: $apiUrl');
-  await app.serve();
-}
-```
+### Built-in `ConfigField` Validators
+- `ConfigField.string(key, {required, defaultValue, allowEmpty, minLength, maxLength, pattern, oneOf})`
+- `ConfigField.integer(key, {required, defaultValue, min, max})`
+- `ConfigField.number(key, {required, defaultValue, min, max})`
+- `ConfigField.boolean(key, {required, defaultValue})`
+- `ConfigField.uri(key, {required, defaultValue, allowedSchemes})`
+- `ConfigField.secret(key, {required, defaultValue, minLength, maxLength, pattern})`
+- `ConfigField.duration(key, {required, defaultValue, min, max})` *(accepts `'500ms'`, `'30s'`, `'5m'`, `'1h30m'`, `'1d'`, or integer ms)*
+- `ConfigField.list<E>(key, {required, defaultValue, separator, trimItems, itemParser})`
+- `ConfigField.custom<T>(key, {required, defaultValue, required parse})`

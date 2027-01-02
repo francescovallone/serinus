@@ -1,75 +1,81 @@
-# Introduction
+# OpenAPI
 
-The OpenAPI Specification (OAS) is a standard for defining RESTful APIs. It allows developers to describe the structure of their APIs in a machine-readable format, which can be used to generate documentation, client libraries, and server stubs.
-
-Serinus provides a dedicated module which allows you to automatically generate an OpenAPI specification for your application based on the defined controllers and routes.
+`serinus_openapi` generates **OpenAPI 2.0, 3.0, or 3.1** specifications directly from your Serinus routes and [`serinus_contract`](/techniques/contracts) endpoints, and serves interactive docs using **Swagger UI** or **Scalar UI**.
 
 ## Installation
-
-To install the OpenAPI module, execute the following command:
 
 ```bash
 dart pub add serinus_openapi
 ```
 
-## Usage
+## Quick Setup
 
-Once the module is installed, you can import it and add it to your entrypoint module.
+Import `OpenApiModule.v31` (or `.v3` / `.v2`) in your root `AppModule`:
 
-```dart
-import 'package:serinus_openapi/serinus_openapi.dart';
+```dart canary
 import 'package:serinus/serinus.dart';
+import 'package:serinus_openapi/serinus_openapi.dart';
 
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      OpenApiModule.v3(
-        InfoObject(
-          title: 'Serinus OpenAPI Example',
-          version: '1.0.0',
-          description: 'An example of Serinus with OpenAPI integration',
-        ),
-      )
-    ],
-    controllers: [
-      AppController(),
-    ],
-    providers: [],
-  );
+final class AppModule extends Module {
+  AppModule()
+      : super(
+          imports: [
+            OpenApiModule.v31(
+              InfoObjectV31(
+                title: 'Orders API',
+                version: '1.0.0',
+                description: 'Orders backend service',
+              ),
+              path: 'openapi',
+              options: const ScalarUIOptions(), // or SwaggerUIOptions()
+            ),
+          ],
+          controllers: [OrdersController.new],
+        );
 }
 ```
 
-As you can see we are using a factory constructor called `v3` to create an OpenAPI 3 specification. You can provide an `InfoObject` which contains metadata about your API.
+Start your server and open `http://localhost:3000/openapi` in a browser.
 
-Doing this will generate a **minimal** OpenAPI specification. To generate a more complete specification, you can enable the analysis of your controllers and routes by setting the `analyze` parameter to `true`.
+### Endpoints Created Automatically
+
+All OpenAPI routes are automatically marked `versionNeutral` (so they stay reachable even if you enable API versioning):
+
+- `GET /openapi`: Interactive Scalar UI or Swagger UI
+- `GET /openapi/openapi.json`: Raw JSON specification
+- `GET /openapi/openapi.yaml`: Raw YAML specification
+- `GET /openapi?raw=true`: Raw spec in your configured default format (`parseType`)
+
+## Securing or Disabling Docs in Production
+
+You usually don't want internal API docs publicly exposed in production. Disable the module in release builds or protect it with any [Guard](/guards):
 
 ```dart
-OpenApiModule.v3(
-  InfoObject(
-    title: 'Serinus OpenAPI Example',
-    version: '1.0.0',
-    description: 'An example of Serinus with OpenAPI integration',
-  ),
-  analyze: true,
+OpenApiModule.v31(
+  InfoObjectV31(title: 'Orders API', version: '1.0.0'),
+  enabled: !kReleaseMode, // disabled automatically in AOT release builds
+  guards: const [FrontierGuard('admin')],
 )
 ```
 
-This will analyze your controllers and routes to generate a more complete OpenAPI specification, including paths, parameters, request bodies, and responses.
+## Exporting Specs in CI (Without Starting a Server)
 
-## Changing the Specification Path
-
-By default, the OpenAPI specification file is saved in the current working directory. You can change this by providing a custom path using the `specFileSavePath` parameter.
+Generate an OpenAPI document programmatically in a script or CI job using `OpenApiGenerator`:
 
 ```dart
-OpenApiModule.v3(
-  InfoObject(
-    title: 'Serinus OpenAPI Example',
-    version: '1.0.0',
-    description: 'An example of Serinus with OpenAPI integration',
-  ),
-  analyze: true,
-  specFileSavePath: 'openapi_spec/',
-)
+final docFromApp = OpenApiGenerator.fromApplication(
+  app,
+  version: OpenApiVersion.v3_1,
+  info: InfoObjectV31(title: 'Orders API', version: '1.0.0'),
+);
+
+final docFromContracts = OpenApiGenerator.fromContracts(
+  [UsersContract.getById, UsersContract.create],
+  version: OpenApiVersion.v3_1,
+);
 ```
 
-This will save the OpenAPI specification file in the `openapi_spec/` directory.
+## Next steps
+
+- Customize Swagger UI, Scalar UI, and caching in **[OpenAPI Renderer](/openapi/renderer)**.
+- Add detailed route schemas with `ApiRoute`, contracts, or optional static AST analysis in **[OpenAPI Advanced Usage](/openapi/advanced_usage)**.

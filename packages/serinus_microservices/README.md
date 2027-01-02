@@ -2,7 +2,10 @@
 
 # Serinus Microservices
 
-Serinus Microservices is a plugin that allows you to use microservice transporters and clients in your Serinus application.
+Multi-transport RPC and microservice toolkit for **Serinus v3**.
+
+- **`package:serinus_microservices/serinus_microservices.dart`** (WASM/Edge portable): `InMemoryTransport`, `ChannelTransport`, `HttpRpcModule`/`HttpRpcClient`, `ConnectRpcModule`/`ConnectRpcClient` (Connect & gRPC-Web), and `W3cTraceContext`.
+- **`package:serinus_microservices/io.dart`** (Dart VM & Native AOT): `TcpTransport`/`TcpClient`, `GrpcTransport`/`GrpcClient`, `GrpcServiceController`, `GrpcHealthService`, and `GrpcReflectionService`.
 
 ## Installation
 
@@ -10,62 +13,34 @@ Serinus Microservices is a plugin that allows you to use microservice transporte
 dart pub add serinus_microservices
 ```
 
-## Usage
-
-You can see the example usage in the example directory.
+## Quick Start (TCP Microservice)
 
 ```dart
 import 'package:serinus/serinus.dart';
-import 'package:serinus_microservices/transporters/tcp/tcp_transport.dart';
+import 'package:serinus_microservices/io.dart';
 
-class TestProvider extends Provider {
-  int counter = 0;
-
-  void increment() {
-    counter++;
-  }
-}
-
-class TestModule extends Module {
-  TestModule() : super(providers: [TestProvider()], exports: [TestProvider]);
-}
-
-class Test2Module extends Module {
-  Test2Module() : super(imports: [TestModule()], controllers: [Test2Controller()]);
-}
-
-class Test2Controller extends Controller {
-  Test2Controller() : super('/test2') {
-    on(Route.get('/'), (RequestContext context) async {
-      final provider = context.use<TestProvider>();
-      provider.increment();
-      return 'Counter: ${provider.counter}';
+final class MathController extends Controller with RpcController {
+  MathController() : super('/math') {
+    onMessage('math.sum', (RpcContext ctx) {
+      final nums = (ctx.payload as List).cast<num>();
+      return nums.fold<num>(0, (a, b) => a + b);
     });
   }
 }
 
-class AppController extends Controller with RpcController {
-  AppController() : super('/app') {
-    on(Route.get('/'), (RequestContext context) async {
-      final provider = context.use<TestProvider>();
-      return 'Counter: ${provider.counter}';
-    });
-    onMessage(RpcRoute(pattern: '*'), (RpcContext context) async {
-      final provider = context.use<TestProvider>();
-      return 'Counter: ${provider.counter}';
-    });
-  }
+final class MathModule extends Module {
+  MathModule() : super(controllers: [MathController.new]);
 }
 
-class AppModule extends Module {
-  AppModule() : super(imports: [Test2Module(), TestModule()], controllers: [AppController()]);
-}
-
-void main(List<String> arguments) async {
-  final application = await serinus.createMicroservice(
-    entrypoint: AppModule(),
-    transport: TcpTransport(TcpOptions(port: 3001)),
+Future<void> main() async {
+  final app = serinus.createMicroservice(
+    entrypoint: MathModule(),
+    transport: TcpTransport(const TcpOptions(host: '0.0.0.0', port: 4001)),
   );
-  await application.serve();
+  await app.serve();
 }
 ```
+
+## Documentation
+
+See **[serinus.app/microservices/](https://serinus.app/microservices/)** for TCP, gRPC, Connect/gRPC-Web, HTTP RPC, and hybrid application guides.

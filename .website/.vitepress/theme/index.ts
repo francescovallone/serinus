@@ -5,6 +5,7 @@ import { EnhanceAppContext } from 'vitepress'
 import '@avesbox/canary/style.css'
 import { setupCanaryTheme } from '@avesbox/canary'
 import PlaygroundEmbed from '../../components/playground/PlaygroundEmbed.vue'
+import DocDiagram from '../../components/diagrams/DocDiagram.vue'
 
 export default {
     extends: DefaultTheme,
@@ -12,6 +13,7 @@ export default {
     enhanceApp(ctx: EnhanceAppContext) {
         setupCanaryTheme(ctx.app)
         ctx.app.component('PlaygroundEmbed', PlaygroundEmbed)
+        ctx.app.component('DocDiagram', DocDiagram)
         DefaultTheme?.enhanceApp?.(ctx)
     }
 }

@@ -1,23 +1,25 @@
-# Run
+# `serinus run`
 
-This CLI command is used to serve your Serinus project.
+Runs your Serinus application from the entrypoint defined in `pubspec.yaml` (defaulting to `bin/<package_name>.dart`).
 
 ## Usage
 
-To serve your Serinus project, run the following command:
-
 ```bash
-serinus run
+serinus run [options]
 ```
-
-This command will start the server and serve your Serinus project with the `--observe` flag enabled.
 
 ## Options
 
-The `run` command has the following options:
+| Flag | Description |
+| --- | --- |
+| `-d`, `--dev` | Watch project files and restart the server automatically on changes. |
+| `-p`, `--port <port>` | Sets the `PORT` environment variable for the server process. |
+| `-a`, `--host <host>` | Sets the `HOST` environment variable for the server process. |
 
-| Option | Description | Default |
-| --- | --- | --- |
-| `--host` | The host to serve the application |  |
-| `--port` | The port to serve the application |  |
-| `--dev` | Enable the development mode and set up the watcher | false |
+## Example
+
+```bash
+serinus run --dev --host 0.0.0.0 --port 8080
+```
+
+Read `HOST` and `PORT` in your entrypoint (`Platform.environment['PORT']`) so CLI flags and production container env vars work seamlessly together.

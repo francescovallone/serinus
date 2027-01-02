@@ -1,142 +1,178 @@
-# Pipes
+# Validation & Pipes
 
-A pipe is a class annotated which extends the `Pipe` abstract class and override the `transform` method.
+Never trust raw input from an HTTP request. Serinus gives you two clean ways to parse and validate incoming data before your business logic runs:
+
+1. **Body validation (`validate:` / `InputValidator`)**: validate decoded JSON bodies and return structured `422 Unprocessable Content` errors.
+2. **Pipes (`Pipe<TIn, TOut>`)**: parse, normalize, or transform individual values (path params, query params, or decoded bodies) with automatic `400 Bad Request` errors when parsing fails.
+
+## Validating Request Bodies
+
+### Quick inline validation (`validate:`)
+
+For a single route, pass a `validate:` callback right alongside `body:`:
+
+```dart canary
+post<CreateUserDto, User>(
+  '/',
+  (RequestContext<CreateUserDto> ctx) => _users.create(ctx.body),
+  body: BodyDecoder.json(CreateUserDto.fromJson),
+  validate: (dto) {
+    if (dto.name.trim().length < 2) {
+      throw const UnprocessableContentException(
+        issues: [
+          ValidationIssue(
+            path: 'name',
+            message: 'Must be at least 2 characters',
+          ),
+        ],
+      );
+    }
+  },
+);
+```
+
+When `UnprocessableContentException` is thrown, Serinus automatically responds with HTTP `422` and a standard JSON error payload:
+
+```json
+{
+  "type": "about:blank",
+  "title": "Unprocessable Content",
+  "status": 422,
+  "detail": "Validation failed",
+  "errors": [
+    { "path": "name", "message": "Must be at least 2 characters" }
+  ]
+}
+```
+
+### Reusable validators (`InputValidator<T>`)
+
+When validation rules grow or are shared across routes, extract them into an `InputValidator<T>` class:
 
 ```dart
-import 'package:serinus/serinus.dart';
+final class CreateUserValidator implements InputValidator<CreateUserDto> {
+  const CreateUserValidator();
 
-class MyPipe extends Pipe {
   @override
-  Future<void> transform(ExecutionContext context) async {
-    // Transform the data here
+  void validate(HttpContext ctx, CreateUserDto value) {
+    final issues = <ValidationIssue>[];
+
+    if (value.name.trim().length < 2) {
+      issues.add(const ValidationIssue(
+        path: 'name',
+        message: 'Must be at least 2 characters',
+        code: 'min_length',
+      ));
+    }
+    if (!value.email.contains('@')) {
+      issues.add(const ValidationIssue(
+        path: 'email',
+        message: 'Must be a valid email address',
+        code: 'invalid_email',
+      ));
+    }
+
+    if (issues.isNotEmpty) {
+      throw UnprocessableContentException(issues: issues);
+    }
   }
 }
 ```
 
-Pipes have two typical use cases:
-
-1. **Data Transformation**: Pipes can be used to transform the input data before it reaches the route handler.
-2. **Data Validation**: Pipes can also be used to validate the incoming data by checking its structure, types, or values.
-
-In both cases pipes operate on the `ExecutionContext` before it reaches the route handler, allowing for a centralized way to manage and manipulate request data.
-
-Serinus comes with a number of built-in pipes that you can use out-of-the-box. You can also build your own custom pipes. In this chapter, we'll introduce the built-in pipes and show how to bind them to route handlers. We'll then examine several custom-built pipes to show how you can build one from scratch.
-
-::: info
-When a Pipe throws an exception it is handled by the exceptions layer. Given the above, it should be clear that when an exception is thrown in a Pipe, no other middleware, hooks or route handlers are subsequently executed.
-:::
-
-## Built-in Pipes
-
-Serinus comes with a number of built-in pipes that you can use out-of-the-box. These include:
-
-- DefaultValuePipe
-- BodySchemaValidationPipe
-- ParseDatePipe
-- ParseDoublePipe
-- ParseIntPipe
-- ParseBoolPipe
-
-## Binding pipes
-
-Pipes can be bound to route handlers or controllers in order to process incoming requests.
-
-### Routes
-
-When binding pipes to routes, you can specify them directly in the route handler definition. For example:
+Attach it to any route with `validators:`:
 
 ```dart
-class AppController extends Controller {
-
-    AppController(): super('/') {
-        on(
-            Route.get(
-                '/<id>',
-                pipes: {
-                    ParseIntPipe('id', bindingType: PipeBindingType.params)
-                }
-            ), 
-            (RequestContext context) async {
-                // Handle the request
-            }
-        );
-    }
-
-}
+post<CreateUserDto, User>(
+  '/',
+  _create,
+  body: BodyDecoder.json(CreateUserDto.fromJson),
+  validators: const [CreateUserValidator()],
+);
 ```
 
-In this example, the `ParseIntPipe` is applied to the `id` route parameter, ensuring that the parameter is parsed as an integer before the route handler is executed.
+## Parsing & Transforming Values with Pipes
 
-### Controllers
+For simple cases, `ctx.param<int>('id')` and `ctx.query<int?>('page')` already parse primitive types for you.
 
-```dart
-class AppController extends Controller {
+Reach for a **Pipe** when you want **default values**, **chained transformations**, or **reusable domain parsing** (like "must be a positive integer" or "trim and lowercase").
 
-    @override
-    List<Pipe> get pipes => [
-        ParseIntPipe('id', bindingType: PipeBindingType.params)
-    ]
+### Using built-in pipes
 
-    AppController(): super('/') {
-        on(
-            Route.get('/<id>'),
-            (context) async {
-                // Handle the request
-            }
-        );
-    }
+Use `ctx.paramWith`, `ctx.queryWith`, or `ctx.pipe`, and chain pipes together with `.then(...)`:
 
-}
-```
+```dart canary
+final class ProductsController extends Controller {
+  ProductsController() : super('/products') {
+    get('/', _list);
+    get('/:id', _getById);
+  }
 
-In this example, the `ParseIntPipe` is applied to all the routes of the `AppController`, ensuring that the parameter is parsed as an integer before the route handler is executed.
-
-## Global Pipes
-
-Pipes, like hooks, can be applied globally to all routes and controllers. This is useful for applying common transformations or validations across your entire application.
-
-To add a global pipe you need to use the same `use` method that you use for hooks in the application.
-
-```dart
-Future<void> main() async {
-    final application = await serinus.createApplication(
-        entrypoint: AppModule(),
-        host: InternetAddress.anyIPv4.address,
-        logger: ConsoleLogger(prefix: 'Serinus New Logger'),
+  Future<Map<String, Object?>> _list(HttpContext ctx) async {
+    // Defaults to "1" when ?page= is missing or empty, then parses to int
+    final page = await ctx.queryWith(
+      'page',
+      const DefaultValuePipe<String>('1', treatEmptyStringAsNull: true)
+          .then(const ParseIntPipe()),
     );
-    application.use(MyGlobalPipe());
-    application.serve();
-}
-```
+    return {'page': page};
+  }
 
-Once a pipe is added as a global pipe, it will be applied to all incoming requests, regardless of the route or controller.
-
-## Transform the body of a request
-
-Pipes can be used to transform the body of a request before it reaches the route handler. This is useful for scenarios where you want to modify the incoming data or extract specific information from it.
-
-In the `transform` method of a pipe, you can access the request body using the `switchToHttp` method of the `ExecutionContext`. You can then modify the body and replace it using the `replaceRawBody` method. Here's an example:
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class MyPipe extends Pipe {
-  @override
-  Future<void> transform(ExecutionContext context) async {
-    final reqContext = context.switchToHttp();
-    print('Request path: ${reqContext.request.path}');
-    print('Request body before transformation: ${reqContext.body}');
-    final obj = object({
-      'name': string(),
-      'value': number(),
-      'data': string(),
-    });
-    final result = obj.parse(reqContext.body);
-    (result.value).remove('data');
-    reqContext.replaceRawBody(result.value);
-    print('Request body after transformation: ${reqContext.body}');
+  Future<Map<String, Object?>> _getById(HttpContext ctx) async {
+    final id = await ctx.paramWith('id', const ParseIntPipe());
+    return {'id': id};
   }
 }
 ```
 
-In this example, the pipe transforms the incoming request body by parsing it, removing the `data` property, and replacing the original body with the modified version. The transformed body is then available in the route handler when the request is processed.
+### Transforming a decoded body
+
+Attach a pipe directly to any `BodyDecoder` with `.pipe(...)` to normalize fields before they reach your handler:
+
+```dart
+final normalizedUserBody = BodyDecoder.json(CreateUserDto.fromJson).pipe(
+  TransformPipe<CreateUserDto, CreateUserDto>(
+    (dto) => CreateUserDto(
+      name: dto.name.trim(),
+      email: dto.email.trim().toLowerCase(),
+    ),
+  ),
+);
+
+post<CreateUserDto, User>('/', _create, body: normalizedUserBody);
+```
+
+### Writing a custom Pipe
+
+Extend `Pipe<TIn, TOut>` and implement `transform(value, ctx)`:
+
+```dart
+final class PositiveIntPipe extends Pipe<String?, int> {
+  const PositiveIntPipe();
+
+  @override
+  int transform(String? value, HttpContext ctx) {
+    final parsed = const ParseIntPipe().transform(value, ctx);
+    if (parsed <= 0) {
+      throw const BadRequestException('Value must be a positive integer');
+    }
+    return parsed;
+  }
+}
+```
+
+Now any handler can enforce positive IDs in one line:
+
+```dart
+final id = await ctx.paramWith('id', const PositiveIntPipe());
+```
+
+## Built-in Pipes Reference
+
+| Pipe | Input → Output | What it does |
+| --- | --- | --- |
+| `ParseIntPipe({radix, onError})` | `String?` → `int` | Parses an integer or throws `400 Bad Request`. |
+| `ParseDoublePipe({onError})` | `String?` → `double` | Parses a finite double or throws `400 Bad Request`. |
+| `ParseBoolPipe({onError})` | `String?` → `bool` | Accepts `true`/`false`/`1`/`0` or throws `400 Bad Request`. |
+| `ParseDatePipe({onError})` | `String?` → `DateTime` | Parses an ISO-8601 date or throws `400 Bad Request`. |
+| `DefaultValuePipe<T>(value, {treatEmptyStringAsNull})` | `T?` → `T` | Substitutes `value` when input is `null` (or empty). |
+| `TransformPipe<TIn, TOut>(mapper)` | `TIn` → `TOut` | Runs a sync or async mapping function. |

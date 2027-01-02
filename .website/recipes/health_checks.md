@@ -1,70 +1,61 @@
 # Health Checks
 
-Healthchecks are crucial when it comes to complex backend setups. They allow you to monitor the health of your application and ensure that it is running smoothly. Most of the time, a health check is a simple endpoint that returns a status code indicating whether the application is healthy or not.
+Container platforms like Kubernetes, Cloud Run, and Docker rely on two lightweight endpoints to manage your server safely:
+- **Liveness (`/healthz`)**: Is the process alive and responding? Should be instant and touch no external services.
+- **Readiness (`/readyz`)**: Are dependencies (like your database) ready to handle traffic? Returns `503` if degraded so load balancers stop sending traffic until it recovers.
 
-Serinus provides the `HealthCheckModule`, which allows you to easily create health check endpoints for your application.
+## Liveness & Readiness Controller
 
-## Getting Started
-
-To get started with health checks in Serinus, you nbeed to install the `serinus_health_checks` package:
-
-```bash
-dart pub add serinus_health_checks
-```
-
-## Setting up a Health Check
-
-An health check represents a summary of health indicators. A health indicators executes a check of a server to determine if it is healthy or not. `serinus_health_checks` provides a set of built-in health indicators, such as:
-
-- `MemoryHealthIndicator`: checks the memory usage of the application.
-- `DiskHealthIndicator`: checks the disk usage of the application.
-- `HttpPingIndicator`: checks the availability of an HTTP endpoint.
-- `LoxiaHealthIndicator`: checks the connectivity to a database through `loxia`.
-
-To get start with your health checks, you can add the `HealthCheckModule` to your Serinus application and configure it with the desired health indicators. For example:
+Mark both endpoints `versionNeutral` and `skipRateLimit` so probes are never blocked by API versioning or rate limiting:
 
 ```dart
 import 'package:serinus/serinus.dart';
-import 'package:serinus_health_checks/serinus_health_checks.dart';
 
-class AppModule extends Module {
-  AppModule()
-	: super(
-		imports: [
-		  HealthCheckModule(
-			indicators: [
-			  MemoryHealthIndicator(),
-			  DiskHealthIndicator(),
-			  HttpPingIndicator('example', 'https://example.com'),
-			],
-		  ),
-		],
-		controllers: [AppController()],
-	  );
-}
-```
+final class HealthController extends Controller {
+  final DbPool _db = inject();
 
-In this example, we have added three health indicators: `MemoryHealthIndicator`, `DiskHealthIndicator`, and `HttpPingIndicator`. The `HttpPingIndicator` checks the availability of the `https://example.com` endpoint.
+  HealthController() : super('/') {
+    // Pre-encoded liveness check (zero allocations per request)
+    onStatic(
+      const Route.get(
+        '/healthz',
+        versions: [versionNeutral],
+        metadata: skipRateLimit,
+      ),
+      {'status': 'ok'},
+    );
 
-## Custom Health Indicators
+    // Readiness probe verifying database connectivity
+    get(
+      '/readyz',
+      _readiness,
+      versions: const [versionNeutral],
+      metadata: skipRateLimit,
+    );
+  }
 
-In some cases the provided health indicators may not be sufficient for your needs. In such cases, you can create your own custom health indicators by implementing the `HealthIndicator` interface. For example:
-
-```dart
-import 'package:serinus_health_checks/serinus_health_checks.dart';
-
-class CustomHealthIndicator implements HealthIndicator {
-  @override
-  Future<HealthIndicatorCheck> pingCheck() async {
-	// Perform your custom health check logic here
-	final isHealthy = await performCustomCheck();
-
-	return (
-		status: isHealth ? HealthStatus.up : HealthStatus.down,
-		details: {'custom': 'Custom health check result'},
-	);
+  Future<Response> _readiness(HttpContext ctx) async {
+    final dbOk = await _db.ping();
+    if (!dbOk) {
+      return Response.json(
+        {'status': 'degraded', 'checks': {'database': 'down'}},
+        status: StatusCode.serviceUnavailable,
+      );
+    }
+    return Response.json({'status': 'ready', 'checks': {'database': 'up'}});
   }
 }
 ```
 
-In this example, we have created a custom health indicator called `CustomHealthIndicator`. The `pingCheck` method contains the logic for performing the health check and returns a `HealthIndicatorCheck` record that indicates whether the application is healthy or not, along with any additional details.
+## Pairing with Global Prefix & Graceful Shutdown
+
+If your API uses a `GlobalPrefix` (like `/api`), exclude `/healthz` and `/readyz` so orchestrators can probe them at the root, and enable graceful shutdown draining:
+
+```dart
+final app = serinus.createApplication(
+  entrypoint: AppModule(),
+  globalPrefix: const GlobalPrefix('/api', exclude: ['/healthz', '/readyz']),
+)..enableShutdownHooks(drainTimeout: const Duration(seconds: 25));
+```
+
+When `SIGTERM` arrives during a deployment, Serinus stops accepting new connections, finishes in-flight requests up to `drainTimeout`, and disposes your providers cleanly.

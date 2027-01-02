@@ -1,35 +1,63 @@
 # Introduction
 
-Serinus is purpose-built for Flutter and Dart developers who want to write their backend in the exact same language they use for their frontend. If you are looking to unify your tech stack, seamlessly share data models across environments, and build robust server-side applications without the cognitive load of context-switching, this framework is for you.
+Serinus is a backend framework for **Dart** built for teams that want clean, predictable architecture without fighting boilerplate or code generation.
 
-When it comes to your backend, reliability is everything. Serinus is designed from the ground up for production deployments and stability. Built directly on Dart's bare HttpServer for maximum performance, it still securely provides a way to use existing shelf middlewares and handlers, allowing you to leverage battle-tested community packages without compromise.
+If you have used **NestJS**, **FastAPI**, or **Elysia**, Serinus will feel familiar right away: you organize your app into **Modules**, handle HTTP requests in **Controllers**, and keep business logic in plain Dart **Providers** wired together with Dependency Injection.
 
-Furthermore, Serinus isn't just a standalone tool, it is backed by the Avesbox ecosystem, which aims to provide a complete, mature environment for building web applications in Dart.
+## What Serinus looks like
 
-## At a Glance
+Here is a complete HTTP API with a controller, a route parameter, and JSON output:
 
-Serinus v3 compiles cleanly to WebAssembly — click any endpoint below to execute a real Serinus request right in your browser.
+```dart canary
+import 'package:serinus/serinus.dart';
+
+final class GreetingController extends Controller {
+  GreetingController() : super('/greetings') {
+    get('/', (ctx) => {'message': 'Hello from Serinus!'});
+    get('/:name', (ctx) {
+      final name = ctx.param<String>('name');
+      return {'message': 'Hello, $name!'};
+    });
+  }
+}
+
+final class AppModule extends Module {
+  AppModule() : super(controllers: [GreetingController.new]);
+}
+
+Future<void> main() async {
+  final app = serinus.createApplication(entrypoint: AppModule());
+  await app.serve();
+}
+```
+
+Return a `Map`, `List`, or `String` from any handler and Serinus serializes it for you. Throw an `HttpException` and Serinus formats a consistent JSON error response automatically.
+
+## Try it right here
+
+Edit and call a real Serinus application running directly in your browser via WebAssembly:
 
 <PlaygroundEmbed preset="at-glance" />
 
-## Installation
+## Why Serinus?
 
-To get started, you can either scaffold the project with the Serinus CLI, or create a new Dart project and add the Serinus package to the `pubspec.yaml` file.
+- **Architecture that scales with your team**: Split features into self-contained modules with clear boundaries, instead of letting one router file grow out of control.
+- **Zero code generation required**: Dependency injection, routing, validation, and JSON handling work out of the box with standard Dart. No `build_runner` step is required to add a route or service.
+- **Batteries included when you need them**: CORS, CSRF, rate limiting, sessions, compression, file uploads, SSE, WebSockets, OpenAPI docs, and in-memory testing are all first-class.
+- **Share Dart between Flutter and your server**: Reuse models and even typed API contracts (`serinus_contract` + `serinus_client`) across your backend and Flutter apps.
+- **Runs anywhere Dart compiles**: Deploy as a Dart VM process, a single native AOT binary, a multi-isolate cluster, or compile the core to JavaScript and WebAssembly.
 
-To scaffold the project with the Serinus CLI, run the following command. This command will create a new Dart project with the Serinus package already added to the `pubspec.yaml` file and the necessary files to get started.
+::: tip Prefer a single-file server?
+You don't have to use modules and controllers for small scripts or prototypes. Check out [Minimal Application](/recipes/minimal_application) for an Express/Hono-style single-file API using `serinus.createMinimalApplication()`.
+:::
 
-```bash
-dart pub global activate serinus_cli
-serinus create my_project
-```
+## Requirements
 
-You can now navigate to the project folder and run the following command to start the server.
+- **Dart SDK `>= 3.13.0 < 4.0.0`**
 
-```bash
-dart pub get
-serinus run --dev
-```
+## Where to go next
 
-This will start the server on `http://localhost:3000` in development mode allowing you to leverage on an hot-restarter to automatically restart the server when a file is changed.
-
-
+- **[Quick Start](/quick_start)**: Install the CLI, create your first project, and understand every generated file.
+- **[How Serinus Works](/how_it_works)**: See how modules, controllers, providers, and the request lifecycle fit together.
+- **[Build Your First API](/first_api)**: Follow a step-by-step guide to build and test a complete Todo API.
+- **Upgrading from v2?** Jump to the [2.x to 3.0 Migration Guide](/migrations/2_to_3).

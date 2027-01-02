@@ -1,50 +1,43 @@
 # CSRF Protection
 
-CSRF (Cross-Site Request Forgery) protection is a security feature that prevents unauthorized commands from being executed on behalf of an authenticated user. Serinus provides a built-in CSRF hook to help developers implement this protection in their applications.
+If your app authenticates browser users with **cookies** (such as [`SessionMiddleware`](/techniques/session)), you should protect state-changing endpoints (`POST`, `PUT`, `PATCH`, `DELETE`) against Cross-Site Request Forgery.
 
-The CSRF hook works by generating a unique token for each user session and validating it on each request that modifies data (e.g., POST, PUT, DELETE). This ensures that only requests originating from the same domain are allowed to modify data.
+`CsrfMiddleware` protects your routes automatically using two layers: modern browser **Fetch Metadata** (`Sec-Fetch-Site`) and a **double-submit cookie token**.
 
-## Usage
+## Quick Setup
 
-To use the CSRF hook, simply add it to your application's hooks list:
+Register `CsrfMiddleware` globally:
 
 ```dart
-import 'package:serinus/serinus.dart';
-import 'package:serinus/hooks/csrf_hook.dart';
-
-void main() {
-  final application = await serinus.createApplication(
-    entrypoint: AppModule(),
-  );
-  application.use(CsrfHook());
-  await application.serve();
-}
+final app = serinus.createApplication(entrypoint: AppModule());
+app.use(
+  CsrfMiddleware(
+    cookieName: '_csrf',
+    headerName: 'x-csrf-token',
+    sameSite: SameSite.lax,
+    secure: true, // set false only for local http://localhost development
+    checkFetchMetadata: true,
+    skip: (ctx) => ctx.normalizedPath.startsWith('/webhooks/'),
+  ),
+);
 ```
 
-The hook will automatically generate and validate CSRF tokens for all HTTP requests. It skips validation for safe methods like GET, HEAD, and OPTIONS.
+## How It Works
 
-## Configuration
+1. On safe requests (`GET`, `HEAD`, `OPTIONS`, `TRACE`), `CsrfMiddleware` ensures a random CSRF cookie is set and exposes its value on `ctx.csrfToken`.
+2. Your frontend reads that token (either from a `GET /csrf-token` endpoint or from a server-rendered form) and sends it back in the `x-csrf-token` header on every `POST`/`PUT`/`PATCH`/`DELETE`.
+3. `CsrfMiddleware` verifies both the `Sec-Fetch-Site` header and that `x-csrf-token` matches the `_csrf` cookie using a constant-time check. Missing or mismatched tokens return **`403 Forbidden`**.
 
-The `CsrfHook` can be configured with the following parameters:
-
-- `ignoreMethods`: A list of HTTP methods for which CSRF validation is skipped (default: `['GET', 'HEAD', 'OPTIONS']`).
-- `headerName`: The name of the header to check for the CSRF token (default: `'x-csrf-token'`).
-- `sessionKey`: The key used to store the CSRF token in the session (default: `'csrf_token'`).
-- `cookieName`: The name of the cookie to set with the CSRF token (default: `'XSRF-TOKEN'`).
-- `onTokenInvalid`: A callback function that is called when the CSRF token is invalid. By default, it returns a `ForbiddenException` with the message 'Invalid CSRF Token'.
-
-Example configuration:
+### Exposing the Token to a SPA
 
 ```dart
-CsrfHook(
-  ignoreMethods: ['GET', 'HEAD'],
-  headerName: 'X-CSRF-Token',
-  sessionKey: 'my_custom_csrf_key',
-  cookieName: 'MY_CUSTOM_COOKIE_NAME',
-  onTokenInvalid: () {
-    // Custom handling for invalid CSRF tokens
-    print('CSRF token is invalid');
-    return ForbiddenException('Custom CSRF error message');
-  },
-)
+get('/csrf-token', (HttpContext ctx) => {'token': ctx.csrfToken});
+```
+
+## Exempting Specific Routes (`skipCsrf`)
+
+Third-party webhooks or stateless `Authorization: Bearer` endpoints don't use browser cookies. Opt individual routes out with `skipCsrf` route metadata:
+
+```dart
+post('/webhooks/github', _handleWebhook, metadata: skipCsrf);
 ```

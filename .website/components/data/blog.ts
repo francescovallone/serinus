@@ -21,6 +21,17 @@ export interface Post {
 }
 
 export const posts: Post[] = [
+    // DRAFT: Uncomment and update cover image/date when ready to publish Serinus 3.0
+    {
+        title: 'Serinus 3.0 - Open Skies',
+        src: '/blog/serinus_3_0/serinus_3_0.webp',
+        alt: 'Serinus 3.0 - Open Skies',
+        desc: 'A transport-agnostic core, plain-Dart DI with full lifetimes, a unified request pipeline, shared Dart contracts, built-in security, clustering, and zero-socket testing.',
+        author: 'Francesco Vallone',
+        date: 'TBD',
+        href: '/blog/serinus_3_0',
+        tags: ['releases'],
+    },
     // {
     //     title: 'Why Dart Backends Need Architecture, Not Just Scaffolding',
     //     src: '/blog/architecture_over_scaffolding/architecture_over_scaffolding.webp',

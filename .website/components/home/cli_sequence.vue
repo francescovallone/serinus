@@ -15,7 +15,7 @@ const props = withDefaults(defineProps<{
 	classes?: string;
 }>(), {
 	successMessage: 'Congrats, you are good to go!',
-	successLinkHref: 'https://serinus.app/introduction.html',
+	successLinkHref: '/introduction',
 	successLinkLabel: 'Read the documentation',
 	classes: 'max-w-2/3'
 });
@@ -97,8 +97,6 @@ function copyAndAdvance(text: string) {
 						{{ ' ' }}
 						<a
 							:href="successLinkHref"
-							target="_blank"
-							rel="noopener noreferrer"
 							class="text-primary underline hover:text-primary/80 transition-colors"
 						>
 							{{ successLinkLabel }}

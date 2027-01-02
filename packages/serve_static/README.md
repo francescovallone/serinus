@@ -25,6 +25,7 @@ class AppModule extends Module {
             ServeStaticModule(
               rootDirectory: 'public',
               serveRoot: '/static',
+              precompressed: true,
               exclude: const ['/secret'],
               maxAge: const Duration(hours: 1),
               immutable: true,

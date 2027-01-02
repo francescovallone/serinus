@@ -11,21 +11,21 @@ const features = [
   {
     icon: MarkdownIcon,
     title: 'AGENTS.md',
-    description: "Generate a comprehensive AGENTS.md (or CLAUDE.md) file for your team, detailing Serinus capabilities, best practices, and example patterns for your use case.",
-    tag: 'Documentation',
+    description: 'Sync version-matched Serinus docs into .serinus-docs/ and generate a concise AGENTS.md index so any coding agent uses the exact APIs installed in your project.',
+    tag: 'Universal',
 	command: 'serinus agents'
   },
   {
     icon: BrainIcon,
-    title: 'Skills',
-    description: 'Generate all the skills needed to develop your applications, from a minimal application to a fully modular application connected to microservices.',
-    tag: 'Skill Generation',
-	command: 'skills get'
+    title: 'CLAUDE.md',
+    description: 'Wire both AGENTS.md and CLAUDE.md in one command so Claude Code and other assistants stay grounded in your project\'s Serinus version.',
+    tag: 'Claude Code',
+	command: 'serinus agents --claude'
   },
   {
     icon: BracesFile,
     title: 'llms.txt',
-    description: 'Serinus website ships with a llms.txt, making it extremely AI-friendly and providing a single source of truth for all LLM-related information about Serinus.',
+    description: 'Every documentation page is published in llms.txt and llms-full.txt, ready to feed straight into Cursor, Windsurf, ChatGPT, or custom agent workflows.',
     tag: 'LLM Reference',
   },
 ];
@@ -48,8 +48,8 @@ const features = [
             class="lg:col-span-4"
           >
         	<div class="mb-6 flex items-center gap-3">
-				<BrainIcon class="h-5 w-5 text-primary" />
-				<p class="tag text-primary">AI-Ready</p>
+				<BrainIcon class="h-5 w-5 text-primary-ink" />
+				<p class="tag text-primary-ink">AI-Ready</p>
 			</div>
             <div class="text-4xl md:text-5xl font-display font-bold leading-tight">
               Built for the

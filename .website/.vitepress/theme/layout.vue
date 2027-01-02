@@ -33,7 +33,7 @@ import OpenIn from '../../components/open-in.vue';
         <template #layout-bottom>
             <div class="flex w-full gap-8 items-center 2xl:px-64 lg:px-16 px-8 flex-col py-8 z-40" v-if="route.data.frontmatter['layout'] !== 'page' && route.data.frontmatter['sidebar'] !== false">
                 <p class="text-sm">
-                    © 2025 Francesco Vallone. Built with 💙 and <a href="https://dart.dev" class="text-serinus hover:text-serinus-2 underline" target="_blank">Dart</a> 🎯 | One of the 🐤 of <a href="https://avesbox.com" class="text-serinus hover:text-serinus-2 underline" target="_blank">Avesbox</a>.
+                    © {{ new Date().getFullYear() }} Francesco Vallone. Built with 💙 and <a href="https://dart.dev" class="text-serinus hover:text-serinus-2 underline" target="_blank">Dart</a> 🎯 | One of the 🐤 of <a href="https://avesbox.com" class="text-serinus hover:text-serinus-2 underline" target="_blank">Avesbox</a>.
                 </p>
             </div>
             <footer v-if="(route.data.frontmatter['layout'] === 'page' || route.data.frontmatter['sidebar'] === false) && route.data.frontmatter['footer'] !== false" class="border-t-2 border-border bg-card z-10">
@@ -45,7 +45,7 @@ import OpenIn from '../../components/open-in.vue';
                                 <span class="text-xl font-display font-bold text-foreground">Serinus</span>
                             </a>
                             <p class="text-muted-foreground mb-6! leading-relaxed">
-                                The first Dart backend framework, opinionated to just the right degree.
+                                The modular, high-performance backend framework for Dart.
                             </p>
                             <div class="flex items-center gap-2">
                                 <a
@@ -80,9 +80,7 @@ import OpenIn from '../../components/open-in.vue';
                             <ul class="space-y-3">
                                 <li>
                                     <a
-                                        href="https://serinus.app/introduction.html"
-                                        target="_blank"
-                                        rel="noopener noreferrer"
+                                        href="/introduction"
                                         class="text-muted-foreground! hover:text-primary! transition-colors hover-underline"
                                     >
                                         Docs
@@ -170,7 +168,7 @@ import OpenIn from '../../components/open-in.vue';
                     </div>
                     <div class="mt-16 pt-8 border-t border-border flex flex-col md:flex-row justify-between items-center gap-4">
                         <p class="text-sm text-muted-foreground font-mono">
-                            © 2025 Francesco Vallone
+                            © {{ new Date().getFullYear() }} Francesco Vallone
                         </p>
                         <p class="text-sm text-muted-foreground">
                             One of the 🐤 of

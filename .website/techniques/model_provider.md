@@ -1,74 +1,105 @@
-# Model Provider
+# Codecs & Serialization
 
-One of the most common part when dealing with APIs is to provide a way to interact with the data. Although a Map is a good way to represent data, it is not the best way to interact with it. But what if you could generate and use classes to interact with the data? That's what the `ModelProvider` does.
+By default, Serinus serializes `Map`, `List`, `String`, and primitive Dart types automatically. When you work with your own **model and DTO classes**, Serinus gives you two ways to handle JSON conversion without reflection:
 
-The `ModelProvider` is a special class that maps Serinus body objects to Dart classes. It is a way to generate classes that represent the data received from the API like a FormData Object or a JSON object.
+1. **`JsonEncodable`**: mix into any response model so you can return it directly from handlers.
+2. **`jsonCodec` / `valueCodec`**: register reusable encoders/decoders once on a `Module` so you don't have to pass `BodyDecoder.json(...)` on every route.
 
-::: tip
-While extending the ModelProvider class yourself is a good way to have full control over the conversion process, it is recommended to use the serinus generate models command to generate a model provider class for your project.
-:::
+## Returning Models as JSON (`JsonEncodable`)
 
-To generate a model provider in your project just execute the command below:
+Mix `JsonEncodable` into any model and implement `toJson()`. Returning a `User`, `List<User>`, or a `Map` containing `User` objects will serialize to JSON automatically:
+
+```dart
+import 'package:serinus/serinus.dart';
+
+final class User with JsonEncodable {
+  final int id;
+  final String name;
+
+  const User({required this.id, required this.name});
+
+  @override
+  Map<String, Object?> toJson() => {'id': id, 'name': name};
+}
+```
+
+## Automatic Body Decoding (`jsonCodec`)
+
+If you use the same DTO across several endpoints, repeating `body: BodyDecoder.json(CreateUserDto.fromJson)` gets noisy.
+
+Register a `jsonCodec<T>` once in your `Module` (or in `serinus.createApplication(codecs: [...])`):
+
+```dart
+final class CreateUserDto {
+  final String name;
+  final String email;
+
+  const CreateUserDto({required this.name, required this.email});
+
+  factory CreateUserDto.fromJson(Map<String, Object?> json) => CreateUserDto(
+    name: json['name']! as String,
+    email: json['email']! as String,
+  );
+
+  Map<String, Object?> toJson() => {'name': name, 'email': email};
+}
+
+final class UsersModule extends Module {
+  UsersModule()
+      : super(
+          codecs: [
+            jsonCodec<CreateUserDto>(
+              CreateUserDto.fromJson,
+              toJson: (u) => u.toJson(),
+              validate: (u) {
+                if (u.name.trim().isEmpty) {
+                  throw const UnprocessableContentException(
+                    issues: [ValidationIssue(path: 'name', message: 'Required')],
+                  );
+                }
+              },
+            ),
+          ],
+          controllers: [UsersController.new],
+        );
+}
+```
+
+Now any route typed with `RequestContext<CreateUserDto>` decodes and validates the body automatically, with no `body:` argument needed:
+
+```dart
+final class UsersController extends Controller {
+  UsersController() : super('/users') {
+    post<CreateUserDto, User>('/', (RequestContext<CreateUserDto> ctx) {
+      return User(id: 1, name: ctx.body.name);
+    });
+  }
+}
+```
+
+## Custom Path & Query Types (`valueCodec`)
+
+Built-in `ctx.param<T>` and `ctx.query<T>` support `String`, `int`, `double`, `bool`, `Uri`, and `DateTime`. To parse your own types (such as a `Uuid` value object or an enum) directly with `ctx.param<UserId>('id')`, register a `valueCodec<T>`:
+
+```dart
+codecs: [
+  valueCodec<UserId>(
+    (raw) => UserId.parse(raw),
+    format: (id) => id.value,
+  ),
+],
+```
+
+## Generating Codecs Automatically with the CLI
+
+If your project already uses `json_serializable`, `freezed`, or `dart_mappable`, you don't need to register every model by hand. Run:
 
 ```bash
 serinus generate models
 ```
 
-## Usage
+The CLI scans your models and creates `lib/model_codecs.dart` exporting `<projectName>ModelCodecs`, which you can pass directly to `Module(codecs: myAppModelCodecs)` or `serinus.createApplication(codecs: myAppModelCodecs)`.
 
-We have now generated a model provider class in the `models` directory of your project but the Serinus application is not aware of it yet. To make the application aware of the model provider, you need to pass it to the `modelProvider` parameter of the `createApplication` method.
+## Custom Global JSON Codec
 
-```dart
-import 'package:serinus/serinus.dart';
-
-import 'models/model_provider.dart';
-
-Future<void> main() async {
-  final app = await serinus.createApplication(
-      entrypoint: AppModule(), host: '0.0.0.0', port: 3000, modelProvider: MyModelProvider());
-  await app.serve();
-}
-```
-
-Now that the application is aware of the model provider, you can use it to convert the body of the request to a Dart class.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class User {
-  final String name;
-  final String email;
-
-  User({required this.name, required this.email});
-
-  factory User.fromJson(Map<String, dynamic> json) {
-    return User(name: json['name'], email: json['email']);
-  }
-}
-
-class UsersController extends Controller {
-  UsersController() : super('/users') {
-    on(Route.post('/'), body: User, (RequestContext context) async {
-      final user = context.bodyAs<User>();
-      return 'User created';
-    });
-  }
-}
-
-```
-
-But wait it becomes even better! Even tho during the generation the `ModelProvider` will look up for the `fromJson` method and the `toJson` method, you can also add more methods that the `ModelProvider` will use to convert the data.
-
-To do that you need just to add the configuration to your pubspec.yaml file.
-
-```yaml
-serinus:
-  models:
-    extensions:
-      - test
-    deserialize_keywords:
-      - keyword: fromRequest
-        static_method: true
-    serialize_keywords:
-      - keyword: toResponse
-```
+To swap the underlying JSON encoder/decoder globally (for example to use a custom `JsonUtf8Encoder`), pass `jsonCodec:` to `serinus.createApplication(...)` or `DartIoHttpEngine(...)`.

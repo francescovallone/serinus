@@ -1,67 +1,37 @@
----
-outline: [2, 4]
----
+# Deploying to Google Cloud Run
 
-# Cloud Run Deployment
+Fast native AOT cold starts and small `FROM scratch` Docker images make Serinus a natural fit for serverless containers on Google Cloud Run.
 
-Serinus applications can be easily deployed to Google Cloud Run, allowing you to leverage the scalability and reliability of Google's infrastructure for your applications.
+## 1. Listen on `PORT` and `0.0.0.0`
 
-## Prerequisites
+Cloud Run passes the listening port in the `PORT` environment variable (default `8080`) and sends `SIGTERM` when scaling an instance down:
 
-Before deploying your Serinus application to Cloud Run, ensure you have the following:
+```dart
+import 'dart:io' as io;
+import 'package:serinus/serinus.dart';
 
-- A Google Cloud account with billing enabled.
-- The Google Cloud SDK installed and configured on your local machine.
-- Docker installed on your local machine.
-- A Serinus application ready for deployment.
+Future<void> main() async {
+  final port = int.tryParse(io.Platform.environment['PORT'] ?? '') ?? 8080;
+  final app = serinus.createApplication(
+    entrypoint: AppModule(),
+    host: '0.0.0.0',
+    port: port,
+    logger: ConsoleLogger(json: true),
+  )..enableShutdownHooks(drainTimeout: const Duration(seconds: 10));
 
-## Steps to Deploy
-
-### 1. Build the Docker Image
-
-First, create a Dockerfile for your Serinus application if you haven't already. You can use the `serinus deploy` command to generate a Dockerfile automatically:
-
-```bash
-serinus deploy
+  await app.serve();
+}
 ```
 
-This command will create a Dockerfile in your project directory with all the necessary configurations.
-
-Next, build the Docker image using the following command:
+## 2. Generate the Dockerfile & Deploy
 
 ```bash
-docker build -t gcr.io/[PROJECT-ID]/[IMAGE-NAME] .
+serinus deploy --port 8080 --output server
+
+gcloud run deploy my-serinus-api \
+  --source . \
+  --region europe-west1 \
+  --allow-unauthenticated
 ```
 
-Replace `[PROJECT-ID]` with your Google Cloud project ID and `[IMAGE-NAME]` with a name for your Docker image.
-
-### 2. Push the Docker Image to Google Container Registry
-
-Login to the Google Cloud Container Registry:
-
-```bash
-gcloud auth configure-docker
-```
-
-Push the Docker image to Google Container Registry using the following command:
-
-```bash
-docker push gcr.io/[PROJECT-ID]/[IMAGE-NAME]
-```
-
-### 3. Deploy to Cloud Run
-
-Finally, deploy your Docker image to Cloud Run with the following command:
-
-```bash
-gcloud run deploy [SERVICE-NAME] --image=gcr.io/[PROJECT-ID]/[IMAGE-NAME]
-```
-
-Replace `[SERVICE-NAME]` with the name you want for your Cloud Run service.
-
-A prompt will appear asking you to select a region and whether you want to allow unauthenticated invocations. Choose the appropriate options based on your requirements.
-
-### 4. Access Your Application
-
-Once the deployment is complete, you will receive a URL for your Cloud Run service. You can access your Serinus application by navigating to this URL in your web browser.
-And that's it! Your Serinus application is now deployed and running on Google Cloud Run.
+Point Cloud Run's startup and liveness probes at `/healthz` and `/readyz` (see **[Health Checks](/recipes/health_checks)**) for zero-downtime deployments.

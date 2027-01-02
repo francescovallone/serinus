@@ -1,55 +1,114 @@
-# File upload
+# File Upload, Storage & Downloads
 
-To handle file uploading, Serinus provides a built-in way to manage multipart/form-data requests. The body of such requests will be parsed as a `FormData` object, which contains both fields and files.
+Serinus handles file uploads in two ways depending on file size, plus built-in file downloads with `ETag`, `304 Not Modified`, and byte-range (`Range`) support:
 
-## Basic Example
+- **Small files (avatars, forms, PDFs)** → use **`BodyDecoder.multipart()`** to read files into memory conveniently.
+- **Large files (videos, archives, bulk uploads)** → use **`BodyDecoder.multipartStream()`** to stream parts straight to disk or cloud storage without loading the whole file into RAM.
+
+## Uploading Small Files (Buffered)
+
+Use `BodyDecoder.multipart(...)` with `MultipartLimits` to cap total size, per-file size, and file count:
 
 ```dart
 import 'package:serinus/serinus.dart';
 
-class UploadController extends Controller {
-  UploadController() : super('/upload') {
-    on(Route.post('/'), (RequestContext<FormData> context) async {
-      final formData = context.body;
+final class UploadsController extends Controller {
+  UploadsController() : super('/uploads') {
+    post<MultipartFormData, Map<String, Object?>>(
+      '/avatar',
+      _uploadAvatar,
+      body: BodyDecoder.multipart(
+        limits: const MultipartLimits(
+          maxTotalBytes: 5 * 1024 * 1024, // 5 MiB total
+          maxPartBytes: 2 * 1024 * 1024,  // 2 MiB per file
+          maxFiles: 1,
+        ),
+      ),
+    );
+  }
 
-      // Access fields
-      final name = formData.fields['name'];
+  Map<String, Object?> _uploadAvatar(RequestContext<MultipartFormData> ctx) {
+    final file = ctx.body.file('avatar');
+    if (file == null) {
+      throw const BadRequestException('Missing "avatar" file field');
+    }
 
-      // Access files
-      final uploadedFile = formData.file('file'); // Returns an UploadedFile
-      if (uploadedFile != null) {
-        // Sanitize filename to prevent directory traversal attacks
-        final sanitizedFileName = uploadedFile.name.replaceAll(RegExp(r'[^\w\.-]'), '_');
-        // You can also generate a unique filename here
-        // final uniqueFileName = '${DateTime.now().millisecondsSinceEpoch}_${uploadedFile.name.split('/').last.split('\\').last}';
-        final file = await uploadedFile.toFile('/path/to/save/$sanitizedFileName');
-        // Process the file content as needed
-      }
-
-      return 'File uploaded successfully';
-    });
+    return {
+      'filename': file.filename,
+      'bytes': file.length,
+      'contentType': file.contentType.mimeType,
+    };
   }
 }
 ```
 
-## Accessing Uploaded Files
+## Uploading Large Files (Streaming to `FileStorage`)
 
-You can access uploaded files using the `file` method on the `FormData` object. This method returns an `UploadedFile`. An `UploadedFile` provides the following properties and methods:
+To avoid buffering large uploads in memory, switch to `BodyDecoder.multipartStream(...)` and pipe each uploaded file straight into a `FileStorage`:
 
-| Property/Method | Description                                      |
-|-----------------|--------------------------------------------------|
-| `name`          | The name of the uploaded file.                   |
-| `contentType`   | The content type of the uploaded file.           |
-| `stream`        | A stream of bytes representing the file content. |
-| `read()`        | Reads the entire file content into memory.       |
-| `toFile(path)`  | Saves the uploaded file to the specified path.   |
+```dart
+import 'package:serinus/io.dart';
 
-## Security Considerations
+final class MediaController extends Controller {
+  final FileStorage _storage = inject();
 
-When handling file uploads, always validate and sanitize user input:
+  MediaController() : super('/media') {
+    post<Stream<MultipartPart>, List<Map<String, Object?>>>(
+      '/',
+      _uploadStream,
+      body: BodyDecoder.multipartStream(
+        limits: const MultipartLimits(maxTotalBytes: 100 * 1024 * 1024),
+      ),
+    );
+  }
 
-- **Validate file type**: Check the `contentType` against an allowlist
-- **Limit file size**: Enforce maximum file size limits
-- **Sanitize filenames**: Remove or replace path separators and special characters
-- **Use unique filenames**: Generate server-side filenames to avoid conflicts and attacks
-- **Store outside web root**: Save uploaded files outside publicly accessible directories
+  Future<List<Map<String, Object?>>> _uploadStream(
+    RequestContext<Stream<MultipartPart>> ctx,
+  ) async {
+    final stored = <Map<String, Object?>>[];
+
+    await for (final part in ctx.body) {
+      if (!part.isFile) {
+        await part.text(); // always drain non-file fields to advance the stream
+        continue;
+      }
+      final result = await part.pipeTo(_storage);
+      stored.add({'key': result.key, 'size': result.size});
+    }
+
+    return stored;
+  }
+}
+```
+
+### Storage Backends
+
+Register whichever `FileStorage` implementation fits your environment:
+
+- **`LocalFileStorage('uploads')`** (`package:serinus/io.dart`): streams safely to a local directory with path-traversal protection.
+- **`InMemoryFileStorage()`** (`package:serinus/serinus.dart`): stores files in memory (ideal for unit tests).
+- **Custom cloud storage**: implement `FileStorage` (`put`, `delete`, `exists`) for S3, Cloudflare R2, or Google Cloud Storage.
+
+## Returning File Downloads
+
+Return a `LocalFile` (for files on disk) or `DownloadableFile` (for in-memory bytes) directly from any handler. Serinus automatically handles `Content-Disposition`, `ETag`, `304 Not Modified`, `HEAD`, and `Range` requests (partial downloads / media seeking):
+
+```dart
+import 'dart:io' as io;
+import 'package:serinus/io.dart';
+
+// Stream a file from disk as an attachment
+get('/reports/:name', (HttpContext ctx) {
+  final name = ctx.param<String>('name');
+  return LocalFile(io.File('reports/$name.pdf'), filename: '$name.pdf');
+});
+
+// Serve generated bytes inline in the browser
+get('/invoice.pdf', (HttpContext ctx) {
+  return DownloadableFile.bytes(
+    pdfBytes,
+    filename: 'invoice.pdf',
+    inline: true,
+  );
+});
+```

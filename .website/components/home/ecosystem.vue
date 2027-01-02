@@ -19,7 +19,7 @@ const changePlugin = (selectedPlugin, event) => {
 
 <template>
 	<section class="py-32 bg-card/50 relative overflow-hidden grain">
-      <div class="absolute top-20 right-10 text-[150px] font-display font-bold text-stroke opacity-5 select-none hidden lg:block">
+      <div class="absolute top-20 left-10 text-[150px] font-display font-bold text-stroke opacity-5 select-none hidden lg:block">
         04
       </div>
 
@@ -53,7 +53,7 @@ const changePlugin = (selectedPlugin, event) => {
               </template>
               <template #default>
                 <div
-                  :key="item.id"
+                  :key="item.slot"
                   v-for="item in plugins"
                   @click="() => changePlugin(item)"
                   :class="`group flex items-center gap-4 px-5 py-4 cursor-pointer text-left transition-all border-2 ${currentPlugin.title === item.title ? 'border-primary bg-primary/5 text-foreground' : 'border-transparent bg-background text-muted-foreground hover:text-foreground hover:border-border'}`"
@@ -69,7 +69,7 @@ const changePlugin = (selectedPlugin, event) => {
           </div>
           <div class="lg:col-span-4 flex-wrap lg:flex-col gap-2 hidden lg:flex">
             <div
-                :key="item.id"
+                :key="item.slot"
 			          v-for="item in plugins"
 		            @click="(event) => changePlugin(item, event)"
                 :class="`group flex items-center gap-4 px-5 py-4 cursor-pointer text-left transition-all border-2 ${currentPlugin.title === item.title ? 'border-primary bg-primary/5 text-foreground' : 'border-transparent bg-background text-muted-foreground hover:text-foreground hover:border-border'}`"

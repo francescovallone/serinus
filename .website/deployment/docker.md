@@ -1,25 +1,45 @@
-# Docker
+# Deploying with Docker
 
-Serinus can be run in a Docker container and the creation of the Dockerfile is automated by the `serinus` command line tool.
+Because Dart compiles your Serinus app into a single standalone native binary (`dart compile exe`), you can ship a minimal `FROM scratch` Docker image (~15–25 MB) with near-instant cold start.
 
-To create a Dockerfile for your Serinus application, run the following command:
+## Generate a Dockerfile Automatically
 
-```bash
-serinus deploy
-```
-
-The deploy command has the following options:
-
-- `--port`: The port to expose the application on. Default is `3000`.
-- `--output`: The output file for the application. Default is `app`.
-
-## Build and Run the Docker Image
+Use the CLI to generate a ready-to-use multi-stage `Dockerfile`:
 
 ```bash
-docker build -t myapp .
-docker run -d -p 3000:3000 myapp
+serinus deploy --port 8080 --output server
 ```
 
-This will build the Docker image and run the container on port `3000`.
+## Production Multi-Stage `Dockerfile`
 
-And that's it! Your Serinus application is now running in a Docker container.
+Here is what a clean production `Dockerfile` looks like:
+
+```dockerfile
+FROM dart:3.13.3-sdk AS build
+
+WORKDIR /app
+
+COPY pubspec.yaml pubspec.lock ./
+RUN dart pub get --offline || dart pub get
+
+COPY . .
+RUN dart pub get --offline && \
+    dart compile exe bin/server.dart -o /app/server
+
+FROM scratch
+COPY --from=build /runtime/ /
+COPY --from=build /app/server /app/server
+
+ENV HOST=0.0.0.0
+ENV PORT=8080
+EXPOSE 8080
+
+CMD ["/app/server"]
+```
+
+## Production Checklist
+
+1. **Listen on `0.0.0.0`**: Containers must bind `0.0.0.0` (read `Platform.environment['HOST'] ?? '0.0.0.0'` and `PORT`).
+2. **Handle `SIGTERM` gracefully**: Call `app.enableShutdownHooks()` (or handle `SIGTERM` → `cluster.close()`) so Docker and Kubernetes drain active requests before stopping the container.
+3. **Use all CPU cores**: Pair with [`serveCluster`](/techniques/clustering) using `Platform.numberOfProcessors` (or a `WORKERS` env var matching your container CPU limit).
+4. **Emit JSON logs**: Pass `ConsoleLogger(json: true)` to `serinus.createApplication(...)`.

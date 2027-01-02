@@ -2,8 +2,8 @@ name: serinus_serve_static
 description: WASM-compatible, RFC 9110-compliant static asset serving plugin for Serinus v3 with filesystem and in-memory stores.
 version: 3.0.0-dev.1
 repository: https://github.com/francescovallone/serinus
-homepage: https://serinus.app/
-documentation: https://serinus.app/techniques/serve_static.html
+homepage: https://serinus.app
+documentation: https://serinus.app/techniques/serve_static
 topics:
   - server
   - static

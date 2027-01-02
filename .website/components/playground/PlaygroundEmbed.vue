@@ -69,9 +69,33 @@ const activeKey = ref('')
 const reqMethod = ref(props.initialMethod ?? 'GET')
 const reqPath = ref(props.initialPath ?? '/')
 const reqBody = ref('')
+const defaultBody = ref('')
 const reqToken = ref('')
 const response = ref<PlaygroundResponse | null>(null)
 const copied = ref(false)
+
+const supportsBody = computed(() =>
+  ['POST', 'PUT', 'PATCH'].includes(reqMethod.value.toUpperCase()) ||
+  (Boolean(reqBody.value) && !['GET', 'HEAD', 'OPTIONS'].includes(reqMethod.value.toUpperCase())),
+)
+
+const isBodyDirty = computed(() => reqBody.value !== defaultBody.value)
+
+const bodyJsonError = computed(() => {
+  const trimmed = reqBody.value.trim()
+  if (!trimmed) return ''
+  try {
+    JSON.parse(trimmed)
+    return ''
+  } catch {
+    return 'Invalid JSON'
+  }
+})
+
+const bodyRows = computed(() => {
+  const lines = reqBody.value ? reqBody.value.split('\n').length : 2
+  return Math.min(Math.max(lines, 2), 8)
+})
 
 const isHtml = computed(() =>
   (response.value?.headers['content-type']?.[0] ?? '').includes('text/html'),
@@ -126,8 +150,30 @@ async function selectAndRun(route: PlaygroundRoute) {
   reqMethod.value = route.method
   reqPath.value = buildResolvedPath(route)
   reqBody.value = sample?.body ?? ''
+  defaultBody.value = reqBody.value
   reqToken.value = sample?.bearerToken ?? (route.hasGuard ? (config.demoToken ?? '') : '')
   await execute()
+}
+
+function formatBody() {
+  const trimmed = reqBody.value.trim()
+  if (!trimmed) return
+  try {
+    reqBody.value = JSON.stringify(JSON.parse(trimmed), null, 2)
+  } catch {
+    // Keep user input as-is if not valid JSON
+  }
+}
+
+function resetBody() {
+  reqBody.value = defaultBody.value
+}
+
+function onBodyKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault()
+    execute()
+  }
 }
 
 async function execute() {
@@ -298,10 +344,51 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Subtle request payload hint for POST/PATCH/PUT endpoints -->
-      <div v-if="reqBody && !['GET', 'HEAD', 'OPTIONS'].includes(reqMethod)" class="ep-payload-hint">
-        <span class="ep-payload-label">Body</span>
-        <code class="ep-payload-code">{{ reqBody.replace(/\s+/g, ' ').trim() }}</code>
+      <!-- Editable request body for POST/PUT/PATCH endpoints -->
+      <div v-if="supportsBody" class="ep-payload-editor">
+        <div class="ep-payload-bar">
+          <div class="ep-payload-title">
+            <span class="ep-payload-label">Request Body</span>
+            <span class="ep-payload-badge">JSON</span>
+            <span v-if="bodyJsonError" class="ep-payload-err">{{ bodyJsonError }}</span>
+          </div>
+          <div class="ep-payload-actions">
+            <button
+              v-if="reqBody.trim() && !bodyJsonError"
+              type="button"
+              class="ep-payload-btn"
+              @click="formatBody"
+            >
+              Format
+            </button>
+            <button
+              v-if="isBodyDirty"
+              type="button"
+              class="ep-payload-btn"
+              @click="resetBody"
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              class="ep-send-btn"
+              :disabled="wasmStatus !== 'ready' || sending"
+              title="Send request (Ctrl+Enter)"
+              @click="execute"
+            >
+              {{ sending ? 'Sending…' : 'Send' }}
+            </button>
+          </div>
+        </div>
+        <textarea
+          v-model="reqBody"
+          :rows="bodyRows"
+          class="ep-payload-textarea"
+          aria-label="Request JSON body"
+          placeholder='{"key": "value"}'
+          spellcheck="false"
+          @keydown="onBodyKeydown"
+        />
       </div>
 
       <!-- Clean live output body -->
@@ -577,33 +664,122 @@ onBeforeUnmount(() => {
   background: var(--ep-surface);
 }
 
-.ep-payload-hint {
+.ep-payload-editor {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
+  flex-direction: column;
   background: var(--ep-surface);
   border-bottom: 1px solid var(--ep-border);
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-  overflow: hidden;
+}
+
+.ep-payload-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--ep-border);
+}
+
+.ep-payload-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .ep-payload-label {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   font-size: 10px;
   font-weight: 700;
   color: var(--ep-muted);
-  flex-shrink: 0;
 }
 
-.ep-payload-code {
+.ep-payload-badge {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--ep-border);
+  background: var(--ep-bg);
+  color: var(--ep-muted);
+}
+
+.ep-payload-err {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  color: #e11d48;
+  font-weight: 600;
+}
+
+.ep-card.is-dark .ep-payload-err {
+  color: #fb7185;
+}
+
+.ep-payload-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ep-payload-btn {
+  border: 1px solid var(--ep-border);
+  background: var(--ep-bg);
+  color: var(--ep-muted);
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.ep-payload-btn:hover {
   color: var(--ep-text);
-  opacity: 0.85;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  border-color: var(--ep-border-hover);
+}
+
+.ep-send-btn {
+  border: 1px solid var(--ep-accent);
+  background: var(--ep-accent);
+  color: #121210;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.ep-send-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.ep-send-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ep-payload-textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  resize: vertical;
+  padding: 10px 14px;
+  background: var(--ep-bg);
+  color: var(--ep-text);
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  outline: none;
+}
+
+.ep-payload-textarea:focus {
+  box-shadow: inset 2px 0 0 0 var(--ep-accent);
 }
 
 .ep-body {

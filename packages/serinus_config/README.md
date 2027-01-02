@@ -50,4 +50,4 @@ class AppModule extends Module {
 
 ### WASM / Edge workers
 
-Use `JsEnvConfigSource(jsEnv)`, `DotEnvStringSource(...)`, `JsonStringSource(...)`, `MemoryConfigSource(...)`, or `LoaderConfigSource(...)` — zero unconditional `dart:io` imports.
+Use `JsEnvConfigSource(jsEnv)`, `DotEnvStringSource(...)`, `JsonStringSource(...)`, `MemoryConfigSource(...)`, or `LoaderConfigSource(...)`, with zero unconditional `dart:io` imports.

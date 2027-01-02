@@ -1,53 +1,35 @@
-# Renderers
+# OpenAPI Renderer
 
-Serinus currently supports two different OpenAPI renderers:
+`serinus_openapi` includes two interactive documentation UIs, **Swagger UI** (default) and **Scalar UI**, configured through the `options:` parameter on `OpenApiModule`.
 
-- [Swagger](https://swagger.io/) (default)
-- [Scalar](https://scalar.com/)
-
-You can choose which renderer to use by specifying the options for that specific renderer in the `OpenApiModule` constructor.
+## Swagger UI (`SwaggerUIOptions`)
 
 ```dart
-import 'package:serinus_openapi/serinus_openapi.dart';
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      OpenApiModule.v3(
-        InfoObject(
-          title: 'Serinus OpenAPI Example',
-          version: '1.0.0',
-          description: 'An example of Serinus with OpenAPI integration',
-        ),
-        renderer: SwaggerUIOptions(), // Use Swagger renderer
-        // renderer: ScalarUIOptions(), // Use Scalar renderer
-      )
-    ],
-    controllers: [
-      AppController(),
-    ],
-    providers: [],
-  );
-}
+OpenApiModule.v31(
+  InfoObjectV31(title: 'My API', version: '1.0.0'),
+  options: const SwaggerUIOptions(
+    darkMode: true,
+    version: '5.17.14',
+    themes: ThemeOptions(light: 'classic', dark: 'dark'),
+  ),
+)
 ```
 
-## Swagger Renderer
+## Scalar UI (`ScalarUIOptions`)
 
-The swagger renderer supports several customization options through the `SwaggerUIOptions` class:
+```dart
+OpenApiModule.v31(
+  InfoObjectV31(title: 'My API', version: '1.0.0'),
+  options: const ScalarUIOptions(
+    version: '1.25.0',
+    customCss: 'body { --scalar-font: Inter, sans-serif; }',
+  ),
+)
+```
 
-| Option | Description |
-|--------|-------------|
-| cdn    | URL of the Swagger UI CDN. If null, uses the default CDN. |
-| theme  | Name of the Swagger UI theme to use. If null, uses the default theme. |
-| version| Version of Swagger UI CDN to use. Default is '4.15.5'. |
-| domId  | The DOM element ID where Swagger UI will be rendered. Default is '#swagger-ui'. |
-| darkMode | Enables dark mode for Swagger UI. Default is false. |
+## Spec Format, Saving to Disk & Caching
 
-## Scalar Renderer
-
-The scalar renderer right now supports only one customization option through the `ScalarUIOptions` class:
-
-| Option | Description |
-|--------|-------------|
-| customCss    | Custom CSS styles to apply to the Scalar UI. |
+Control how the spec itself is generated and served:
+- **`parseType`**: Choose the default raw format (`OpenApiParseType.yaml` by default, or `OpenApiParseType.json`).
+- **`specFileSavePath` & `reuseExistingSpecFile`**: Save the generated spec to a file (for example `specFileSavePath: 'openapi.yaml'`) and optionally reuse it across restarts (`reuseExistingSpecFile: true`).
+- **`cacheControl`**: Set an HTTP `Cache-Control` header on the spec responses (for example `cacheControl: 'public, max-age=300'`).

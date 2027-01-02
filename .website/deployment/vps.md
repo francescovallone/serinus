@@ -1,110 +1,58 @@
-# Serinus on your server
+# Deploying to a VPS
 
-If you want to run Serinus on your server without the need for a service like Globe, you can do so by following these steps.
+You can deploy a compiled Serinus native binary to any Linux server with zero runtime dependencies (no Dart SDK needed on the server) using `systemd` and Caddy or Nginx.
 
-## Getting Started
+## 1. Compile the Native Executable
 
-To run your application on your server there are more ways to do it. You can see the possibilities listed below.
-
-- Run the [Docker](docker) container on your server.
-- Compile your application to a standalone executable and run it on your server.
-- Run your application using the Dart SDK on your server like you would on your local machine.
-
-## Running the Docker container
-
-To run your application in a Docker container, you will need to have Docker installed on your server. If you don't have Docker installed, you can follow the instructions on the [Docker website](https://docs.docker.com/get-docker/).
-
-You will also need Nginx or another web server to serve your application. You can install Nginx by running the following command:
+On your Linux server (or in CI matching the server's CPU architecture):
 
 ```bash
-sudo apt-get install nginx
+serinus build -t exe -o dist/server
 ```
 
-To create a Dockerfile for your project, run the following command:
+Copy `dist/server` to `/opt/my_app/server` and make it executable (`chmod +x /opt/my_app/server`).
+
+## 2. Run as a `systemd` Service
+
+Create `/etc/systemd/system/my-serinus-app.service`:
+
+```ini
+[Unit]
+Description=My Serinus API
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/my_app
+Environment=HOST=127.0.0.1
+Environment=PORT=8080
+EnvironmentFile=-/opt/my_app/.env
+ExecStart=/opt/my_app/server
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable, start, and follow logs:
 
 ```bash
-serinus deploy
+sudo systemctl daemon-reload
+sudo systemctl enable --now my-serinus-app
+sudo journalctl -u my-serinus-app -f
 ```
 
-You can now build the image and run the container on your server.
+## 3. Add HTTPS with Caddy
 
-```bash
-docker build -t myapp .
-docker run -d -p 8080:8080 myapp
-```
+Point Caddy (or Nginx) at `127.0.0.1:8080` for automatic Let's Encrypt TLS:
 
-### Configure Nginx
-
-To configure Nginx to serve your application, create a new configuration file in the `/etc/nginx/sites-available` directory.
-
-```nginx
-server {
-    server_name your_domain;
-
-    location / {
-        proxy_pass http://localhost:8080/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_cache_bypass $http_upgrade;
-    }
-}
-
-server {
-    listen 80;
-    server_name your_domain;
-    return 404; # managed by Certbot
+```txt
+api.example.com {
+    reverse_proxy 127.0.0.1:8080
 }
 ```
 
-Enable the configuration file by creating a symbolic link in the `/etc/nginx/sites-enabled` directory.
-
-```bash
-sudo ln -s /etc/nginx/sites-available/your_domain /etc/nginx/sites-enabled/
-```
-
-Reload Nginx to apply the changes.
-
-```bash
-sudo systemctl reload nginx
-```
-
-You can now access your application by visiting your domain in a web browser.
-
-## Compiling to a standalone executable
-
-To compile your application to a standalone executable, you can use the `dart compile exe` command.
-
-```bash
-dart compile exe bin/entrypoint.dart
-```
-
-This will create an executable file in the `bin` directory that you can run on your server.
-
-```bash
-./bin/entrypoint
-```
-
-## Running with the Dart SDK
-
-To run your application using the Dart SDK on your server, you can use the `dart run` command.
-
-```bash
-dart run bin/entrypoint.dart
-```
-
-This will start your application on your server.
-
-## Conclusion
-
-You now have multiple ways to run your Serinus application on your server. Choose the method that best fits your needs and get your application up and running on your server.
-
-### More Information
-
-To create this guide we used the following resources:
-
-- [Docker](https://docs.docker.com/get-docker/)
-- [Nginx](https://nginx.org/en/docs/)
-- [Dart](https://dart.dev/guides)
-- [Learn Dart](https://learndart.dev/server/deploy-dart-server-to-vps/)
+Pass `trustedProxies: TrustedProxies.loopback` to `serinus.createApplication(...)` so `ctx.request.clientIp` and [`RateLimiterMiddleware`](/security/rate_limiting) read the real client IP from `X-Forwarded-For`.

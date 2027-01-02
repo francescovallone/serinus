@@ -5,14 +5,35 @@ import { serinusTypes } from './serinus-types'
 import { canaryTransformer } from '@avesbox/canary'
 import llmstxt from 'vitepress-plugin-llms'
 
-// https://vitepress.dev/reference/site-config
+const description = "A modular backend framework for Dart. Build structured, testable APIs with Modules, Controllers, Dependency Injection, and zero code generation."
 
-const description = "Stop settling for messy backend scripts. Serinus brings enterprise-grade modularity and Dependency Injection to Dart. Clean code, from UI to database."
 export default defineConfig({
   title: "Serinus",
   titleTemplate: ':title - Serinus | The backend Flutter deserves',
   description,
   head: [
+    [
+      'link',
+      {
+        rel: 'preconnect',
+        href: 'https://fonts.googleapis.com'
+      }
+    ],
+    [
+      'link',
+      {
+        rel: 'preconnect',
+        href: 'https://fonts.gstatic.com',
+        crossorigin: ''
+      }
+    ],
+    [
+      'link',
+      {
+        rel: 'stylesheet',
+        href: 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Space+Mono:wght@400;700&display=swap'
+      }
+    ],
     [
       'link',
       {
@@ -46,14 +67,14 @@ export default defineConfig({
       'meta',
       {
         property: 'og:image:width',
-        content: '1600'
+        content: '1344'
       }
     ],
     [
       'meta',
       {
         property: 'og:image:height',
-        content: '900'
+        content: '756'
       }
     ],
     [
@@ -88,7 +109,7 @@ export default defineConfig({
       'meta',
       {
         property: 'keywords',
-        content: 'serinus, dart serinus, serinus framework, serinus dart framework, serinus backend, serinus backend framework, dart backend framework, dart backend, flutter backend, flutter backend framework'
+        content: 'serinus, serinus v3, dart serinus, serinus framework, serinus dart framework, serinus backend, serinus backend framework, dart backend framework, dart backend, flutter backend, flutter backend framework'
       }
     ],
     [
@@ -113,9 +134,6 @@ export default defineConfig({
         type: "dark"
       }
     },
-    codeTransformers: [
-      canaryTransformer({ customTypes: serinusTypes, explicitTrigger: true }),
-    ],
   },
   sitemap: {
     hostname: 'https://serinus.app',
@@ -126,11 +144,6 @@ export default defineConfig({
   },
   ignoreDeadLinks: true,
   themeConfig: {
-    // footer: {
-    //   copyright: 'Copyright © 2025 Francesco Vallone',
-    //   message: 'Built with 💙 and Dart 🎯 | One of the 🐤 of <a href="https://github.com/avesbox">Avesbox</a>',
-    // },
-    // https://vitepress.dev/reference/default-theme-config
     logo: '/serinus-logo.png',
     search: {
       provider: 'local',
@@ -153,8 +166,12 @@ export default defineConfig({
         link: '/playground'
       },
       {
-        text: 'Roadmap',
-        link: '/roadmap'
+        text: 'Migrations',
+        items: [
+          { text: '2.x to 3.0', link: '/migrations/2_to_3' },
+          { text: '1.x to 2.x', link: '/migrations/1_to_2' },
+          { text: 'Flatten module scopes', link: '/migrations/flatten_scopes' },
+        ]
       },
       {
         text: 'Blog',
@@ -163,177 +180,147 @@ export default defineConfig({
     ],
     sidebar: [
       {
+        text: 'Get Started',
         items: [
-          {
-            text: 'Introduction',
-            link: '/introduction'
-          },
-          {
-            text: 'Overview',
-            base: '/',
-            items: [
-              { text: 'Quick Start', link: 'quick_start' },
-              { text: 'Modules', link: 'modules' },
-              { text: 'Controllers', link: 'controllers' },
-              { text: 'Routes', link: 'routes' },
-              { text: 'Providers', link: 'providers' },
-              { text: 'Metadata', link: 'metadata' },
-              { text: 'Middlewares', link: 'middlewares' },
-              { text: 'Hooks', link: 'hooks' },
-              { text: 'Pipes', link: 'pipes' },
-              { text: 'Exception Filters', link: 'exception_filters' },
-            ]
-          },
-          {
-            text: 'Techniques',
-            base: '/techniques/',
-            collapsed: true,
-            items: [
-              { text: 'Database', link: 'database' },
-              { text: 'Configuration', link: 'configuration' },
-              { text: 'Logging', link: 'logging' },
-              { text: 'Model Provider', link: 'model_provider' },
-              { text: 'Model View Controller', link: 'mvc' },
-              { text: 'Task Scheduling', link: 'task_scheduling' },
-              { text: 'File Upload', link: 'file_upload' },
-              { text: 'Request Events', link: 'request_events' },
-              { text: 'Versioning', link: 'versioning' },
-              { text: 'Global Prefix', link: 'global_prefix' },
-              { text: 'Session', link: 'session' },
-              { text: 'Serve static files', link: 'serve_static' },
-              { text: 'Server-Sent Events', link: 'sse' },
-            ]
-          },
-          {
-            text: 'Security',
-            base: '/security/',
-            collapsed: true,
-            items: [
-              { text: 'Authentication', link: 'authentication' },
-              { text: 'Rate Limiting', link: 'rate_limiting' },
-              { text: 'Body Size', link: 'body_size' },
-              { text: 'CSRF', link: 'csrf' },
-              { text: 'CORS', link: 'cors' },
-            ]
-          },
-          {
-            text: 'WebSockets',
-            base: '/websockets/',
-            collapsed: true,
-            items: [
-              { text: 'Gateways', link: 'gateways' },
-              { text: 'Pipes', link: 'pipes' },
-              { text: 'Exception Filters', link: 'exception_filters' },
-              // { text: 'Adapters', link: 'adapters' },
-              // { text: 'Client', link: 'client' },
-            ]
-          },
-          {
-            text: 'OpenAPI',
-            base: '/openapi/',
-            collapsed: true,
-            items: [
-              { text: 'Introduction', link: '/' },
-              { text: 'Renderer', link: 'renderer' },
-              { text: 'Advanced usage', link: 'advanced_usage' },
-            ]
-          },
-          {
-            text: 'Microservices',
-            base: '/microservices/',
-            collapsed: true,
-            items: [
-              { text: 'Introduction', link: '/' },
-              { text: 'gRPC', link: 'grpc' },
-            ]
-          },
-          {
-            text: 'CLI',
-            base: '/cli/',
-            collapsed: true,
-            items: [
-              { text: 'Introduction', link: '/' },
-              { text: 'Create', link: 'create' },
-              { text: 'Generate', link: 'generate' },
-              { text: 'Run', link: 'run' },
-              { text: 'Deploy', link: 'deploy' },
-              { text: 'Agents', link: 'agents' },
-            ]
-          },
-          {
-            text: 'Comparisons',
-            base: '/comparisons/',
-            collapsed: true,
-            items: [
-              { text: 'Dart Frog', link: 'dart_frog' },
-              { text: 'Shelf', link: 'shelf' },
-            ]
-          },
-          {
-            text: 'Recipes',
-            base: '/recipes/',
-            collapsed: true,
-            items: [
-              { text: 'Testing', link: 'testing' },
-              { text: 'Minimal Application', link: 'minimal_application' },
-              { text: 'Health Checks', link: 'health_checks' },
-              // { text: 'Liquify', link: 'liquify' },
-            ]
-          },
-          {
-            text: 'Migrations',
-            base: '/migrations/',
-            collapsed: true,
-            items: [
-              { text: '1.x to 2.x', link: '1_to_2' },
-              { text: 'Flatten module scopes to hierarchical resolution', link: 'flatten_scopes' },
-            ]
-          },
-          // {
-          //   text: 'Plugins',
-          //   base: '/plugins/',
-          //   collapsed: true,
-          //   items: [
-          //     { text: 'Serve Static Files', link: 'serve_static' },
-          //     { text: 'Liquify', link: 'serinus_liquify' },
-          //     { 
-          //       text: 'Swagger', 
-          //       collapsed: true,
-          //       base: '/plugins/swagger/',
-          //       items: [
-          //         { text: 'Introduction', link: '/' },
-          //         { text: 'Document', link: 'document' },
-          //         { text: 'Api Specification', link: 'api_spec' },
-          //         { text: 'Components', link: 'components' },
-          //       ],
-          //     },
-          //     { text: 'Frontier', link: 'frontier' },
-          //     { text: 'Health Check [WIP]' },
-          //     { text: 'Cron [WIP]' },
-          //     { text: 'Socket.IO [WIP]', link: 'socketio' },
-          //   ],
-          //   link: '/'
-          // },
-          {
-            text: 'Deployment',
-            base: '/deployment/',
-            collapsed: true,
-            items: [
-              { text: 'Docker', link: 'docker' },
-              { text: 'VPS', link: 'vps' },
-              { text: 'Cloud Run', link: 'cloud_run' },
-            ],
-          },
-          {
-            text: 'Support Us',
-            link: '/support'
-          }
+          { text: 'Introduction', link: '/introduction' },
+          { text: 'Quick Start', link: '/quick_start' },
+          { text: 'How Serinus Works', link: '/how_it_works' },
+          { text: 'Build Your First API', link: '/first_api' },
         ]
       },
+      {
+        text: 'Essentials',
+        items: [
+          { text: 'Controllers & Routing', link: '/controllers' },
+          { text: 'Providers & Services', link: '/providers' },
+          { text: 'Modules', link: '/modules' },
+          { text: 'Validation & Pipes', link: '/pipes' },
+          { text: 'Error Handling', link: '/exception_filters' },
+          { text: 'Middlewares', link: '/middlewares' },
+          { text: 'Guards', link: '/guards' },
+          { text: 'Interceptors', link: '/interceptors' },
+        ]
+      },
+      {
+        text: 'Fundamentals',
+        collapsed: true,
+        items: [
+          { text: 'Advanced Routing', link: '/routes' },
+          { text: 'Advanced DI & Scopes', link: '/fundamentals/dependency_injection' },
+          { text: 'Application Lifecycle', link: '/fundamentals/lifecycle' },
+          { text: 'Metadata & Context Keys', link: '/metadata' },
+          { text: 'Codecs & Serialization', link: '/techniques/model_provider' },
+          { text: 'Minimal Application', link: '/recipes/minimal_application' },
+          { text: 'Legacy Hooks (v2)', link: '/hooks' },
+        ]
+      },
+      {
+        text: 'Data & Config',
+        collapsed: true,
+        items: [
+          { text: 'Configuration', link: '/techniques/configuration' },
+          { text: 'Database', link: '/techniques/database' },
+          { text: 'File Upload & Storage', link: '/techniques/file_upload' },
+          { text: 'Session', link: '/techniques/session' },
+        ]
+      },
+      {
+        text: 'API & Realtime',
+        collapsed: true,
+        items: [
+          { text: 'Shared Contracts & Client', link: '/techniques/contracts' },
+          { text: 'OpenAPI', link: '/openapi/' },
+          { text: 'OpenAPI Renderer', link: '/openapi/renderer' },
+          { text: 'OpenAPI Advanced Usage', link: '/openapi/advanced_usage' },
+          { text: 'Versioning', link: '/techniques/versioning' },
+          { text: 'Global Prefix', link: '/techniques/global_prefix' },
+          { text: 'Server-Sent Events', link: '/techniques/sse' },
+          { text: 'WebSocket Gateways', link: '/websockets/gateways' },
+          { text: 'WebSocket Pipes', link: '/websockets/pipes' },
+          { text: 'WebSocket Exceptions', link: '/websockets/exception_filters' },
+          { text: 'Microservices', link: '/microservices/' },
+          { text: 'gRPC & Connect', link: '/microservices/grpc' },
+        ]
+      },
+      {
+        text: 'Security',
+        base: '/security/',
+        collapsed: true,
+        items: [
+          { text: 'Authentication', link: 'authentication' },
+          { text: 'CORS', link: 'cors' },
+          { text: 'CSRF', link: 'csrf' },
+          { text: 'Rate Limiting', link: 'rate_limiting' },
+          { text: 'Body Size', link: 'body_size' },
+        ]
+      },
+      {
+        text: 'Production & Testing',
+        collapsed: true,
+        items: [
+          { text: 'Testing', link: '/recipes/testing' },
+          { text: 'Logging & Tracing', link: '/techniques/logging' },
+          { text: 'Health Checks', link: '/recipes/health_checks' },
+          { text: 'Compression', link: '/techniques/compression' },
+          { text: 'Serve Static Files', link: '/techniques/serve_static' },
+          { text: 'Model View Controller', link: '/techniques/mvc' },
+          { text: 'Request Cancellation', link: '/techniques/request_events' },
+          { text: 'Clustering & Engines', link: '/techniques/clustering' },
+          { text: 'Task Scheduling', link: '/techniques/task_scheduling' },
+        ]
+      },
+      {
+        text: 'Deployment',
+        base: '/deployment/',
+        collapsed: true,
+        items: [
+          { text: 'Docker', link: 'docker' },
+          { text: 'VPS', link: 'vps' },
+          { text: 'Cloud Run', link: 'cloud_run' },
+        ]
+      },
+      {
+        text: 'CLI',
+        base: '/cli/',
+        collapsed: true,
+        items: [
+          { text: 'Overview', link: '/' },
+          { text: 'Create', link: 'create' },
+          { text: 'Generate', link: 'generate' },
+          { text: 'Run', link: 'run' },
+          { text: 'Build', link: 'build' },
+          { text: 'Deploy', link: 'deploy' },
+          { text: 'Agents', link: 'agents' },
+        ]
+      },
+      {
+        text: 'Comparisons',
+        base: '/comparisons/',
+        collapsed: true,
+        items: [
+          { text: 'Dart Frog', link: 'dart_frog' },
+          { text: 'Shelf', link: 'shelf' },
+        ]
+      },
+      {
+        text: 'Migrations',
+        base: '/migrations/',
+        collapsed: true,
+        items: [
+          { text: '2.x to 3.0', link: '2_to_3' },
+          { text: '1.x to 2.x', link: '1_to_2' },
+          { text: 'Flatten module scopes', link: 'flatten_scopes' },
+        ]
+      },
+      {
+        items: [
+          { text: 'Support Us', link: '/support' }
+        ]
+      }
     ],
     socialLinks: [
       { icon: 'github', link: 'https://github.com/francescovallone/serinus' },
-      { icon: 'twitter', link: 'https://twitter.com/avesboxx' },
+      { icon: 'x', link: 'https://x.com/francescovll' },
       { icon: 'discord', link: 'https://discord.gg/zydgnJ3ksJ' }
     ],
   },

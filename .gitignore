@@ -19,6 +19,7 @@ build/
 
 **/node_modules/
 **/**/.vitepress/cache
+**/**/.vitepress/dist
 **/pubspec.lock
 
 pubspec_overrides.yaml

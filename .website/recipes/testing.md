@@ -1,46 +1,99 @@
 # Testing
 
-Automated testing is a crucial part of software development, giving developers confidence that their code behaves as expected. Serinus provides a dedicated testing package, `serinus_test`, which simplifies the process of writing and running tests for Serinus applications.
+`serinus_test` runs your entire Serinus application (modules, DI, middlewares, guards, interceptors, pipes, controllers, and error handling) **in memory with zero TCP sockets**. Tests run in milliseconds without port conflicts or flaky server startup delays.
 
-::: warning
-This package is still experimental and although it is ready to be used, some/or all of its API
-might change (with deprecations) in future versions.
-:::
+## Installation
 
-## Application Integration Smoke Test
+```bash
+dart pub add dev:serinus_test
+```
 
-Application integration smoke tests focus on verifying the interactions between different modules and components within your application. With `serinus_test`, you can easily create integration tests for your Serinus applications.
+## Testing Routes (`createTestApplication`)
 
-Serinus simulates a real server environment leveraging the same underlying architecture as your application but removing the network overhead. This allows for fast and reliable tests.
+Use `serinus.createTestApplication(...)` to boot your module in memory and call `.get()`, `.post()`, `.put()`, `.patch()`, or `.delete()` directly. Swap real external services (like databases or email clients) using `ContainerOverrides`:
 
-### Create your test cases
-
-```dart
+```dart canary
+import 'package:serinus/serinus.dart';
 import 'package:serinus_test/serinus_test.dart';
+import 'package:test/test.dart';
 
 void main() {
-  test('GET /users', () async {
-    final application = await serinus.createTestApplication(
-      entrypoint: AppModule(),
-      host: InternetAddress.anyIPv4.address,
-      port: 3002,
-      logger: ConsoleLogger(
-        prefix: 'Serinus Test Logger',
-      ),
-    );
-    await application.serve();
-    final res = await application.get('/users');
-    res.expectStatusCode(200);
-    res.expectJsonBody([
-      {'id': 1, 'name': 'John Doe'},
-      {'id': 2, 'name': 'Jane Smith'},
-    ]);
+  group('Users API', () {
+    late SerinusTestApplication app;
+
+    setUp(() {
+      final overrides = ContainerOverrides()
+        ..overrideValue<UsersRepository>(InMemoryUsersRepository());
+
+      app = serinus.createTestApplication(
+        entrypoint: AppModule(),
+        overrides: overrides,
+      );
+    });
+
+    tearDown(() => app.close());
+
+    test('creates and retrieves a user', () async {
+      final created = await app.post(
+        '/users',
+        body: {'name': 'Ada Lovelace', 'email': 'ada@example.com'},
+      );
+      created
+        ..expectStatus(StatusCode.created)
+        ..expectHeader('content-type', contains('application/json'))
+        ..expectJsonBody({'id': 1, 'name': 'Ada Lovelace'});
+
+      final missing = await app.get('/users/999');
+      missing.expectProblemDetails(
+        status: StatusCode.notFound,
+        detail: contains('User not found'),
+      );
+    });
   });
 }
 ```
 
-### Run your tests
+## Testing Cookies, Sessions & CSRF (`TestCookieJar`)
 
-```bash
-dart test
+When testing login flows or CSRF-protected routes, use `app.createCookieJar()` to persist `Set-Cookie` headers across requests automatically:
+
+```dart
+final jar = app.createCookieJar();
+
+final login = jar.capture(
+  await app.post('/auth/login', body: {'email': 'ada@example.com', 'password': 'secret'}),
+);
+login.expectStatus(StatusCode.ok);
+
+final me = await app.get('/auth/me', cookies: jar.cookies);
+me
+  ..expectStatus(StatusCode.ok)
+  ..expectJsonBody({'email': 'ada@example.com'});
+```
+
+## Testing Shared Contracts (`createClient()`)
+
+If your API uses [`serinus_contract`](/techniques/contracts), call `app.createClient()` to test with a real `SerinusClient` wired straight into your in-memory test app:
+
+```dart
+final app = serinus.createTestApplication(entrypoint: AppModule());
+final client = app.createClient();
+
+final res = await client.call(UsersContract.getById, params: (id: '1'));
+expect(res.unwrap().name, 'Ada Lovelace');
+```
+
+## Asserting Traces (`InMemoryTracer`)
+
+Pass `InMemoryTracer()` to `createTestApplication(tracer: tracer)` to verify that your routes and services emit the expected tracing spans:
+
+```dart
+final tracer = InMemoryTracer();
+final app = serinus.createTestApplication(
+  entrypoint: AppModule(),
+  tracer: tracer,
+);
+
+await app.get('/users/1');
+expect(tracer.spans, isNotEmpty);
 ```

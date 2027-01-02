@@ -1,35 +1,30 @@
-# Create
+# `serinus create`
 
-The `create` command is used to create a new Serinus project.
+Creates a new Serinus project directory ready to run.
 
 ## Usage
 
-To create a new Serinus project, run the following command:
-
 ```bash
-serinus create <project-name>
+serinus create <directory> [options]
 ```
 
-This command will create a new directory with the name `<project-name>` and will generate the necessary files to start a new Serinus project.
+## Options
 
-If you want to use a different name for the project, you can use the `--project-name` flag:
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--project-name <name>` | Directory basename | Dart package name written to `pubspec.yaml`. |
+| `--template <template>` | `base_application` | Starter template: `base_application`, `base_plugin`, or `saas`. |
+| `--force` | `false` | Overwrite an existing directory. |
 
-```bash
-serinus create . --project-name <project-name>
-```
-
-This command will try to create in the current directory the necessary files to start a new Serinus project with the name `<project-name>`.
-
-## Templates
-
-By default, the `create` command will use the `base_application` template to generate the project files. However, you can specify a different template using the `--template` flag:
+## Examples
 
 ```bash
-serinus create <project-name> --template <template-name>
+# Standard Serinus backend
+serinus create orders_api
+
+# Reusable Serinus plugin package
+serinus create serinus_redis --template base_plugin
+
+# SaaS starter template
+serinus create my_saas --template saas --project-name my_saas_api
 ```
-
-Currently the CLI supports the following templates:
-
-- `base_application`: A basic Serinus application template with a simple structure and minimal dependencies. This is the default template used when no template is specified.
-- `saas`: A more complete Serinus application template that includes additional features and dependencies, such as authentication, database integration, and more complex project structure.
-- `base_plugin`: A basic Serinus plugin template with a simple structure and minimal dependencies. This template is intended for creating Serinus plugins rather than full applications. 

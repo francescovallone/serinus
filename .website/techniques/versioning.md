@@ -1,145 +1,87 @@
 # Versioning
 
-::: info
-This chapter is only relevant to HTTP-based applications.
-:::
+When an API evolves, **versioning** lets you roll out breaking changes (like `/v2/users`) without breaking existing clients still on `/v1/users`.
 
-Versioning is a crucial aspect of API design. It allows you to introduce breaking changes without affecting existing clients.
-Currently Serinus supports two types of versioning: **Uri** and **Header**.
+Enable versioning once on `serinus.createApplication(...)` (or `createMinimalApplication(...)`) using one of four strategies.
 
-| Type | Description |
-|------|-------------|
-| Uri | The version is specified in the URI. (default) |
-| Header | The version is specified in a custom request header. |
+## Choosing a Versioning Strategy
 
-## Uri Versioning
+### 1. URI Versioning (Most Common)
 
-URI versioning uses the passed URI to specify the version of the API like `/v1/users` and `/v2/users`.
-
-::: warning
-With URI Versioning the version will be automatically added to the URI after the global prefix (if one exists), and before any controller or route paths.
-:::
-
-To enable URI versioning, you can pass a new `VersioningOptions` to the setter `versioning` in your Serinus Application instance.
+Prefixes routes with `/v1`, `/v2`, etc. (`GET /v1/users`, `GET /v2/users`):
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-Future<void> main() async {
-  final app = await serinus.createApplication(
-      entrypoint: AppModule(), host: InternetAddress.anyIPv4, port: 3000);
-    app.versioning = VersioningOptions(
-        type: VersioningType.uri,
-    );
-    await app.serve();
-}
+final app = serinus.createApplication(
+  entrypoint: AppModule(),
+  versioning: const UriVersioning(prefix: 'v', defaultVersion: '1'),
+);
 ```
 
-::: info
-The version in the URI will be automatically prefixed with v by default.
-:::
+### 2. Header Versioning
 
-## Header Versioning
-
-Header versioning uses a custom header to specify the version of the API like `X-API-Version: 1`.
-
-To enable Header versioning, as before, you can pass a new `VersioningOptions` to the setter `versioning` in your Serinus Application instance.
+Reads the version from a custom request header (for example `X-API-Version: 2`):
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-Future<void> main() async {
-  final app = await serinus.createApplication(
-      entrypoint: AppModule(), host: InternetAddress.anyIPv4, port: 3000);
-    app.versioning = VersioningOptions(
-        type: VersioningType.header,
-        header: 'X-API-Version',
-    );
-    await app.serve();
-}
+final app = serinus.createApplication(
+  entrypoint: AppModule(),
+  versioning: const HeaderVersioning(
+    header: 'x-api-version',
+    defaultVersion: '1',
+  ),
+);
 ```
 
-## Versioning in Controllers
+### 3. Media Type Versioning
 
-Sometimes you may want to have different versions of the same route in different controllers. To achieve this, you can override and set the `version` getter.
+Reads the version from the `Accept` header (for example `Accept: application/json; v=2`):
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class UsersController extends Controller {
-  @override
-  int get version => 2;
-
-  UsersController(): super('/users') {
-    on(Route.get('/'), (RequestContext context) async {
-      return 'Users';
-    });
-  }
-}
+final app = serinus.createApplication(
+  entrypoint: AppModule(),
+  versioning: const MediaTypeVersioning(
+    parameterName: 'v',
+    defaultVersion: '1',
+  ),
+);
 ```
 
-In the example above, the route `/users` will be available only in version 2 of the API. If you try to access it with version 1, you will receive a 404 error.
+### 4. Custom Versioning
 
-## Versioning in Routes
-
-You can also set the version of a route directly in the `Route` object.
-
-::: info
-Right now to achive this you need to create your custom route object and pass it to the `on` method.
-:::
-
-As before you will only need to override the `version` getter.
+Extract the version from anywhere on the request (such as a query parameter):
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class CustomRoute extends Route {
-  @override
-  int get version => 2;
-
-  CustomRoute(String path) : super(path: path, method: HttpMethod.get);
-}
-
-class UsersController extends Controller {
-  UsersController(): super('/users') {
-    on(CustomRoute('/'), (RequestContext context) async {
-      return 'Users';
-    });
-  }
-}
+final app = serinus.createApplication(
+  entrypoint: AppModule(),
+  versioning: CustomVersioning(
+    extractor: (request) => request.query['api_version'],
+    defaultVersion: '1',
+  ),
+);
 ```
 
-## Ignore Versioning
+## Assigning Versions to Controllers and Routes
 
-Sometimes you may want a route that is not affected by versioning. To achieve this, you can augment the route or controller with the `IgnoreVersion` metadata.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class UsersController extends Controller {
-  UsersController(): super('/users') {
-    on(Route.get('/', metadata: [IgnoreVersion()]), (RequestContext context) async {
-      return 'Users';
-    });
-  }
-}
-```
-
-In the example above, the route `/users` will ignore the application versioning.
-
-The same applies to controllers:
+Set a default version on a `Controller`, override it on individual routes, or mark an endpoint `versionNeutral` so it stays reachable without any version prefix or header (ideal for health checks):
 
 ```dart
-import 'package:serinus/serinus.dart';
+final class UsersController extends Controller {
+  UsersController() : super('/users') {
+    // Inherits controller version ('1') -> GET /v1/users
+    get('/', _listV1);
 
-class UsersController extends Controller {
-  UsersController(): super('/users') {
-    on(Route.get('/'), (RequestContext context) async {
-      return 'Users';
-    });
+    // Overrides version -> GET /v2/users
+    get('/', _listV2, versions: const ['2']);
+
+    // Always reachable without a version -> GET /users/health
+    get('/health', (ctx) => {'ok': true}, versions: const [versionNeutral]);
   }
 
   @override
-  List<Metadata> get metadata => [IgnoreVersion()];
+  List<String>? get versions => const ['1'];
+
+  List<String> _listV1(HttpContext ctx) => const ['ada', 'grace'];
+  Map<String, Object?> _listV2(HttpContext ctx) => const {'items': ['ada', 'grace']};
 }
 ```
+
+If you also configure a [`GlobalPrefix`](/techniques/global_prefix) (such as `/api`), the global prefix always comes before the URI version: `/api/v1/users`.

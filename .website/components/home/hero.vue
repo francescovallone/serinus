@@ -32,13 +32,13 @@ import CliSequence from './cli_sequence.vue';
             <div class="grid lg:grid-cols-12 gap-8 items-start pt-20">
                 <div class="lg:col-span-7">
                     <motion.div 
-                        class="tag text-primary mb-8" 
+                        class="tag text-primary-ink mb-8" 
                         :initial="{ opacity: 0 }"
                         :animate="{ opacity: 1 }"
                         :transition="{ duration: 0.6, delay: 0.1 }"
                         :inViewOptions="{ once: true }"
                     >
-                        v2.1 - Morning Song
+                        Modular Dart Backend Framework
                     </motion.div>
                     
                     <motion.div
@@ -50,9 +50,9 @@ import CliSequence from './cli_sequence.vue';
                     >
                         <div class="text-5xl md:text-7xl lg:text-8xl font-display font-bold leading-[0.9] tracking-tight mb-4">
                             <span class="text-foreground">The </span>
-                            <span class="text-primary">Backend</span>
+                            <span class="text-primary-ink">Backend</span>
                             <br />
-                            <span class="text-[#4FD1C5]">Flutter</span>
+                            <span class="text-[#0E7490] dark:text-[#4FD1C5]">Flutter</span>
                             <span class="text-foreground"> deserves.</span>
                         </div>
                         <div class="text-2xl md:text-3xl font-serif italic text-muted-foreground mt-6">
@@ -66,7 +66,7 @@ import CliSequence from './cli_sequence.vue';
                         :transition="{ duration: 0.5, delay: 0.3 }"
                         :inViewOptions="{ once: true }"
                     >
-                       Stop settling for messy backend scripts. Serinus brings enterprise-grade modularity and Dependency Injection to Dart. Clean code, from UI to database.
+                       Build structured, type-safe Dart APIs with Modules, Controllers, and Dependency Injection. No code generation required, ready for native binaries, clusters, and WebAssembly.
                     </motion.div>
                     <motion.div 
                         class="flex md:flex-row flex-col flex-wrap gap-4 mb-12"
@@ -76,21 +76,17 @@ import CliSequence from './cli_sequence.vue';
                         :inViewOptions="{ once: true }"
                     >
                         <a
-                            href="https://serinus.app/introduction.html"
-                            target="_blank"
-                            rel="noopener noreferrer"
+                            href="/introduction"
                             class="group inline-flex items-center gap-3 px-6 py-4 bg-primary !text-primary-foreground font-display font-semibold text-lg hover:gap-5 transition-all"
                         >
                             Get Started
                             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14m-6 6l6-6m-6-6l6 6"/></svg>
                         </a>
                         <a
-                            href="https://discord.gg/zydgnJ3ksJ"
-                            target="_blank"
-                            rel="noopener noreferrer"
+                            href="/playground"
                             class="inline-flex items-center gap-3 px-6 py-4 editorial-border text-foreground font-display font-semibold text-lg hover:bg-foreground transition-all"
                         >
-                            Join Community
+                            Try Playground
                         </a>
                         
                     </motion.div>
@@ -102,7 +98,7 @@ import CliSequence from './cli_sequence.vue';
                     :animate="{ opacity: 1, y: 0 }"
                     :transition="{ duration: 0.7, delay: 0.3 }"
                     :inViewOptions="{ once: true }"
-                    class="lg:col-span-5 relative"
+                    class="lg:col-span-5 relative min-w-0"
                 >
                     <motion.div
                         class="absolute -top-16 -left-8 z-20 md:block hidden"
@@ -149,6 +145,9 @@ a:hover {
 
 @reference 'tailwindcss';
 
+.starting-hero > .vp-code-group div[class*="language-"] {
+    overflow-x: auto;
+}
 .starting-hero > .vp-code-group div[class*="language-"] .lang {
     display: none;
 }

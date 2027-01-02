@@ -16,6 +16,7 @@ export 'di.dart';
 export 'http.dart';
 export 'router.dart';
 export 'src/app/application.dart';
+export 'src/app/build_mode.dart';
 export 'src/app/codecs.dart';
 export 'src/app/contract.dart';
 export 'src/app/controller.dart';

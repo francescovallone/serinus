@@ -1,96 +1,64 @@
-# Advanced Usage
+# OpenAPI Advanced Usage
 
-Although the basic usage of the Serinus OpenAPI module is straightforward, there are several advanced options you can utilize to customize the generated OpenAPI specification.
+By default, `OpenApiModule` discovers your routes, HTTP methods, path parameters, and controller tags automatically. When you want richer documentation (descriptions, request/response schemas, and status codes), choose whichever approach fits your project best.
 
-## Version specific routes
+## 1. Shared Contracts (Recommended)
 
-Sometimes you would like to document different versions of your API. To achieve this, you can do the following:
+If your routes use [`serinus_contract`](/techniques/contracts) (`implement(...)` in controllers or `OpenApiModule(..., contracts: [...])`), Serinus automatically populates `summary`, `description`, `operationId`, `tags`, path/query schemas, request/response JSON Schemas, and error responses with zero extra setup.
 
-:::code-group
+## 2. Declarative Route Metadata (`ApiRoute`)
 
-```dart [Controller]
-import 'package:serinus/serinus.dart';
-import 'package:serinus_openapi/serinus_openapi.dart';
+Attach OpenAPI metadata directly on any route by using `ApiRoute.v31` (or `.v3` / `.v2`) with `on(...)`:
 
-class VersionedController extends Controller {
-
-  VersionedController() : super('/items') {
+```dart
+final class UsersController extends Controller {
+  UsersController() : super('/users') {
     on(
-      ApiRoute.v2(
-        path: '/',
+      ApiRoute.v31(
+        path: '/:id',
         method: HttpMethod.get,
-      ), 
-      _getItemsV2
+        summary: 'Fetch user by ID',
+        operationId: 'getUserById',
+        tags: const ['users'],
+      ),
+      _getUser,
     );
   }
-
-  Future<Map<String, dynamic>> _getItemsV2(RequestContext context) async {
-    // Implementation for version 2 of the endpoint
-    return {'version': 'v2', 'items': []};
-  }
-
 }
 ```
 
-```dart [Module]
-import 'package:serinus/serinus.dart';
-import 'package:serinus_openapi/serinus_openapi.dart';
+## 3. Source-Code Annotations (`serinus_openapi_analyzer`)
 
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      OpenApiModule.v3(
-        InfoObject(
-          title: 'Versioned API Example',
-          version: '1.0.0',
-          description: 'An example of versioned API with Serinus OpenAPI',
-        ),
-        analyze: true,
-      )
-    ],
-    controllers: [
-      VersionedController(),
-    ],
-    providers: [],
-  );
-}
+The core `serinus_openapi` package intentionally avoids depending on `package:analyzer` so your production binaries stay small.
+
+If you prefer annotating controller methods with `@Body`, `@Query`, `@ApiResponse`, `@Responses`, or `@ApiHeaders` and having Serinus extract schemas from your Dart source files, install the optional companion package:
+
+```bash
+dart pub add serinus_openapi_analyzer
 ```
 
-:::
-
-The resulting OpenAPI specification won't include the versioned route because the module is generating a v3 specification and the route is being exposed as a v2 route.
-
-## Annotations
-
-The package exports some custom built-in annotations that you can use on your handler methods to customize the generated OpenAPI specification. For example, you can use the `@Body(MyObject)` annotation to specify that the request body of a handler method should be documented as an instance of `MyObject` in the generated OpenAPI specification.
-
-::: info
-These annotations are used only to make more robust assumptions about the structure of your code, the plugin will still try to generate a valid OpenAPI specification even if you don't use them, but they can be useful to avoid edge cases and to make the generated specification more accurate.
-:::
-
-Currently, the following annotations are available:
-
-- `@Body()`: specifies the type of the request body for a handler method.
-- `@Query()`: specifies the type of a query parameter for a handler method.
-- `@Headers()`: specifies header metadata for a handler method.
-- `@Responses()`: specifies response metadata for a handler method.
-
-## Custom Annotations
-
-You can also create your own custom annotations by extending the `OpenApiAnnotation` class. This can be useful to create more specific annotations that are tailored to your application's needs. For example, you can create an `@OperationId()` annotation that allows you to specify the operation ID for a handler method in the generated OpenAPI specification.
+Enable it on `OpenApiModule`:
 
 ```dart
 import 'package:serinus_openapi/serinus_openapi.dart';
+import 'package:serinus_openapi_analyzer/serinus_openapi_analyzer.dart';
 
-@Target({TargetKind.method})
-class OperationId extends OpenApiAnnotation {
-  final String operationId;
+OpenApiModule.v31(
+  InfoObjectV31(title: 'My API', version: '1.0.0'),
+  analyze: true,
+  staticAnalyzer: const DartOpenApiStaticAnalyzer(),
+  includePaths: const ['lib/'],
+)
+```
 
-  const OperationId(this.operationId);
+Then annotate your handler methods:
 
-  @override
-  void apply(OpenApiRegistry registry, Handler handler) {
-    registry.addOperationId(handler, operationId);
-  }
-}
+```dart
+@Query([QueryParameter('limit', 'integer', required: false)])
+@Body(CreateUserDto)
+@Responses({
+  201: ApiResponse(description: 'User created', type: UserDto),
+  422: ApiResponse(description: 'Validation failed'),
+})
+Future<UserDto> _createUser(RequestContext<CreateUserDto> ctx) async { ... }
 ```

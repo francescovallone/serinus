@@ -1,34 +1,45 @@
----
-next:
-    text: 'Create'
-    link: '/cli/create'
----
+# Serinus CLI
 
-# Introduction
-
-This section is about the Command Line Interface (CLI) of Serinus.
-
-The Serinus CLI offers a series of commands that help your create, build, and run your Serinus applications.
+`serinus_cli` is the command-line companion for creating projects, scaffolding modules/controllers/services, running a hot-restarting dev server, compiling native or WebAssembly binaries, generating Dockerfiles, and syncing local docs for AI coding assistants.
 
 ## Installation
-
-To install the Serinus CLI, you need to have Dart installed on your machine. If you don't have Dart installed, you can follow the instructions on the [Dart website](https://dart.dev/get-dart).
-
-Once you have Dart installed, you can install the Serinus CLI by running the following command:
 
 ```bash
 dart pub global activate serinus_cli
 ```
 
-## Usage
+Keep it up to date at any time with:
 
-To use the Serinus CLI you just need to call the `serinus` command followed by the command you want to run.
+```bash
+serinus update
+```
 
-Here is a list of the available commands:
+## Commands Overview
 
-| Command | Description | Link |
-| --- | --- | --- |
-| `create` | Create a new Serinus project | [Create Command](./create) |
-| `generate` | Generate code for your Serinus project | [Generate Command](./generate) |
-| `run` | Serve your Serinus project | [Serve Command](./run) |
-| `deploy` | Get the Dockerfile to deploy your application | [Deploy Command](./deploy) |
+| Command | What it does |
+| --- | --- |
+| [`serinus create <dir>`](/cli/create) | Create a new project (`base_application`, `base_plugin`, or `saas`). |
+| [`serinus run`](/cli/run) | Run the server (add `--dev` to restart automatically on file edits). |
+| [`serinus generate`](/cli/generate) | Scaffold a `module`, `controller`, `provider`, `resource`, or `models` codecs. |
+| [`serinus build`](/cli/build) | Compile to `exe`, `wasm`, `js`, or `aot-snapshot` (with optional `--embed-static`). |
+| [`serinus deploy`](/cli/deploy) | Generate a production multi-stage `Dockerfile` (`FROM scratch`). |
+| [`serinus agents`](/cli/agents) | Sync version-matched docs into `.serinus-docs/` and `AGENTS.md` / `CLAUDE.md`. |
+| `serinus update` | Upgrade `serinus_cli` to the latest release. |
+
+### Global Flags
+
+- `-v`, `--version`: print the installed CLI version.
+- `--verbose`: print detailed output including underlying Dart commands.
+
+## Project Configuration (`pubspec.yaml`)
+
+Customize the entrypoint and dev-server watched folders under the `serinus:` key in `pubspec.yaml`:
+
+```yaml
+serinus:
+  entrypoint: bin/my_app.dart
+  watcher:
+    whitelist:
+      - lib/
+      - bin/
+```

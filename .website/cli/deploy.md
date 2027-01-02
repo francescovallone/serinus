@@ -1,20 +1,26 @@
-# Deploy
+# `serinus deploy`
 
-The `deploy` command is used to get the Dockerfile to deploy your Serinus application.
+Generates a production-ready multi-stage `Dockerfile` that compiles your Serinus application with `dart compile exe` and copies only the native binary and minimal runtime into `FROM scratch`.
 
 ## Usage
 
-To get the Dockerfile to deploy your Serinus application, run the following command:
-
 ```bash
-serinus deploy
+serinus deploy [options]
 ```
 
 ## Options
 
-The `deploy` command has the following options:
-
-| Option | Description | Default |
+| Flag | Default | Description |
 | --- | --- | --- |
-| `--output` | The name of the output file | app |
-| `--port` | The port to expose the application on | 3000 |
+| `--port <port>` | `3000` | Port exposed via `EXPOSE` in the generated `Dockerfile`. |
+| `--output <name>` | `app` | Compiled executable name inside `dist/`. |
+
+## Example
+
+```bash
+serinus deploy --port 8080 --output server
+docker build -t my-serinus-app .
+docker run -p 8080:8080 -e PORT=8080 my-serinus-app
+```
+
+See the [Docker Deployment Guide](/deployment/docker) for clustering and TLS tips.

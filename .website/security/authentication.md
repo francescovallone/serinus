@@ -1,151 +1,160 @@
-# Authentication
+# Authentication & Authorization
 
-Authentication is essential when developing an application. Serinus provides a powerful and flexible authentication system through the `serinus_frontier` package, which allows you to easily implement various authentication strategies, such as JWT, OAuth, or custom token-based authentication.
+`serinus_frontier` handles authentication (verifying *who* is calling your API) and authorization (checking *what* they are allowed to do) using pluggable strategies and standard Serinus [Guards](/guards).
 
-In this section, we will explore how to set up authentication in your Serinus application using the `serinus_frontier` package with a simple example of JWT authentication.
-
-## Creating an Authentication Module
-
-We will start by generating a new module for authentication using the Serinus CLI:
+## Installation
 
 ```bash
-serinus generate module auth
-serinus generate controller auth
-serinus generate provider auth
+dart pub add serinus_frontier
 ```
 
-Let's also create a simple `User` model for demonstration purposes:
+## Quick Setup (JWT Authentication)
 
-```dart
-class User {
-  final String id;
-  final String username;
-  final String password;
-
-  User({required this.id, required this.username, required this.password});
-}
-```
-
-And let's also create the module and the provider that will handle users:
-
-```bash
-serinus generate module users
-serinus generate provider users
-```
-
-Now for the sake of simplicity, we will use an in-memory user store. In a real application, you would typically use a database to store user information.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class UsersProvider extends Provider{
-  final List<User> _users = [
-	User(id: '1', username: 'user1', password: 'password1'),
-	User(id: '2', username: 'user2', password: 'password2'),
-  ];
-
-  User? findByUsername(String username) {
-	return _users.firstWhere((user) => user.username == username, orElse: () => null);
-  }
-}
-```
-
-Let's export the `UsersProvider` from the `UsersModule`:
-
-```dart
-import 'package:serinus/serinus.dart';
-
-import 'users_provider.dart';
-
-class UsersModule extends Module {
-  UsersModule() : super(
-	providers: [UsersProvider()],
-	exports: [UsersProvider],
-  );
-}
-```
-
-Now we can set up the `AuthModule` to use the `UsersProvider` and configure the JWT authentication strategy.
+Register `FrontierModule` in your root `AppModule` with one or more auth strategies:
 
 ```dart
 import 'package:serinus/serinus.dart';
 import 'package:serinus_frontier/serinus_frontier.dart';
-import '../users/users_module.dart';
 
-class AuthModule extends Module {
-  AuthModule() : super(
-	imports: [UsersModule()],
-	providers: [
-		Provider.composed<AuthProvider>(
-			(CompositionContext context) => AuthProvider(context.use<UsersProvider>()),
-			inject: [UsersProvider],
-		)
-	],
-	controllers: [AuthController()],
-  );
+final class AppModule extends Module {
+  AppModule()
+      : super(
+          imports: [
+            FrontierModule([
+              JwtHs256AuthStrategy.fromStringSecret(
+                secret: 'replace-with-a-32-byte-production-secret',
+                issuer: 'my-api',
+              ),
+            ]),
+          ],
+          controllers: [UsersController.new],
+        );
 }
 ```
 
-## Implementing the Authentication Logic
-
-Next, we will implement the `AuthProvider` that will handle the authentication logic, including validating user credentials and generating JWT tokens.
+Then protect any route with `FrontierGuard('jwt')` and read the verified claims from `ctx.auth<T>()`:
 
 ```dart
-import 'package:serinus/serinus.dart';
-import 'package:serinus_frontier/serinus_frontier.dart';
-import '../users/users_provider.dart';
-
-class AuthProvider extends Provider {
-
-  final UsersProvider _usersProvider;
-
-  AuthProvider(this._usersProvider);
-
-  Map<String, dynamic> authenticate(Map<String, dynamic> credentials) {
-    final user = _usersProvider.findByUsername(credentials['username']);
-    if (user == null || user.password != credentials['password']) {
-      throw Exception('Invalid credentials');
-    }
-    final token = _generateToken(user);
-    return {
-      'token': token,
-    };
-  }
-
-  String _generateToken(User user) {
-    final jwt = JWT(
-      {
-        'id': user.id,
-        'username': user.username,
-      },
-      issuer: 'serinus',
+final class UsersController extends Controller {
+  UsersController() : super('/users') {
+    get(
+      '/me',
+      (HttpContext ctx) => ctx.auth<Map<String, Object?>>(),
+      guards: const [FrontierGuard('jwt')],
     );
-    return jwt.sign(SecretKey('default_secret'));
   }
-
 }
 ```
 
-Finally, we will implement the `AuthController` to expose an endpoint for authentication:
+If the `Authorization: Bearer <token>` header is missing or invalid, `FrontierGuard` automatically rejects the request with `401 Unauthorized`.
+
+### Loading Secrets from `ConfigService`
+
+In real apps, never hardcode secrets. Use `FrontierModule.async` to read them from `ConfigService` at startup:
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class AuthController extends Controller {
-  final AuthProvider _authProvider;
-
-  AuthController(this._authProvider) {
-	on(Route.post('/login'), _login);
-  }
-
-  Future<Map<String, dynamic>> _login(RequestContext context) async {
-	final credentials = await context.bodyAs<Map<String, dynamic>>();
-	final authResult = _authProvider.authenticate(credentials);
-	return authResult;
-  }
-}
+FrontierModule.async((ref) async {
+  final config = await ref.readAsync<ConfigService>();
+  return [
+    JwtHs256AuthStrategy.fromStringSecret(
+      secret: config.getOrThrow<String>('JWT_SECRET'),
+      issuer: config.getOrThrow<String>('JWT_ISSUER'),
+    ),
+  ];
+})
 ```
 
-With this setup, you can now send a POST request to `/auth/login` with a JSON body containing the username and password to receive a JWT token if the credentials are valid.
+## Combining Strategies & Role Policies
 
-This is just a basic example to get you started with authentication in Serinus. The `serinus_frontier` package provides many more features and options for customizing your authentication strategy, such as token expiration, refresh tokens, and support for different authentication schemes. Be sure to check the documentation for more details on how to use these features effectively in your application.
+You can register multiple strategies (for example OIDC/JWKS for users and API keys for internal services), allow fallback strategies, or layer role checks with `PolicyGuard<T>`:
+
+```dart
+// Register multiple named strategies
+FrontierModule([
+  JwtAuthStrategy(
+    name: 'oidc',
+    keyStore: JwksKeyStore.fromOidcIssuer(
+      Uri.parse('https://auth.example.com'),
+      transport: transport,
+    ),
+    issuer: 'https://auth.example.com',
+    audience: 'my-api',
+  ),
+  ApiKeyAuthStrategy(
+    verify: (key, ctx) => constantTimeEquals(key, expectedKey)
+        ? const AuthSuccess({'role': 'service'})
+        : const AuthFailure('Invalid API key'),
+  ),
+])
+```
+
+Use `FrontierGuard.any`, `FrontierGuard.optional`, and `PolicyGuard` on your routes:
+
+```dart
+// Accept either 'oidc' OR 'api_key', then require role == 'admin' (returns 403 if denied)
+get(
+  '/admin',
+  (HttpContext ctx) => {'ok': true},
+  guards: [
+    const FrontierGuard.any(['oidc', 'api_key']),
+    PolicyGuard<Map<String, Object?>>(
+      (claims, ctx) => claims['role'] == 'admin',
+      message: 'Admin role required',
+    ),
+  ],
+);
+
+// Optional auth: populates ctx.tryAuth<T>() when a token is present, allows anonymous access
+get(
+  '/feed',
+  (HttpContext ctx) => {'user': ctx.tryAuth<Map<String, Object?>>()},
+  guards: const [FrontierGuard.optional('oidc')],
+);
+```
+
+::: tip Prevent timing attacks
+Always use `constantTimeEquals` or `constantTimeBytesEquals` from `serinus_frontier` when comparing API keys or shared secrets instead of `==`.
+:::
+
+## Writing a Custom Strategy (`AuthGuard<T>`)
+
+If you want custom auth logic without referencing strategies by string name, implement `AuthStrategy`, register it as a provider, and guard routes with `AuthGuard<YourStrategy>()`:
+
+```dart
+final class ApiTokenStrategy implements AuthStrategy {
+  @override
+  String get name => 'api_token';
+
+  @override
+  Future<AuthResult> authenticate(HttpContext ctx) async {
+    final token = ctx.header('x-token');
+    if (token == null) return const AuthFailure('Missing x-token');
+    return AuthSuccess({'token': token});
+  }
+}
+
+// In Module:
+providers: [provide(ApiTokenStrategy.new)]
+
+// On Route:
+get('/secure', _secure, guards: const [AuthGuard<ApiTokenStrategy>()]);
+```
+
+## Metadata-Driven Auth
+
+`FrontierModule` enables a global metadata guard by default (`registerGlobalMetadataGuard: true`), so you can also declare auth strategies directly on route `metadata:`:
+
+```dart
+get('/orders', _orders, metadata: frontierMeta('oidc'));
+get('/metrics', _metrics, metadata: frontierMetaAny(['oidc', 'api_key']));
+```
+
+## Built-in Strategies Reference
+
+| Strategy | When to use |
+| --- | --- |
+| `JwtHs256AuthStrategy` | Symmetric HS256 JWTs signed with a shared secret (supports `kid` key rotation and cookie fallback). |
+| `JwtAuthStrategy` + `JwksKeyStore` | Asymmetric OIDC / JWKS providers (`RS256/384/512`, `ES256/384/512`) with cached keys (Auth0, Clerk, Supabase, Firebase, Keycloak). |
+| `BearerAuthStrategy` | Opaque bearer tokens verified via your own async callback (e.g. database or Redis lookup). |
+| `BasicAuthStrategy` | HTTP Basic Auth (`Authorization: Basic ...`). |
+| `ApiKeyAuthStrategy` | API keys read from a header (`x-api-key`), query param, or cookie. |

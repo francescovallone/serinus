@@ -3,7 +3,7 @@ description: WASM-compatible authentication & authorization module for Serinus v
 version: 2.0.0-dev.1
 repository: https://github.com/francescovallone/serinus
 homepage: https://serinus.app
-documentation: https://serinus.app/plugins/frontier.html
+documentation: https://serinus.app/security/authentication
 topics:
   - server
   - authentication

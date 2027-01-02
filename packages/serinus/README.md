@@ -8,74 +8,68 @@
 
 # Serinus
 
-Serinus provides a powerful and flexible framework for building server-side applications in Dart. Our open-source Dart framework, packages, and tools make it easy to create high-performance, scalable, and maintainable applications.
+Modular, high-performance, transport-agnostic backend framework for Dart (**Dart VM**, **Native AOT**, **multi-isolate clusters**, **JavaScript**, and **WebAssembly**).
 
 ## Installation
-
-To install Serinus you can either install the official CLI tool globally using pub:
-
-```bash
-dart pub global activate serinus_cli
-```
-
-or add Serinus to your `pubspec.yaml` file:
 
 ```bash
 dart pub add serinus
 ```
 
-## Create a new project
-
-If you have installed the Serinus CLI tool, you can create a new Serinus project using the following command:
+Or scaffold a new project with `serinus_cli`:
 
 ```bash
-serinus create <project_name>
-```
-
-This will bootstrap a new Serinus project in a directory named `<project_name>`.
-
-## Run the project
-
-```bash
-cd <project_name>
-serinus run
-```
-
-By default the server will run on port 3000 and will listen for requests on localhost. You can change these settings modifying the file where you have defined the application (by default this file is `lib/main.dart`) or by passing the `--port` and `--host` flags to the `run` command:
-
-```bash
-serinus run --port=8080 --host=localhost
-```
-
-You can also start the application in development mode adding the `--dev` flag to the command:
-
-```bash
+dart pub global activate serinus_cli
+serinus create my_project
+cd my_project
 serinus run --dev
 ```
 
-In development mode the server will automatically restart when you change the source code.
+## Entrypoints
+
+- `package:serinus/serinus.dart`: Full portable core (zero unconditional `dart:io` imports; auto-defaults to `DartIoHttpEngine` on Dart VM).
+- `package:serinus/io.dart`: Re-exports `serinus.dart` plus `DartIoHttpEngine`, `serveCluster`, `WebSocketGateway`, `LocalFile`, `fileResponse`, `LocalFileStorage`, and `FileTemplateLoader`.
+
+## Quick Example
+
+```dart
+import 'package:serinus/serinus.dart';
+
+final class GreetingService {
+  String greet(String name) => 'Hello, $name!';
+}
+
+final class AppController extends Controller {
+  final GreetingService _greetings = inject<GreetingService>();
+
+  AppController() : super('/') {
+    get('/', (HttpContext ctx) => {'message': _greetings.greet('Serinus v3')});
+    get('/hello/:name', (HttpContext ctx) => _greetings.greet(ctx.param<String>('name')));
+  }
+}
+
+final class AppModule extends Module {
+  AppModule()
+      : super(
+          providers: [provide(GreetingService.new)],
+          controllers: [AppController.new],
+        );
+}
+
+Future<void> main() async {
+  final app = serinus.createApplication(
+    entrypoint: AppModule(),
+    port: 3000,
+  )..enableShutdownHooks();
+
+  await app.serve();
+}
+```
 
 ## Documentation
 
-You can find the documentation [here][documentation_link].
+Full guides, recipes, and the v2 → v3 migration guide are available at **[serinus.app](https://serinus.app)**.
 
 ## License
 
-Serinus is licensed under the MIT license. See the [LICENSE](https://github.com/francescovallone/serinus/blob/main/packages/serinus/LICENSE) file for more info.
-
-# Contributing
-
-If you want to contribute to Serinus, please read the [CONTRIBUTING](https://github.com/francescovallone/serinus/blob/main/CONTRIBUTING.md) file.
-
-## Our amazing sponsors
-
-We would like to thank our sponsors for their support:
-
-<p align="center">
-  <a href="https://github.com/chimon2000" target="_blank" rel="noopener">
-	<img src="https://avatars.githubusercontent.com/u/6907797?v=4" alt="Avatar: chimon2000" height="50"/>
-  </a>
-</p>
-
-[repo_link]: https://github.com/francescovallone/serinus
-[documentation_link]: https://serinus.app
+MIT. See [LICENSE](LICENSE).

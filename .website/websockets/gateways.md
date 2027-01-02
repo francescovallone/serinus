@@ -1,162 +1,126 @@
-# Gateways
+# WebSocket Gateways
 
-Gateways are a way to create real-time applications using WebSockets. Most of the concepts discussed before in the documentation, such as dependency injection, pipes and exception filters apply to gateways as well.
+Use a **WebSocket Gateway** when you need two-way, real-time communication between clients and your server (such as chat rooms, live collaboration, or multiplayer state).
 
-In Serinus, a gateway is a class that extends the `WebSocketGateway` class. The `WebSocketGateway` class is a special type of provider that is used to handle WebSocket connections. Right now Serinus supports only basic WebSocket connections, but in the future, other protocols such as Socket.IO will be supported as well.
+WebSocket gateways live in `package:serinus/io.dart` (Dart VM & Native AOT).
 
-::: info
-Since Gatways are a special type of provider, they can be injected into other providers, such as services and controllers.
+## Your First Gateway
+
+Extend `WebSocketGateway`, pass its URL path to `super(...)`, and implement `onMessage`:
+
+```dart canary
+import 'package:serinus/io.dart';
+
+final class EchoGateway extends WebSocketGateway {
+  EchoGateway() : super('/ws');
+
+  @override
+  void onConnect(WebSocketConnection socket) {
+    socket.sendJson({'event': 'welcome', 'id': socket.id});
+  }
+
+  @override
+  void onMessage(WebSocketConnection socket, Object? data) {
+    socket.sendText('Echo: $data');
+  }
+}
+```
+
+A `WebSocketGateway` is registered as a **provider** inside any `Module`:
+
+```dart
+final class ChatModule extends Module {
+  ChatModule() : super(providers: [provide(EchoGateway.new)]);
+}
+```
+
+Serinus automatically upgrades incoming WebSocket requests on `/ws` and routes messages to your gateway.
+
+## Rooms, Broadcasts & Security Options
+
+Every gateway includes a `registry` for grouping sockets into rooms and broadcasting messages. You can also set `pingInterval`, `allowedOrigins`, and `maxMessageBytes` directly on the gateway:
+
+```dart
+final class ChatGateway extends WebSocketGateway {
+  ChatGateway() : super('/ws', pingInterval: const Duration(seconds: 30));
+
+  @override
+  List<String>? get allowedOrigins => const ['https://app.example.com'];
+
+  @override
+  int? get maxMessageBytes => 64 * 1024; // 64 KiB max frame
+
+  @override
+  void onConnect(WebSocketConnection socket) {
+    final room = socket.request.query['room'] ?? 'lobby';
+    registry.join(room, socket.id);
+  }
+
+  @override
+  void onMessage(WebSocketConnection socket, Object? data) {
+    final room = socket.request.query['room'] ?? 'lobby';
+    // Broadcast to everyone in the room except the sender
+    send(data, room: room, excludeId: socket.id);
+  }
+
+  @override
+  void onDisconnect(WebSocketConnection socket) {
+    // Room memberships are cleaned up automatically when a socket disconnects
+  }
+}
+```
+
+::: tip Performance tip
+`onMessage` returns `FutureOr<void>`. If your handler only echoes or broadcasts in memory, omit `async` so each message avoids allocating a `Future`.
 :::
 
-## Getting Started
+## Authenticating Connections with Guards
 
-First of all let's create a WebSocketGateway. To do so, we need to create a class that extends the `WebSocketGateway` class.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class MyGateway extends WebSocketGateway {
-}
-```
-
-In general all the classes created as before are listening on the same port as the underlying HTTP server. If you want to listen on a different port, you can specify the port in the constructor of the `WebSocketGateway` class or by overriding the `port` getter.
+Attach regular HTTP [Guards](/guards) to a gateway so unauthorized clients are rejected **before** the WebSocket handshake completes:
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class MyGateway extends WebSocketGateway {
-  MyGateway();
+final class PrivateGateway extends WebSocketGateway {
+  PrivateGateway() : super('/ws/private');
 
   @override
-  int get port => 3001;
-}
-```
+  List<Guard> get guards => const [FrontierGuard('jwt')];
 
-If the port of the gateway is different from the port of the HTTP server, a new server will be created to handle the WebSocket connections.
-
-Now that we have created a gateway, we need to register it in a module.
-
-```dart
-import 'package:serinus/serinus.dart';
-import 'my_gateway.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      WsModule(),
-    ]
-    providers: [
-      MyGateway(),
-    ],
-  );
-}
-```
-
-As you can see, we need to import the `WsModule` in order to use WebSocket gateways.
-Now that we have registered the gateway, we can start using it.
-
-## Sending and Receiving Messages
-
-To receive messages from the client, we need to override the `onMessage` method. The `onMessage` method is called whenever a message is received from the client.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class MyGateway extends WebSocketGateway {
   @override
-  void onMessage(dynamic data, WebSocketContext context) {
-    // Handle incoming messages
-  }
-
-}
-```
-
-The `onMessage` method receives two parameters: the `data` parameter contains the message sent by the client, while the `context` parameter contains information about the connection, such as the client ID and the request context.
-
-You can either send text or binary messages to the client using the `sendText` and `sendBinary` methods of the `WebSocketContext` class. You can also broadcast messages to all connected clients using the `broadcastText` and `broadcastBinary` methods.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class MyGateway extends WebSocketGateway {
-  @override
-  Future<void> onMessage(dynamic data, WebSocketContext context) async {
-    // Send a message to all connected clients
-    context.broadcastText('Hello from the server!');
-
-    // Send a message to a specific client
-    context.sendText('Hello client!');
-  }
-
-}
-```
-
-## Lifecycle Events
-
-You can also listen to lifecycle events of the WebSocket connection by augmenting the class with the mixins:
-
-| Mixin | Description |
-|-------|-------------|
-| OnClientConnect | Called when the gateway is initialized. |
-| OnClientDisconnect | Called when a client disconnects from the gateway. |
-| OnClientError | Called when an error occurs on the client. |
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class MyGateway extends WebSocketGateway with OnClientConnect, OnClientDisconnect, OnClientError {
-  @override
-  void onClientConnect(WebSocketContext context) {
-    print('Client connected: ${context.clientId}');
+  Future<String?> selectProtocol(List<String> protocols) async {
+    return protocols.contains('chat.v1') ? 'chat.v1' : null;
   }
 
   @override
-  void onClientDisconnect(WebSocketContext context) {
-    print('Client disconnected: ${context.clientId}');
+  void onMessage(WebSocketConnection socket, Object? data) {
+    socket.sendText('ack: $data');
   }
-
-  @override
-  void onClientError() {
-    print('An error occurred');
-  }
-
 }
 ```
 
-## Dependency Injection
+## Pushing Messages from HTTP Controllers
 
-Since gateways are providers, they can be called from other providers and controllers. They can also have dependencies injected into them using the constructor.
+Want a regular `POST /announcements` endpoint to broadcast to connected WebSocket clients? Register a shared `WebSocketRegistry` as a provider and inject it into both your gateway and your HTTP controller:
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class MyService extends Provider {
-  void doSomething() {
-    print('Doing something...');
-  }
-}
-
-class MyGateway extends WebSocketGateway {
-  final MyService myService;
-
-  MyGateway(this.myService);
-
-  @override
-  void onMessage(dynamic data, WebSocketContext context) {
-    myService.doSomething();
-  }
-}
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [WsModule()],
-    providers: [
-      MyService(),
-      Provider.composed<MyGateway>(
-        (CompositionContext context) async => MyGateway(context.use<MyService>()),
-        inject: [MyService]
-      ),
-    ],
-  );
+final class RealtimeModule extends Module {
+  RealtimeModule()
+      : super(
+          providers: [
+            provide(WebSocketRegistry.new),
+            provide(() => ChatGateway(registry: inject<WebSocketRegistry>())),
+          ],
+          controllers: [BroadcastController.new],
+        );
 }
 ```
+
+Inside `BroadcastController`:
+
+```dart
+final registry = ctx.read<WebSocketRegistry>();
+registry.broadcastJson({'type': 'announcement', 'text': 'Hello!'}, room: 'lobby');
+```
+
+## Running on a Separate Port
+
+Pass `port:` (and optionally `host:`) to `super('/ws', port: 8081)` to listen on a dedicated port separate from your main HTTP server. Read `gateway.boundPort` after startup if you bind to an ephemeral port (`port: 0`).

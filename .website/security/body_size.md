@@ -1,31 +1,49 @@
-# Limit the size of the body of the request
+# Body Size Limits
 
-When you are building a web application, one of the most common case of DDoS attacks is to send a large amount of data to the server. Serinus helps you to prevent this kind of attack by limiting the size of the body of the request thanks to the `bodySizeLimit` application option.
+Limiting request body sizes prevents memory exhaustion and denial-of-service attacks. When a request exceeds the configured limit, Serinus rejects it early with **`413 Content Too Large`** (`ContentTooLargeException`).
 
-```dart
-import 'package:serinus/serinus.dart';
+You can set limits at three levels depending on how granular you need to be:
 
-void main() async {
-  final app = await serinus.createApplication(
-      entrypoint: AppModule(),
-      bodySizeLimit: 1.mb, // 1MB
-  );
-  await app.serve();
-}
-```
+## 1. Global App Limit (`maxBodySize`)
 
-By default this option will limit the size of the body of the request to 10MB (10485760 bytes). If you want to change this value, you can pass the value in the `bodySizeLimit` application option.
+Every Serinus app enforces a default 1 MiB cap (`RequestBody.defaultMaxBytes`). Adjust it globally when creating your application:
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-void main() async {
-  final app = await serinus.createApplication(
-    entrypoint: AppModule(),
-    bodySizeLimit: 512.kb, // 512KB
-  );
-  await app.serve();
-}
+final app = serinus.createApplication(
+  entrypoint: AppModule(),
+  maxBodySize: 2 * 1024 * 1024, // 2 MiB
+);
 ```
 
-We have successfully configured the `bodySizeLimit` to limit the size of the body of the request. Now, if the size of the body of the request exceeds the limit, the server will return a `413 Payload Too Large` status code.
+## 2. Middleware & Per-Route Overrides
+
+Keep a tight default limit for normal JSON endpoints using `BodySizeLimitMiddleware`, and allow larger payloads on specific routes via `maxBodyBytesKey`:
+
+```dart
+// Tight 512 KiB default across the app
+app.use(const BodySizeLimitMiddleware(maxBytes: 512 * 1024));
+
+// Allow up to 10 MiB on a bulk import route
+post<Map<String, Object?>, Map<String, Object?>>(
+  '/imports',
+  _handleImport,
+  body: BodyDecoder.jsonMap(maxBytes: 10 * 1024 * 1024),
+  metadata: const {maxBodyBytesKey: 10 * 1024 * 1024},
+);
+```
+
+## 3. Multipart File Upload Limits (`MultipartLimits`)
+
+For `multipart/form-data` uploads, use `MultipartLimits` to cap total size, individual file sizes, text fields, and total file count independently:
+
+```dart
+BodyDecoder.multipart(
+  limits: const MultipartLimits(
+    maxTotalBytes: 20 * 1024 * 1024,
+    maxPartBytes: 10 * 1024 * 1024,
+    maxFieldBytes: 64 * 1024,
+    maxParts: 50,
+    maxFiles: 5,
+  ),
+)
+```

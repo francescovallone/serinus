@@ -10,16 +10,16 @@ head:
       content: Serinus - The backend Flutter deserves
   - - meta
     - name: 'description'
-      content: Stop settling for messy backend scripts. Serinus brings enterprise-grade modularity and Dependency Injection to Dart. Clean code, from UI to database.
+      content: A modular backend framework for Dart. Build structured, testable APIs with Modules, Controllers, Dependency Injection, and zero code generation.
   - - meta
     - property: 'og:description'
-      content: Stop settling for messy backend scripts. Serinus brings enterprise-grade modularity and Dependency Injection to Dart. Clean code, from UI to database.
+      content: A modular backend framework for Dart. Build structured, testable APIs with Modules, Controllers, Dependency Injection, and zero code generation.
   - - meta
     - property: 'og:image'
       content: https://serinus.app/cover.jpg
   - - meta
-    - property: 'twitter:card'
-      content: 'https://serinus.app/cover.jpg'
+    - name: 'twitter:card'
+      content: 'summary_large_image'
   - - meta
     - name: 'twitter:image'
       content: 'https://serinus.app/cover.jpg'
@@ -35,43 +35,43 @@ head:
 
 :::code-group
 
-```dart canary [Entrypoint]
+```dart canary [Controller]
 import 'package:serinus/serinus.dart';
 
-import 'app_module.dart';
-
-Future<void> main() async {
-  final app = await serinus.createApplication(
-    entrypoint: AppModule(),
-  );
-  await app.serve();
+final class GreetingController extends Controller {
+  GreetingController() : super('/greetings') {
+    get('/', (ctx) => {'message': 'Hello, World!'});
+    get('/:name', (ctx) {
+      final name = ctx.param<String>('name');
+      return {'message': 'Hello, $name!'};
+    });
+  }
 }
 ```
 
 ```dart canary [Module]
 import 'package:serinus/serinus.dart';
 
-import 'app_controller.dart';
+import 'greeting_controller.dart';
 
-class AppModule extends Module {
+final class AppModule extends Module {
   AppModule() : super(
-    controllers: [AppController()],
+    controllers: [GreetingController.new],
   );
 }
 ```
 
-```dart canary [Controller]
+```dart canary [Entrypoint]
 import 'package:serinus/serinus.dart';
 
-class AppController extends Controller {
+import 'app_module.dart';
 
-  AppController() : super('/') {
-    on(Route.get('/'), _handleHelloWorld);
-  }
+Future<void> main() async {
+  final app = serinus.createApplication(
+    entrypoint: AppModule(),
+  )..enableShutdownHooks();
 
-  Future<String> _handleHelloWorld(RequestContext context) async {
-    return 'Hello, World!';
-  }
+  await app.serve();
 }
 ```
 
@@ -108,13 +108,13 @@ class AppModule extends Module {
       LoxiaModule.inMemory(entities: [User.entity]),
       LoxiaModule.features(entities: [User]),
     ],
-    controllers: [UserController()],
+    controllers: [UserController.new],
   );
 }
 ```
   </template>
   <template #leftFooter>
-    Loxia is a powerful ORM for Dart that provides a simple and intuitive API for working with databases. It supports multiple database engines and allows you to define your data models using annotations.
+    Loxia is a declarative ORM for Dart that integrates cleanly with Serinus modules and repositories.
   </template>
   <template #rightHeader>
     Drift
@@ -125,7 +125,6 @@ class AppModule extends Module {
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:serinus/serinus.dart';
-import 'package:serinus_drift/serinus_drift.dart';
 
 class Users extends Table {
   IntColumn get id => integer().autoIncrement()();
@@ -140,33 +139,21 @@ class AppDatabase extends _$AppDatabase {
   int get schemaVersion => 1;
 }
 
-@DriftAccessor(tables: [Users])
-class UsersDao extends DatabaseAccessor<AppDatabase> with _$UsersDaoMixin {
-  UsersDao(super.db);
-
-  Future<List<User>> getAllUsers() => select(users).get();
-  Future<int> insertUser(UsersCompanion user) => into(users).insert(user);
-}
-
 class AppModule extends Module {
   AppModule() : super(
-    imports: [
-      DriftModule(AppDatabase(NativeDatabase.memory())),
-      DriftModule.forFeature<AppDatabase>(
-        daos: (database) => [
-          UsersDao(database)
-        ], 
+    providers: [
+      provide<AppDatabase>(
+        () => AppDatabase(NativeDatabase.memory()),
+        onDispose: (db) => db.close(),
       ),
     ],
-    controllers: [
-      UserController()
-    ]
+    controllers: [UserController.new],
   );
 }
 ```
   </template>
   <template #rightFooter>
-    Drift is the most popular ORM for Dart, it provides a powerful and flexible API for working with databases. It supports multiple database engines and allows you to define your data models using Dart code.
+    Wire any Dart database or ORM (Drift, Postgres, SQLite) with <code>provide</code> / <code>provideAsync</code> and automatic <code>onDispose</code> cleanup on shutdown.
   </template>
 </CodeComparison>
 
@@ -177,27 +164,28 @@ class AppModule extends Module {
 import 'package:serinus/serinus.dart';
 import 'package:serinus_config/serinus_config.dart';
 
+final appConfigSchema = ConfigSchema<({int port, Uri apiUrl})>(
+  fields: [
+    ConfigField.integer('PORT', defaultValue: 3000, min: 1, max: 65535),
+    ConfigField.uri('API_URL', allowedSchemes: const ['https']),
+  ],
+  build: (v) => (
+    port: v.require<int>('PORT'),
+    apiUrl: v.require<Uri>('API_URL'),
+  ),
+);
+
 class AppModule extends Module {
   AppModule() : super(
     imports: [
-      ConfigModule(
-        sources: [
-          EnvFile('.env'),
+      ConfigModule.typed(
+        schema: appConfigSchema,
+        sources: const [
+          EnvFile('.env', optional: true),
           SystemEnv(),
-          JsonFile('config.json'),
         ],
-        schema: (Map<String, dynamic> config) {
-          final schema = object({
-            'API_URL': string().notEmpty(),
-            'DB_HOST': string().notEmpty(),
-            'DB_PORT': integer(),
-            'DB_USERNAME': string().notEmpty(),
-            'DB_PASSWORD': string().notEmpty(),
-          }).passthrough();
-          final result = schema.parse(config);
-          return result.value;
-        },
-      )
+        useInterpolation: true,
+      ),
     ],
   );
 }
@@ -207,24 +195,24 @@ class AppModule extends Module {
   <template #cron_jobs>
 
 ```dart
+import 'dart:async';
 import 'package:serinus/serinus.dart';
-import 'package:serinus_schedule/serinus_schedule.dart';
 
-class AppProvider extends Provider with OnApplicationBootstrap {
-  final ScheduleRegistry registry;
-
-  AppProvider(this.registry);
+class CleanupWorker with OnApplicationBootstrap, OnApplicationShutdown {
+  Timer? _timer;
 
   @override
-  Future<void> onApplicationBootstrap() async {
-    registry.addCronJob(
-      'hello',
-      '*/5 * * * *',
-      () async {
-        print('Hello world');
-      }
+  void onApplicationBootstrap() {
+    _timer = Timer.periodic(
+      const Duration(minutes: 5),
+      (_) => _purgeExpiredSessions(),
     );
   }
+
+  @override
+  void onApplicationShutdown() => _timer?.cancel();
+
+  void _purgeExpiredSessions() {}
 }
 ```
 
@@ -238,19 +226,25 @@ import 'package:serinus_frontier/serinus_frontier.dart';
 class AppModule extends Module {
   AppModule() : super(
     imports: [
-        FrontierModule([
-          JwtStrategy(
-            JwtStrategyOptions(
-              SecretKey('default_secret'), 
-              jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken()
-            ),
-            (options, jwt, done) async {
-              final decodedJwt = jwt as JWT;
-              return done(decodedJwt.payload);
-            }
-          )
-        ]);
-    ]);
+      FrontierModule([
+        JwtHs256AuthStrategy.fromStringSecret(
+          secret: 'replace-with-32-byte-production-secret',
+          issuer: 'my-api',
+        ),
+      ]),
+    ],
+    controllers: [ProfileController.new],
+  );
+}
+
+class ProfileController extends Controller {
+  ProfileController() : super('/profile') {
+    get(
+      '/',
+      (HttpContext ctx) => ctx.auth<Map<String, Object?>>(),
+      guards: const [FrontierGuard('jwt')],
+    );
+  }
 }
 ```
 
@@ -264,29 +258,32 @@ import 'package:serinus_openapi/serinus_openapi.dart';
 class AppModule extends Module {
   AppModule() : super(
     imports: [
-      OpenApiModule.v3(
-        InfoObject(
+      OpenApiModule.v31(
+        InfoObjectV31(
           title: 'My API',
           version: '1.0.0',
-          description: 'This is my API',
+          description: 'Generated directly from Serinus routes and contracts',
         ),
-        analyze: true,
+        options: const ScalarUIOptions(),
       ),
-    ]
+    ],
+    controllers: [UsersController.new],
   );
 }
 ```
 
   </template>
   <template #websockets>
-  
+
 ```dart
-import 'package:serinus/serinus.dart';
+import 'package:serinus/io.dart';
 
 class ChatGateway extends WebSocketGateway {
+  ChatGateway() : super('/ws');
+
   @override
-  Future<void> onMessage(dynamic data, WebSocketContext context) async {
-    context.sendText('Message received: $data');
+  void onMessage(WebSocketConnection socket, Object? data) {
+    socket.sendText('Message received: $data');
   }
 }
 ```
@@ -295,23 +292,19 @@ class ChatGateway extends WebSocketGateway {
   <template #testing>
 
 ```dart
-import 'package:serinus_test/serinus_test.dart';
 import 'package:serinus/serinus.dart';
+import 'package:serinus_test/serinus_test.dart';
+import 'package:test/test.dart';
 
 void main() {
-  test('Test provider', () async {
-    final application = await serinus.createTestApplication(
-      entrypoint: AppModule(),
-      host: InternetAddress.anyIPv4.address,
-      port: 3002,
-      logger: ConsoleLogger(
-        prefix: 'Serinus New Logger',
-        
-      ),
-    );
-    await application.serve();
-    final res = await application.get('/provider');
-    expect(res.body, 'Hello from TestProvider');
+  test('returns greeting without opening a socket', () async {
+    final app = serinus.createTestApplication(entrypoint: AppModule());
+    addTearDown(app.close);
+
+    final res = await app.get('/hello');
+    res
+      ..expectStatus(StatusCode.ok)
+      ..expectJsonBody({'message': 'Hello, World!'});
   });
 }
 ```

@@ -1,90 +1,88 @@
-# Routes
+# Advanced Routing
 
-Routes are the core of every web application. They are the endpoints that the client will interact with.
+For everyday route registration (`get`, `post`, path parameters, and query strings), start with **[Controllers & Routing](/controllers)**. This page covers advanced URL matching, pre-encoded static responses, route groups, and HTTP behavior options.
 
-Serinus provides a simple way to define routes using the `Route` class. You can decide if defining a custom class that extends the `Route` class or use the factory constructor to create one.
+## Path Patterns & Priority
+
+Serinus matches routes using a radix tree supporting static segments, parameters, wildcards, and catch-all paths:
+
+| Pattern | Example Match | Extracted Value |
+| --- | --- | --- |
+| Static (`/users/me`) | `/users/me` | *(none)* |
+| Parameter (`/:id`) | `/users/42` | `ctx.param<int>('id')` → `42` |
+| Multiple params (`/:org/repos/:repo`) | `/avesbox/repos/serinus` | `org = 'avesbox'`, `repo = 'serinus'` |
+| Single-segment wildcard (`/*`) | `/files/report.pdf` | *(none)* |
+| Catch-all (`/**filepath`) | `/files/a/b/c.txt` | `ctx.params['filepath']` → `'a/b/c.txt'` |
+
+When multiple patterns could match a URL, **more specific routes always win**:
+`static` → `parameter` → `wildcard` → `catch-all`.
+
+For example, `/users/me` always matches before `/users/:id`, regardless of registration order.
+
+## Explicit `Route` Objects (`on`)
+
+When you want to reuse a route definition or configure several route options together, pass a `const Route(...)` to `on(...)`:
 
 ```dart
-import 'package:serinus/serinus.dart';
+on(
+  const Route.get(
+    '/:slug',
+    versions: ['1', '2'],
+    guards: [AuthGuard()],
+    metadata: {'cacheTtl': 60},
+  ),
+  _bySlug,
+);
+```
 
-class MyController extends Controller {
-  MyController({super.path = '/'}) {
-    on(Route.get('/'), (context) async {
-      return 'Hello World';
-    });
+## Pre-Encoded Static Responses (`onStatic`)
+
+For hot endpoints whose payload never changes (such as `/healthz`, `/robots.txt`, or fixed JSON), use `onStatic`. Serinus serializes the bytes and headers **once at startup**, avoiding per-request encoding and allocations:
+
+```dart
+final class HealthController extends Controller {
+  HealthController() : super('/') {
+    onStatic(const Route.get('/healthz'), {'status': 'ok'});
+    onStatic(const Route.get('/robots.txt'), 'User-agent: *\nDisallow:\n');
   }
 }
 ```
 
-## Using the factory constructors
+## Route Groups (`RouteGroup`)
 
-The factory constructors are a more concise way to define routes. You can use them to define routes without creating a custom class.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class MyController extends Controller {
-  MyController({super.path = '/'}) {
-    on(Route.get('/'), (context) async {
-      return 'Hello World';
-    });
-  }
-}
-```
-
-| Factory Constructor | Method | Description |
-|---------------------|--------|-------------|
-| `Route.get` | GET | Defines a route that only accepts GET requests. |
-| `Route.post` | POST | Defines a route that only accepts POST requests. |
-| `Route.put` | PUT | Defines a route that only accepts PUT requests. |
-| `Route.delete` | DELETE | Defines a route that only accepts DELETE requests. |
-| `Route.patch` | PATCH | Defines a route that only accepts PATCH requests. |
-| `Route.all` | ALL | Defines a route that accepts all HTTP methods. (Usually used as a fallback route) |
-
-## Create a custom route
-
-You can create a custom route by extending the `Route` class.
+When using a [Minimal Application](/recipes/minimal_application), group related routes under a shared prefix, guards, middlewares, or versions using `app.group(...)`:
 
 ```dart
-import 'package:serinus/serinus.dart';
+final app = serinus.createMinimalApplication();
 
-class MyRoute extends Route {
-  MyRoute(String path): super({path: path, method: HttpMethod.get});
-}
+app.group(
+  '/api/v1/tasks',
+  (group) {
+    group.get('/', (ctx) => ['task-1', 'task-2']);
+    group.get('/:id', (ctx) => {'id': ctx.param<int>('id')});
+  },
+  guards: const [ApiKeyGuard()],
+);
 ```
 
-While this approach can seem more verbose, extending the `Route` class allows you to add lifecycle hooks and other custom logic to your routes.
+## Automatic `HEAD`, `OPTIONS`, and `405`
 
-## Route-scoped Hooks
+Out of the box (`autoHead: true`, `autoOptions: true`):
+- Every `GET` route automatically handles `HEAD` requests with matching headers and an empty body.
+- Every matched path automatically handles `OPTIONS` requests with an accurate `Allow` header.
+- Requesting a valid path with an unsupported HTTP verb returns **`405 Method Not Allowed`** with the `Allow` header.
 
-You can add hooks to your routes by add it using the `HooksContainer` available in the `Route` class.
+## Trailing Slash Policy
+
+Configure how `/users` and `/users/` are treated via `trailingSlashPolicy` on `serinus.createApplication`:
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class MyRoute extends Route {
-  MyRoute(String path): super({path: path, method: HttpMethod.get}) {
-    hooks.add(TestHook());
-  }
-}
+final app = serinus.createApplication(
+  entrypoint: AppModule(),
+  trailingSlashPolicy: TrailingSlashPolicy.normalize,
+);
 ```
 
-## Metadata
-
-You can add metadata to your routes by using the `metadata` parameter in the route constructor.
-
-This is available in both the factory constructor and the custom route class.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class MyController extends Controller {
-  MyController({super.path = '/'}) {
-    on(Route.get('/', metadata: [GuardMetadata()]), (context) async {
-      return 'Hello World';
-    });
-  }
-}
-```
-
-If you want to know more about metadata, please refer to the [metadata](/metadata) page.
+- `TrailingSlashPolicy.strict` *(default)*: `/users` and `/users/` are treated as distinct routes.
+- `TrailingSlashPolicy.normalize`: ignores trailing slashes when matching.
+- `TrailingSlashPolicy.redirect`: responds with `308 Permanent Redirect` to the canonical path.

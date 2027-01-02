@@ -1,42 +1,63 @@
-# Request Events
+# Request Cancellation (`AbortSignal`)
 
-If you don't want to use the full power of the `Hooks` object, Serinus provides a way to listen to specific events of a request. Although not so specific as the `Hooks` object, the `RequestEvent`s are a good way to listen to the most common events of a request and act accordingly.
+When a client closes their browser tab or cancels an HTTP request halfway through, your server shouldn't keep running expensive database queries, report generation, or AI streams.
 
-To listen to request events, you just need to call the method `on` of the `Request` object. The method takes two arguments: the event name and a callback function. The most common case where the `RequestEvent`s are useful is in Middlewares to log, or handle errors, or even to close resources when the request is closed.
+Every `HttpContext` exposes `ctx.signal` (a Web Standards `AbortSignal`) that automatically fires if the client disconnects before the response finishes.
+
+## Stopping Long-Running Work
+
+Call `ctx.signal.throwIfAborted()` between steps to bail out immediately if the client is gone:
 
 ```dart
-import 'package:serinus/serinus.dart';
+final class ReportsController extends Controller {
+  ReportsController() : super('/reports') {
+    get('/generate', _generate);
+  }
 
-class RequestEventMiddleware extends Middleware {
-  
-  RequestEventMiddleware();
-
-  @override
-  Future<void> use(RequestContext context, NextFunction next) async {
-    context.request.on(RequestEvent.close, (event, data) async {
-      print("Request closed");
-    });
-    return next();
+  Future<Map<String, Object?>> _generate(HttpContext ctx) async {
+    for (var step = 0; step < 10; step++) {
+      ctx.signal.throwIfAborted(); // stops work if client disconnected
+      await _computeStep(step);
+    }
+    return {'status': 'complete'};
   }
 }
 ```
 
-The example above listens only to the `RequestEvent.close` event. The callback function will be called when the request is closed.
+## Cancelling Upstream Calls
 
-The following events are available:
+Subscribe to `ctx.signal` to cancel an external HTTP request or database query, and always remove the listener in `finally`:
 
-| Event Name | Description |
-|------------|-------------|
-| RequestEvent.error | An error occurred during the request. |
-| RequestEvent.redirect | The request is redirected. |
-| RequestEvent.data | Data is received and sent to the response. |
-| RequestEvent.close | The request is closed. |
-| RequestEvent.all | All events. |
+```dart
+final removeListener = ctx.signal.addListener((reason) {
+  upstreamCall.cancel();
+});
+try {
+  return await upstreamCall.result;
+} finally {
+  removeListener();
+}
+```
 
-The callback function receives two arguments: the event name and the data associated with the event.
-The data is of type `EventData` and contains the following properties:
+## Adding a Server-Side Timeout (`AbortSignal.any`)
 
-- `exception`: The exception that occurred. (Only available for the `RequestEvent.error` event)
-- `data`: The data received. (Available for all events except `RequestEvent.redirect`)
-- `properties`: The properties of the response. (Available for all events)
-- `hasException`: A boolean value that indicates if the event contains an error. (Available for all events)
+Combine `ctx.signal` (client disconnect) with `AbortSignal.timeout(...)` (hard deadline) so work stops whichever happens first:
+
+```dart
+get('/search', (HttpContext ctx) async {
+  final timeout = AbortSignal.timeout(const Duration(seconds: 5));
+  final combined = AbortSignal.any([ctx.signal, timeout]);
+  try {
+    return await _searchService.query(ctx.query<String>('q'), signal: combined);
+  } on TimeoutAbortException {
+    throw const GatewayTimeoutException('Search timed out');
+  } finally {
+    combined.dispose();
+    timeout.dispose();
+  }
+});
+```
+
+## Automatic Stream & SSE Cleanup
+
+When a handler returns a `Stream<ServerEvent>` (SSE) or `Stream<Uint8List>`, Serinus automatically cancels the stream subscription as soon as `ctx.signal` aborts.

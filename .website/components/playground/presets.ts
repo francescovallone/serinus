@@ -85,7 +85,7 @@ export const EMBED_PRESETS: Record<string, PlaygroundPreset> = {
 class AppController extends Controller {
   AppController() : super('/') {
     get('/', (ctx) => {
-      'message': 'Hello from Serinus v3!',
+      'message': 'Hello from Serinus!',
       'runtime': 'WebAssembly',
     });
 
@@ -123,7 +123,7 @@ Future<void> main() async {
     samples: {
       'GET /todos': {},
       'POST /todos': {
-        body: JSON.stringify({ title: 'Build with Serinus v3' }, null, 2),
+        body: JSON.stringify({ title: 'Build with Serinus' }, null, 2),
       },
     },
     files: {
@@ -306,7 +306,7 @@ class AppModule extends Module {
   final List<Map<String, Object?>> _tasks = [
     {
       'id': 1,
-      'title': 'Compile Serinus v3 to WebAssembly',
+      'title': 'Compile Serinus to WebAssembly',
       'priority': 'high',
       'done': true,
     },
@@ -465,7 +465,7 @@ class HealthController extends Controller {
   Object _status(HttpContext ctx) {
     return {
       'status': 'ok',
-      'runtime': 'Serinus v3 (WebAssembly)',
+      'runtime': 'Serinus (WebAssembly)',
       'timestamp': DateTime.now().toIso8601String(),
     };
   }
@@ -504,7 +504,7 @@ Future<void> main() async {
   final app = serinus.createMinimalApplication();
 
   app.get('/', (ctx) => {
-    'framework': 'Serinus v3',
+    'framework': 'Serinus',
     'mode': 'minimal',
     'wasm': true,
   });

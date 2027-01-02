@@ -1,197 +1,139 @@
-# Exception Filters
+# Error Handling
 
-Exception filters are a powerful mechanism in Serinus that allow you to handle exceptions thrown during the request-response cycle. They provide a way to catch and process exceptions, enabling you to return custom error responses or perform specific actions when an error occurs.
+Whenever something goes wrong during a request (a missing record, invalid input, or a database error), throw an exception and let Serinus turn it into a clean, consistent JSON error response automatically.
+
+## Throwing Built-in HTTP Exceptions
+
+Throw any built-in `HttpException` from a controller, service, guard, or pipe:
 
 ```dart
+get('/:id', (HttpContext ctx) async {
+  final id = ctx.param<int>('id');
+  final user = await _users.findById(id);
+
+  if (user == null) {
+    throw const NotFoundException('User not found');
+  }
+
+  return user;
+});
+```
+
+Serinus catches it and sends a `404 Not Found` response formatted using the standard **RFC 9457 Problem Details** (`application/problem+json`) shape:
+
+```json
+{
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "User not found",
+  "instance": "/users/42"
+}
+```
+
+You never have to manually build error JSON in your controllers.
+
+## Translating Domain Errors with `ExceptionFilter`
+
+Your services and database layer shouldn't need to know about HTTP status codes. Instead, let them throw domain exceptions (like `UniqueViolationException`), and translate those into HTTP responses in one place using an `ExceptionFilter<E>`:
+
+```dart canary
+import 'dart:async';
 import 'package:serinus/serinus.dart';
 
-class NotFoundExceptionFilter extends ExceptionFilter {
-  NotFoundExceptionFilter() : super(catchTargets: [NotFoundException]);
+// 1. A plain domain exception thrown by your repository or service
+final class UniqueViolationException implements Exception {
+  final String field;
+  const UniqueViolationException(this.field);
+}
+
+// 2. A filter that converts it into HTTP 409 Conflict
+final class UniqueViolationFilter
+    extends ExceptionFilter<UniqueViolationException> {
+  const UniqueViolationFilter();
 
   @override
-  Future<void> onException(ExecutionContext context, Exception exception) async {
-    if (exception is NotFoundException) {
-      context.response.statusCode = 404;
-      context.response.body = {'message': 'Resource not found'};
-    }
-  }
-}
-```
-
-In the example above, we create a custom exception filter that catches `NotFoundException` and returns a 404 status code with a custom message.
-
-## Throwing standard exceptions
-
-Serinus provides a built-in `SerinusException` class that you can use to handle errors in your application. This class is the base class for all exceptions in Serinus and provides a way to define custom exceptions with specific status codes and messages.
-
-For example, in the `UserController` class, you can throw a `SerinusException` when the user is not found:
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class UserController extends Controller {
-
-  UserController() : super('/users') {
-    on(Route.get('/<id>'), getUser);
-  }
-  
-  Future<User> getUser(RequestContext context) async {
-    final userId = context.params['id'];
-    final user = await context.use<UserService>().getUserById(userId);
-    if (user == null) {
-      throw SerinusException('User not found', statusCode: 404);
-    }
-    return user;
-  }
-
-}
-```
-
-## Built-in Exceptions
-
-Serinus, by default, provides a set of built-in exceptions that you can use in your application. These exceptions are subclasses of `SerinusException` and are designed to handle common HTTP error scenarios. You can use these exceptions to simplify error handling in your application.
-These exceptions are automatically mapped to HTTP status codes, so you don't have to worry about manually setting the status code for each exception.
-
-| Exception | Description | Status Code |
-| --- | --- | --- |
-| `BadRequestException` | Thrown when the request is invalid. | 400 |
-| `UnauthorizedException` | Thrown when the user is not authorized to access the resource. | 401 |
-| `ForbiddenException` | Thrown when the user is not allowed to access the resource. | 403 |
-| `NotFoundException` | Thrown when the requested resource is not found. | 404 |
-| `MethodNotAllowedException` | Thrown when the method is not allowed on the resource. | 405 |
-| `ConflictException` | Thrown when there is a conflict with the current state of the resource. | 409 |
-| `GoneException` | Thrown when the requested resource is no longer available. | 410 |
-| `PreconditionFailedException` | Thrown when the requested resource is no longer available. | 412 |
-| `PayloadTooLargeException` | Thrown when the request payload is too large. | 413 |
-| `UnsupportedMediaTypeException` | Thrown when the media type is not supported. | 415 |
-| `UnprocessableEntityException` | Thrown when the request is valid, but the server cannot process it. | 422 |
-| `TooManyRequestsException` | Thrown when the client has sent too many requests in a given amount of time. | 429 |
-| `InternalServerErrorException` | Thrown when an internal server error occurs. | 500 |
-| `NotImplementedException` | Thrown when the requested feature is not implemented. | 501 |
-| `BadGatewayException` | Thrown when the gateway is bad. | 502 |
-| `ServiceUnavailableException` | Thrown when the service is unavailable. | 503 |
-| `GatewayTimeoutException` | Thrown when the gateway times out. | 504 |
-
-All these exceptions have a `message` field that you can use to provide a custom error message.
-
-```dart
-throw BadRequestException('Invalid request format');
-```
-
-## Creating a Custom Exception
-
-Let's say you need to add another field to the exception, such as a `errors` field. You can create a custom exception class that extends `SerinusException` and adds the new field:
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class CustomException extends SerinusException {
-  final List<String> errors;
-
-  CustomException(String message, {required this.errors, int statusCode = 400}) 
-    : super(message, statusCode: statusCode);
-}
-```
-
-And as before, you can throw this exception in your controller:
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class UserController extends Controller {
-
-  UserController() : super('/users') {
-    on(Route.get('/<id>'), getUser);
-  }
-  
-  Future<User> getUser(Request request) async {
-    final userId = request.params['id'];
-    final user = await context.use<UserService>().getUserById(userId);
-    if (user == null) {
-      throw CustomException('User not found', errors: ['User with id $userId not found'], statusCode: 404);
-    }
-    return user;
-  }
-
-}
-```
-
-## Binding Exception Filters
-
-You can bind exception filters at different levels in your application: globally, at the controller level, or at the route level.
-
-### Global Exception Filters
-
-You can bind an exception filter globally to your application using the `use` method on the `SerinusApplication` object.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-Future<void> main() async {
-  final app = await serinus.createApplication(
-    entrypoint: AppModule()
-  );
-
-  // Add the exception filter to the application
-  app.use(NotFoundExceptionFilter());
-
-  // Start the application
-  await app.serve();
-}
-```
-
-### Controller Exception Filters
-
-You can also bind an exception filter to a specific controller using the `exceptionFilters` property of the `Controller` class.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class UserController extends Controller {
-
-  List<ExceptionFilter> get exceptionFilters => [NotFoundExceptionFilter()];
-
-  UserController() : super('/users') {
-    on(Route.get('/<id>'), getUser);
-  }
-
-  Future<User> getUser(RequestContext context) async {
-    final userId = context.params['id'];
-    final user = await context.use<UserService>().getUserById(userId);
-    if (user == null) {
-      throw SerinusException('User not found', statusCode: 404);
-    }
-    return user;
-  }
-}
-```
-
-### Route Exception Filters
-
-You can also bind an exception filter to a specific route using the `exceptionFilters` property of the `Route` class.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class UserController extends Controller {
-
-  UserController() : super('/users') {
-    on(
-      Route.get(
-        '/<id>',
-        exceptionFilters: {NotFoundExceptionFilter()}
-      ), 
-      getUser
+  FutureOr<Response?> onException(
+    HttpContext ctx,
+    UniqueViolationException exception,
+    StackTrace stackTrace,
+  ) {
+    return Response.problem(
+      ProblemDetails(
+        status: StatusCode.conflict,
+        title: 'Duplicate Resource',
+        detail: 'Field "${exception.field}" must be unique.',
+        instance: ctx.normalizedPath,
+        extensions: {'field': exception.field},
+      ),
     );
   }
-
-  Future<User> getUser(RequestContext context) async {
-    final userId = context.params['id'];
-    final user = await context.use<UserService>().getUserById(userId);
-    if (user == null) {
-      throw SerinusException('User not found', statusCode: 404);
-    }
-    return user;
-  }
 }
 ```
+
+Return `null` from `onException` if your filter decides not to handle that specific error; Serinus will pass it on to the next matching filter or the default error responder.
+
+### Registering Exception Filters
+
+Attach filters at the scope that makes sense. Serinus checks them from innermost to outermost (**route → controller → module → global**):
+
+```dart
+// Globally (for the whole app)
+app.useExceptionFilter(const UniqueViolationFilter());
+
+// On a Module
+final class UsersModule extends Module {
+  UsersModule() : super(exceptionFilters: const [UniqueViolationFilter()]);
+}
+
+// On a Controller
+final class UsersController extends Controller {
+  UsersController() : super('/users') { ... }
+
+  @override
+  List<ExceptionFilter<Object>> get exceptionFilters =>
+      const [UniqueViolationFilter()];
+}
+
+// On a single Route
+post('/', _create, exceptionFilters: const [UniqueViolationFilter()]);
+```
+
+## Safe Errors in Production
+
+If an unexpected non-`HttpException` is thrown (for example a `StateError` or a database crash), Serinus hides the internal error message and stack trace by default and returns a safe `500 Internal Server Error`.
+
+To see full error details locally while keeping production locked down, enable `exposeErrorDetails` only in non-release builds:
+
+```dart
+final app = serinus.createApplication(
+  entrypoint: AppModule(),
+  exposeErrorDetails: !kReleaseMode,
+);
+```
+
+## Built-in `HttpException` Reference
+
+| Status | Exception |
+| --- | --- |
+| `400` | `BadRequestException([message, cause])` |
+| `401` | `UnauthorizedException([message, wwwAuthenticate])` |
+| `403` | `ForbiddenException([message])` |
+| `404` | `NotFoundException([message])` |
+| `405` | `MethodNotAllowedException(allowedMethods, [message])` |
+| `406` | `NotAcceptableException([message])` |
+| `408` | `RequestTimeoutException([message])` |
+| `409` | `ConflictException([message])` |
+| `410` | `GoneException([message])` |
+| `412` | `PreconditionFailedException([message])` |
+| `413` | `ContentTooLargeException({maxBytes, message})` |
+| `415` | `UnsupportedMediaTypeException([message])` |
+| `416` | `RangeNotSatisfiableException(totalLength)` |
+| `422` | `UnprocessableContentException({message, issues})` |
+| `429` | `TooManyRequestsException({message, retryAfter, additionalHeaders})` |
+| `500` | `InternalServerErrorException([message, cause])` |
+| `501` | `NotImplementedException([message])` |
+| `502` | `BadGatewayException([message])` |
+| `503` | `ServiceUnavailableException([message])` |
+| `504` | `GatewayTimeoutException([message])` |
+| `505` | `HttpVersionNotSupportedException([message])` |

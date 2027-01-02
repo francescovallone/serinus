@@ -1,141 +1,120 @@
 # Middlewares
 
-Middlewares are functions called before the route handler. They have access to the `RequestContext` object and also to the `NextFunction` function, which is used to call the next middleware or the route handler.
+Use a **Middleware** when you want to run code **around** the full HTTP request and response cycle, for example logging every request, adding CORS or timing headers, enforcing rate limits, or attaching a correlation ID.
 
-Serinus middlewares, for ease of use, follow the capabilities of the Express.js middlewares so they can perform the same tasks.
+Middlewares follow the **onion model**: they run before the route handler, call `await next(ctx)` to let the rest of the pipeline produce a `Response`, and can then inspect or modify that `Response` before sending it back.
 
-::: info
-To pass to the next middleware or route handler, you must call the `next` function.
-:::
+## Writing a Middleware
 
-To create a middleware, you must extends the `Middleware` class and implement the `use` method.
+You can write a middleware as a simple function (`MiddlewareFn`) or a reusable `Middleware` class.
+
+### As a function
 
 ```dart
+import 'dart:async';
 import 'package:serinus/serinus.dart';
 
-class LoggerMiddleware extends Middleware {
+FutureOr<Response> correlationIdMiddleware(HttpContext ctx, Next next) async {
+  final id = ctx.header('x-request-id') ?? generateRequestId();
+  ctx.res.header('x-request-id', id);
+  return next(ctx);
+}
+```
+
+### As a reusable class
+
+Extend `Middleware` when you want configuration options or a named, `const`-constructible class:
+
+```dart canary
+import 'dart:async';
+import 'package:serinus/serinus.dart';
+
+final class TimingMiddleware extends Middleware {
+  const TimingMiddleware();
+
   @override
-  Future<void> use(ExecutionContext context, NextFunction next) async {
-    print('Request received: ${context.request.method} ${context.request.url}');
-    return next();
+  FutureOr<Response> use(HttpContext ctx, Next next) async {
+    final sw = Stopwatch()..start();
+    final response = await next(ctx);
+    sw.stop();
+    return response.withHeader('x-response-time', '${sw.elapsedMilliseconds}ms');
   }
 }
 ```
 
-## Dependency Injection
+To short-circuit a request early (without calling the route handler), simply return a `Response` without calling `next(ctx)`.
 
-Serinus middlewares share the same scope as the route handlers, so you can inject dependencies into them.
-So if a dependency is available in the route handler, it will be available in the middleware as well.
+## Registering Middlewares
 
-## Using Middlewares
-
-To use a middleware, you must override the `configure` method of the `Module` class.
+### 1. Globally (every route in the app)
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class AppModule extends Module {
-  
-  const AppModule() : super();
-
-  @override
-  void configure(MiddlewareConsumer consumer) {
-    consumer
-      .apply([LoggerMiddleware()])
-      .forRoutes([RouteInfo('/'),]); // You can also use wildcards like '/*' or '/users/*'
-  }
-
-}
+final app = serinus.createApplication(entrypoint: AppModule());
+app
+  ..use(const TimingMiddleware())
+  ..useMiddleware(correlationIdMiddleware);
 ```
 
-But you can also use a middleware linked to a specific `Controller`.
+### 2. On a Module, Controller, or single Route
 
 ```dart
-import 'package:serinus/serinus.dart';
+// Module-wide
+final class UsersModule extends Module {
+  UsersModule() : super(middlewares: [const TimingMiddleware().toMiddlewareFn()]);
+}
 
-class AppModule extends Module {
-  
-  const AppModule() : super(
-    controllers: [TestController()],
-  );
+// Controller-wide
+final class UsersController extends Controller {
+  UsersController() : super('/users') { ... }
 
   @override
-  void configure(MiddlewareConsumer consumer) {
-    consumer
-      .apply([LoggerMiddleware()])
-      .forControllers([TestController]);
-  }
-
+  List<MiddlewareFn> get middlewares => [correlationIdMiddleware];
 }
+
+// Single route
+get('/export', _export, middlewares: [correlationIdMiddleware]);
 ```
 
-In the example above the `LoggerMiddleware` will be called only for the routes defined in the `TestController`.
+### 3. Selectively with `Module.configure`
 
-## Blocking requests
-
-Middlewares in Serinus can also block requests by three methods:
-
-- Throwing an exception (This will block the execution of the following lifecycle methods)
-- Not calling the `next` function (This will block the whole request)
-- Calling the `next` method witha  result (This will block the whole request)
+When you want a middleware on specific controllers or paths (while excluding routes like `/health` or `/metrics`), override `configure(MiddlewareConsumer consumer)` on a `Module`:
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class AuthMiddleware extends Middleware {
-  AuthMiddleware() : super(routes: ['/']);
-  
-  @override
-  Future<void> use(ExecutionContext context, NextFunction next) async {
-    if (context.request.headers['authorization'] != 'Bearer token') {
-      context.res.statusCode = 401;
-      return next('Unauthorized');
-    }
-    return next();
-  }
-}
-```
-
-## Shelf Middlewares
-
-> But what if I want to use a Shelf middleware?
-
-No problem! You can use Shelf middlewares in Serinus as well and by doing so you can use the vast amount of middlewares available in the Shelf ecosystem.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class UserModule extends Module {
-  
-  const UserModule() : super();
+final class AppModule extends Module {
+  AppModule()
+      : super(
+          controllers: [UsersController.new, HealthController.new],
+        );
 
   @override
   void configure(MiddlewareConsumer consumer) {
     consumer
-      .apply([Middleware.shelf(shelfMiddleware)]) // You can also pass Shelf handlers
-      .forRoutes([RouteInfo('*'),]);
+        .apply([const TimingMiddleware(), RequestLoggerMiddleware(ConsoleLogger())])
+        .exclude([HealthController, const MiddlewareRoute('/metrics', method: HttpMethod.get)])
+        .forRoutes([UsersController, '/api/*']);
   }
-
 }
 ```
 
-The `Middleware.shelf` factory constructor will convert the Shelf middleware to a Serinus middleware and will be called before the route handlers in the module and in the submodules but there is a catch!
+## Built-in Middlewares
 
-Shelf Middlewares can block the request without Serinus knowing it, so to prevent this, if you know that the Shelf middleware will block the request, you can set the `ignoreResponse` parameter to `false` to the `Middleware.shelf` factory constructor.
+Before writing your own, check the production-ready middlewares already included in `package:serinus/serinus.dart`:
 
-```dart
-import 'package:serinus/serinus.dart';
+| Middleware | What it handles | Guide |
+| --- | --- | --- |
+| `CorsMiddleware` | Cross-origin requests & preflight `OPTIONS` | [CORS](/security/cors) |
+| `CsrfMiddleware` | CSRF protection | [CSRF](/security/csrf) |
+| `RateLimiterMiddleware` | Request throttling with `RateLimit` headers | [Rate Limiting](/security/rate_limiting) |
+| `BodySizeLimitMiddleware` | Maximum request body size limits | [Body Size](/security/body_size) |
+| `CompressionMiddleware` | `gzip` / `deflate` response compression | [Compression](/techniques/compression) |
+| `SessionMiddleware` | Signed cookie / store-backed sessions | [Session](/techniques/session) |
+| `RequestLoggerMiddleware` | Structured request & duration logging | [Logging & Tracing](/techniques/logging) |
 
-class UserModule extends Module {
-  
-  const UserModule() : super();
+## Where Middlewares Fit in the Pipeline
 
-  @override
-  void configure(MiddlewareConsumer consumer) {
-    consumer
-      .apply([Middleware.shelf(shelfMiddleware, ignoreResponse: false)]) // You can also pass Shelf handlers
-      .forRoutes([RouteInfo('*'),]);
-  }
-
-}
-```
+1. **Middlewares** *(outer onion, runs first and last)*
+2. **[Guards](/guards)** *(auth & permission checks)*
+3. **Body decoding & [Validation](/pipes)**
+4. **[Interceptors](/interceptors)** *(wraps the raw handler return value)*
+5. **Route Handler**
+6. **[Exception Filters](/exception_filters)** *(catches errors thrown at any stage)*

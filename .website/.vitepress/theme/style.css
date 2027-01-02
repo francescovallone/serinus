@@ -11,13 +11,17 @@
 @theme {
 	--color-muted: hsl(var(--muted)) !important;
 	--color-muted-foreground: hsl(var(--muted-foreground));
-	--color-border: "hsl(var(--border))",
-    --color-input: "hsl(var(--input))",
-    --color-ring: "hsl(var(--ring))",
+	--color-border: hsl(var(--border));
+	--color-input: hsl(var(--input));
+	--color-ring: hsl(var(--ring));
 	--color-background: hsl(var(--background));
 	--color-foreground: hsl(var(--foreground));
 	--color-primary: hsl(var(--primary));
+	--color-primary-ink: hsl(var(--primary-ink));
 	--color-primary-foreground: hsl(var(--primary-foreground));
+	--font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+	--font-serif: Georgia, 'Times New Roman', serif;
+	--font-mono: 'Space Mono', 'JetBrains Mono', monospace;
 	--color-secondary: hsl(var(--secondary));
 	--color-secondary-foreground: hsl(var(--secondary-foreground));
 	--color-destructive: hsl(var(--destructive));
@@ -43,7 +47,8 @@
 	--card-foreground: 60 9% 10%;
 	--popover: 48 20% 92%;
 	--popover-foreground: 60 9% 10%;
-	--primary: 45 100% 45%;
+	--primary: 46 100% 47%;
+	--primary-ink: 36 96% 32%;
 	--primary-foreground: 60 9% 6%;
 	--secondary: 48 15% 88%;
 	--secondary-foreground: 60 9% 15%;
@@ -85,14 +90,15 @@
 }
 
 :root {
-	--vp-c-brand-1: hsl(--primary);
-	--vp-c-brand-2: #FFB74D;
-	--vp-c-brand-light: #FFA726;
-	--vp-c-brand-lighter: #FFB74D;
-	--vp-c-brand-lightest: #FFCC80;
-	--vp-c-brand-dark: #F57C00;
-	--vp-c-brand-darker: #E65100;
-	--vp-c-brand-dimm: rgba(255, 87, 34, 0.08);
+	--vp-c-brand: hsl(var(--primary-ink));
+	--vp-c-brand-1: hsl(var(--primary-ink));
+	--vp-c-brand-2: hsl(42 95% 40%);
+	--vp-c-brand-light: hsl(46 100% 47%);
+	--vp-c-brand-lighter: hsl(48 100% 58%);
+	--vp-c-brand-lightest: hsl(52 100% 78%);
+	--vp-c-brand-dark: hsl(36 96% 32%);
+	--vp-c-brand-darker: hsl(34 95% 26%);
+	--vp-c-brand-dimm: hsla(45, 100%, 45%, 0.12);
 	--vp-c-bg: #FAF8F6;
 	--vp-code-tab-bg: #FAF8F6;
 	--vp-code-block-bg: #FAF8F6;
@@ -169,7 +175,7 @@
 	@apply uppercase tracking-wider text-muted-foreground text-xs;
 }
 .vp-code-group label:hover {
-    border: 1px solid rgba(255, 137, 4, 0.5) !important;
+    border: 1px solid hsla(var(--primary), 0.5) !important;
 }
 .vp-code-group input:checked + label::after {
     background-color: unset !important;
@@ -377,8 +383,9 @@ div[class*="language-"]:not(.vp-code-group div[class*="language-"]) {
 .dark {
 	--vp-custom-block-tip-border: var(--vp-c-brand);
 	--vp-custom-block-tip-text: var(--vp-c-brand-lightest);
-	--vp-custom-block-tip-bg: var(--vp-c-brand-dimm);
+	--vp-custom-block-tip-bg: hsla(52, 100%, 50%, 0.1);
 	--vp-c-bg: hsl(60 9% 6%);
+	--vp-c-brand: hsl(52 100% 50%);
 	--vp-c-brand-1: hsl(52 100% 50%);
 	--vp-code-block-bg: #1f1f1f;
 	--background: 60 9% 6%;
@@ -391,6 +398,7 @@ div[class*="language-"]:not(.vp-code-group div[class*="language-"]) {
     --popover-foreground: 60 9% 96%;
 
     --primary: 52 100% 50%;
+    --primary-ink: 52 100% 50%;
     --primary-foreground: 60 9% 6%;
 
     --secondary: 60 3% 15%;
@@ -515,13 +523,21 @@ html {
 } */
 
 @layer components {
-  
-  .font-serif {
-    font-family: 'Instrument Serif', Georgia, serif;
+  .font-display {
+    font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
   }
-  
+
+  .font-serif {
+    font-family: Georgia, 'Times New Roman', serif;
+    letter-spacing: -0.03em;
+  }
+
   .font-mono {
     font-family: 'Space Mono', 'JetBrains Mono', monospace;
+  }
+
+  .text-primary-ink {
+    color: hsl(var(--primary-ink));
   }
   
   .text-stroke {

@@ -1,154 +1,61 @@
 # Task Scheduling
 
-Task scheduling allows you to execute code at fixed date/time, at recurring intervals, or once after a certain time. This is useful for tasks like sending emails, cleaning up databases, etc.
-For Dart applications (Flutter or server-side), you can use the `cron` package for scheduling tasks.
+To run recurring background jobs (like purging expired sessions or sending digest emails), create a provider that mixes in [`OnApplicationBootstrap` and `OnApplicationShutdown`](/fundamentals/lifecycle). Your timers start automatically when `app.serve()` boots and cancel cleanly when the server shuts down.
 
-Serinus provides `serinus_schedule` which integrates the `cron` package and provides a set of tools to schedule tasks in your application. Let's dive into the details of how to use it.
-
-## Installation
-
-To install Serinus Schedule you can use the following command:
-
-```bash
-dart pub add serinus_schedule
-```
-
-To activate the Module you can import it in your application as follows:
+## Periodic Background Worker
 
 ```dart
+import 'dart:async';
 import 'package:serinus/serinus.dart';
-import 'package:serinus_schedule/serinus_schedule.dart';
 
-class AppModule extends Module {
+final class CleanupScheduler with OnApplicationBootstrap, OnApplicationShutdown {
+  final SessionsRepository _sessions = inject();
+  final Logger _logger = ConsoleLogger(name: 'CleanupScheduler');
 
-  AppModule(): super(
-    imports: [
-      ScheduleModule()
-    ]
-  )
+  Timer? _timer;
+  bool _running = false;
 
-}
-
-```
-
-You can now use it inside your `Module` scope to initialize other providers or in the `RequestContext` when dealing with requests.
-
-## Cron Jobs
-
-The first and, probably, most common way to schedule tasks is using cron jobs. Cron jobs are scheduled tasks that run at specific intervals. You can use the `addCronJob` method to add a cron job to your application. When creating it you must specify the name, the cron expression and the function to execute. The function must return `Future<void>`.
-
-```dart
-import 'package:serinus/serinus.dart';
-import 'package:serinus_schedule/serinus_schedule.dart';
-
-class AppModule extends Module {
-
-  AppModule(): super(
-    imports: [
-      ScheduleModule()
-    ],
-    controllers: [
-      AppController()
-    ],
-  )
-
-}
-
-class AppController extends Controller {
-
-  AppController(): super('/') {
-    on(Route.get('/'), (RequestContext context) async {
-      final registry = context.use<ScheduleRegistry>();
-      registry.addCronJob(
-        'hello',
-        '*/5 * * * *',
-        () async {
-          print('Hello world');
-        }
-      );
-      return 'Cron job scheduled';
-    });
+  @override
+  void onApplicationBootstrap() {
+    _timer = Timer.periodic(const Duration(minutes: 10), (_) => _runOnce());
   }
 
+  Future<void> _runOnce() async {
+    if (_running) return; // avoid overlapping runs if a job takes > 10 min
+    _running = true;
+    try {
+      final removed = await _sessions.deleteExpired();
+      _logger.info('Purged expired sessions', fields: {'removed': removed});
+    } catch (error, stackTrace) {
+      _logger.error('Cleanup failed', error: error, stackTrace: stackTrace);
+    } finally {
+      _running = false;
+    }
+  }
+
+  @override
+  void onApplicationShutdown() {
+    _timer?.cancel();
+    _timer = null;
+  }
 }
 ```
 
-This method returns a `CronJob` object which can be used to manage the job. You can use the `stop`, `restart` methods to control the job and. You can also use the `isRunning` property to check if the job is running or not.
-
-In the table you can find all the available methods and properties of the `CronJob` class:
-
-| Method | Description |
-| ------- | ----------- |
-| `stop` | Stops the cron job. |
-| `restart` | Restarts the cron job. |
-| `isRunning` | Returns true if the cron job is running, false otherwise. |
-| `name` | Returns the name of the cron job. |
-| `schedule` | Returns the `Schedule` of the cron job. |
-| `nextDate` | Returns the next invocation date |
-| `lastDate` | Returns the last invocation date |
-| `nextDates` | Returns the next execution dates |
-
-Also the `ScheduleRegistry` class provides some methods to manage the map of cron jobs. You can use the `getCronJob` method to get a cron job by name, the `jobs` getter to get all the cron jobs and the `cancelCronJob` method to remove a cron job by name.
-
-| Method | Description |
-| ------- | ----------- |
-| `getCronJob` | Returns a cron job by name. |
-| `cancelCronJob` | Stops a cron job by name. |
-| `jobs` | Returns all the cron jobs. |
-| `removeCronJob` | Removes the cron job from the registry without stopping it |
-| `addCronJob` | Adds a cron job to the registry |
-
-## Timeouts
-
-Timeouts are used to execute a function after a certain time, they are executed only once. You can use the `addTimeout` method to add a timeout to your application. When creating it you must specify the name, the duration and the function to execute. The function must return `Future<void>`.
+Register it as a normal provider in any `Module`:
 
 ```dart
-
-addTimeout(RequestContext context) {
-  final registry = context.use<ScheduleRegistry>();
-  registry.addTimeout(
-    'hello',
-    Duration(seconds: 5),
-    () async {
-      print('Hello world');
-    }
-  );
+final class MaintenanceModule extends Module {
+  MaintenanceModule()
+      : super(
+          providers: [provide(CleanupScheduler.new)],
+        );
 }
 ```
 
-The `addTimeout` method returns a `Timer` object. As for the cron jobs, you can use the `cancelTimeout` method to stop the timeout by name, the `getTimeout` method to get a timeout by name and the `removeTimeout` method to remove the timeout from the registry without stopping it.
+## Cron Schedules
 
-| Method | Description |
-| ------- | ----------- |
-| `getTimeout` | Returns a timeout by name. |
-| `cancelTimeout` | Stops a timeout by name. |
-| `removeTimeout` | Removes the timeout from the registry without stopping it |
-| `addTimeout` | Adds a timeout to the registry |
-| `timeouts` | Returns all the timeouts. |
+If you need calendar-based cron expressions (such as `'0 3 * * *'` for 03:00 daily), wrap the `cron` package inside a provider using the exact same `OnApplicationBootstrap` / `OnApplicationShutdown` pattern so `cron.close()` runs on shutdown.
 
-## Intervals
-
-Intervals are used to execute a function at a certain interval, they are executed repeatedly. You can use the `addInterval` method to add an interval to your application. When creating it you must specify the name, the duration and the function to execute. The function must return `Future<void>`.
-
-```dart
-addTimeout(RequestContext context) {
-  final registry = context.use<ScheduleRegistry>();
-  registry.addInterval(
-    'hello',
-    Duration(seconds: 5),
-    () async {
-      print('Hello world');
-    }
-  );
-}
-```
-
-The `addInterval` method returns a `Timer` object. As for the cron jobs, you can use the `cancelInterval` method to stop the interval by name, the `getInterval` method to get an interval by name and the `removeInterval` method to remove the interval from the registry without stopping it.
-
-| Method | Description |
-| ------- | ----------- |
-| `getInterval` | Returns an interval by name. |
-| `cancelInterval` | Stops an interval by name. |
-| `removeInterval` | Removes the interval from the registry without stopping it |
-| `addInterval` | Adds an interval to the registry |
-| `intervals` | Returns all the intervals. |
+::: warning Running multiple isolates or replicas?
+When using [`serveCluster`](/techniques/clustering) or multiple containers, every worker boots its own providers, meaning your job would run once per worker. Use a distributed lock (such as Redis `SET NX` or a PostgreSQL advisory lock) or run scheduled jobs in a dedicated single-instance worker process.
+:::

@@ -1,138 +1,59 @@
-# Hooks
+# Legacy Hooks (v2 Compatibility)
 
-We have already seen how to add some "hooks" to the application using the Route Lifecycle Hooks, but Serinus also provides a way to create custom hooks that can be used to execute code at specific points in the request lifecycle.
+`Hook` mixins (`OnRequest`, `OnBeforeHandle`, `OnAfterHandle`, `OnResponse`) are preserved for projects migrating from Serinus v2 and for teams that prefer grouping separate lifecycle callbacks in one class.
 
-These hooks are similar to middlewares, but way more powerful. They can be used to execute code before and after the request is handled, but also before the request is received and after the response is sent.
-This can be useful to authenticate users, log requests, and responses, and more.
+::: tip For new code, prefer dedicated pipeline primitives
+- Use **[Middleware](/middlewares)** to wrap the full HTTP request/response cycle.
+- Use **[Guard](/guards)** for authentication and authorization.
+- Use **[Interceptor](/interceptors)** to inspect or transform raw handler return values before JSON encoding.
+:::
 
-Also, hooks can expose services to the application, so you can use them to create global services that can be used in the route handlers.
+## Hook Lifecycle Mixins
 
-As for the Routes, Hooks are `Hookable` objects, so they can use the lifecycle hooks provided by the mixins and even some specific hooks provided by the `Hook` class.
+Extend `Hook` and mix in any combination of the four stage mixins. Hooks must stay stateless: store per-request data using [`ContextKey<T>`](/metadata), not on instance fields.
 
-| Mixin | Hook | Description |
-| ------- | ------ | ------------- |
-| OnRequest | `onRequest` | Executes code when the request is received |
-| OnBeforeHandle | `beforeHandle` | Executes code before the request is handled. |
-| OnAfterHandle | `afterHandle` | Executes code after the request is handled. |
-| OnResponse | `onResponse` | Executes code when the response is sent. |
+| Mixin | Signature | When it runs |
+| --- | --- | --- |
+| `OnRequest` | `FutureOr<Response?> onRequest(HttpContext ctx)` | Early in the pipeline. Return a non-null `Response` to short-circuit. |
+| `OnBeforeHandle` | `FutureOr<Response?> beforeHandle(HttpContext ctx)` | Right before the route handler. Return a non-null `Response` to short-circuit. |
+| `OnAfterHandle` | `FutureOr<Response> afterHandle(HttpContext ctx, Response response)` | After the handler produces a `Response`. |
+| `OnResponse` | `FutureOr<Response> onResponse(HttpContext ctx, Response response)` | Final response transformation (runs on both success and error responses). |
 
-In the example below, we create a custom hook that logs the request and response.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class LogHook extends Hook 
-  with OnRequest, OnBeforeHandle, OnAfterHandle, OnResponse {
-
-  @override
-  Future<void> onRequest(ExecutionContext context) async {
-    print('Request received: ${context.argumentHost.request.method} ${context.request.url}');
-  }
-
-  @override
-  Future<void> beforeHandle(ExecutionContext context) async {
-    print('Before handling the request');
-  }
-
-  @override
-  Future<void> afterHandle(ExecutionContext context, WrappedResponse response) async {
-    print('After handling the request');
-  }
-
-  @override
-  Future<void> onResponse(ExecutionContext context, WrappedResponse data) async {
-    print('Response sent: ${data}');
-  }
-
-}
-```
-
-## Built-in Hooks
-
-Serinus provides some built-in hooks that can be used to add some common functionalities to the application.
-
-| Hook | Description |
-|------|-------------|
-| `BodySizeLimit` | Limit the size of the body of the request |
-| `SecureSessionHook` | Allow the usage of a secure session instead of the common one |
-| `CorsHook` | Enable Cors headers in the application |
-
-## Expose a Service
-
-Hooks can also expose services to the application. This can be done by overriding the `service` getter in the hook class.
+## Example
 
 ```dart
+import 'dart:async';
 import 'package:serinus/serinus.dart';
 
-class LogHook extends Hook {
+final class AuditHook extends Hook with OnRequest, OnResponse {
+  final Logger logger;
+
+  const AuditHook(this.logger);
 
   @override
-  MyService get service => MyService();
-
-}
-
-class MyService {
-  void doSomething() {
-    print('Doing something');
+  FutureOr<Response?> onRequest(HttpContext ctx) {
+    logger.info('Incoming request', fields: {'path': ctx.normalizedPath});
+    return null; // continue pipeline
   }
-}
-  
-```
 
-In the example above, the `LogHook` class exposes a `MyService` object to the application. This service will behave as a global provider and will be accessible using the `use` method on the `RequestContext` object.
-
-## Add a Hook to the Application
-
-Now we have a good understainding of how Hooks work and how to create them, let's see how to add them to the application.
-
-This can be done using the `use` method on the `SerinusApplication` object.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-Future<void> main() async {
-  final app = await serinus.createApplication(
-    entrypoint: AppModule()
-  );
-
-  // Add the hook to the application
-  app.use(LogHook());
-
-  // Start the application
-  await app.serve();
-}
-```
-
-And that's it! Now the `LogHook` is added to the application and will be executed at the specified points in the request lifecycle.
-
-## Add a Hook to the Controller
-
-You can also add hooks to a specific controller using the `hooks` property of the `Controller` class.
-
-```dart
-import 'package:serinus/serinus.dart';
-
-class TestController extends Controller {
-  TestController() {
-    hooks.add(LogHook());
+  @override
+  FutureOr<Response> onResponse(HttpContext ctx, Response response) {
+    return response.withHeader('x-audited', 'true');
   }
 }
 ```
 
-## Add a Hook to a Route
-
-You can also add hooks to a specific route using the `hooks` property of the `Route` class.
+## Registering Hooks
 
 ```dart
-import 'package:serinus/serinus.dart';
+// Globally
+app.useHook(AuditHook(ConsoleLogger()));
 
-class TestController extends Controller {
-  TestController() : super('/test') {
-    on(Route.get('/', getTest)..hooks.add(LogHook()));
-  }
-
-  Future<String> getTest(RequestContext context) async {
-    return 'Test';
-  }
+// Per Module
+final class OrdersModule extends Module {
+  OrdersModule() : super(hooks: [AuditHook(ConsoleLogger())]);
 }
+
+// Per Controller or Route
+get('/orders', _list, hooks: [AuditHook(ConsoleLogger())]);
 ```

@@ -1,36 +1,55 @@
-# Exception Filters
+# WebSocket Exception Filters
 
-There is no substantial difference between exception filters in WebSockets and HTTP. The same principles apply, and you can refer to the [Exception Filters](../exception_filters.md) documentation for more details. The only difference is that instead of throwing a `SerinusException`, you should throw a `WsException`.
+When a client sends malformed data, an oversized frame, or violates a rule, throw a `WsException` and handle it centrally inside your gateway's `onError` method.
+
+## Handling Errors in a Gateway
+
+Override `onError` on your `WebSocketGateway` to send an error frame back to the client or close the connection with the exact WebSocket close code:
 
 ```dart
-import 'package:serinus/serinus.dart';
+import 'package:serinus/io.dart';
 
-class UnsupportedDataExceptionFilter extends ExceptionFilter {
-  UnsupportedDataExceptionFilter() : super(catchTargets: [UnsupportedDataException]);
+final class SafeChatGateway extends WebSocketGateway {
+  SafeChatGateway() : super('/ws', maxMessageBytes: 16 * 1024);
 
   @override
-  Future<void> onException(ExecutionContext context, WsException exception) async {
-    // Handle the exception and send an error message to the client
+  void onMessage(WebSocketConnection socket, Object? data) {
+    if (data is! String) {
+      throw const UnsupportedDataException('Only text frames are accepted');
+    }
+    socket.sendText(data);
+  }
+
+  @override
+  Future<void> onError(
+    WebSocketConnection socket,
+    Object error,
+    StackTrace stackTrace,
+  ) async {
+    if (error is WsException) {
+      socket.sendJson({'error': error.message, 'code': error.code});
+      await socket.close(error.code, error.message);
+      return;
+    }
+    await socket.close(1011, 'Internal server error');
   }
 }
 ```
 
-## Gateway Exception Filters
+### Errors During the HTTP Upgrade Handshake
 
-You can bind an exception filter to a specific WebSocket gateway using the `exceptionFilters` property of the `WebSocketGateway` class.
+If an upgrade [Guard](/guards) throws an `HttpException` before the connection switches to WebSockets, you can customize the HTTP error response by overriding `List<ExceptionFilter<Object>> get exceptionFilters` on your gateway, just like on an HTTP `Controller`.
 
-```dart
+## Built-in `WsException` Reference
 
-import 'package:serinus/serinus.dart';
+Import from `package:serinus/io.dart`:
 
-class MyGateway extends WebSocketGateway {
-  @override
-  Set<ExceptionFilter> get exceptionFilters => {UnsupportedDataExceptionFilter()};
-
-  @override
-  void onMessage(dynamic data, WebSocketContext context) {
-    // Handle incoming messages
-  }
-
-}
-```
+| Close Code | Exception |
+| --- | --- |
+| `1002` | `ProtocolErrorException` |
+| `1003` | `UnsupportedDataException` |
+| `1007` | `InvalidFramePayloadDataException` |
+| `1008` | `PolicyViolationException` |
+| `1009` | `MessageTooBigException` |
+| `1010` | `MandatoryExtensionException` |
+| `1011` | `WsInternalServerErrorException` |

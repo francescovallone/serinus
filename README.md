@@ -6,76 +6,82 @@
   <img src="https://www.codefactor.io/repository/github/francescovallone/serinus/badge" alt="CodeFactor" />
 </p>
 
-# Serinus
+# Serinus v3
 
-Serinus provides a powerful and flexible framework for building server-side applications in Dart. Our open-source Dart framework, packages, and tools make it easy to create high-performance, scalable, and maintainable applications.
+Serinus is a modular, high-performance backend framework for Dart. Built on a transport-agnostic core (`package:serinus/serinus.dart`), Serinus v3 runs across **Dart VM**, **Native AOT**, **multi-isolate clusters**, **JavaScript**, and **WebAssembly**.
 
-## Installation
+## Highlights
 
-To install Serinus you can either install the official CLI tool globally using pub:
+- **Compiled radix router** (`Atlas` v3) with `:param`, `*`, `**path`, `RouterModule`, `RouteGroup`, automatic `HEAD`/`OPTIONS`, and pre-encoded `onStatic` routes.
+- **Zero-reflection DI** with `singleton`, `scoped`, and `transient` lifetimes, `provideAsync`, `Token<T>`, constructor/field `inject<T>()`, lifecycle hooks, and `ContainerOverrides`.
+- **Unified request pipeline**: onion `Middleware`, `Guard`, `Interceptor`, composable `Pipe`, and typed `ExceptionFilter<E>` with RFC 9457 `ProblemDetails`.
+- **Batteries included**: CORS, CSRF, rate limiting, sessions with key rotation, compression, streaming responses, multipart `FileStorage`, SSE rooms, WebSockets, structured JSON logging, tracing, and `serveCluster`.
+- **End-to-end typed contracts**: share pure-Dart `serinus_contract` definitions between your server, `serinus_client`, and `serinus_openapi`.
+
+## Packages
+
+| Package | Description |
+| --- | --- |
+| [`serinus`](packages/serinus) | Core HTTP framework, DI container, radix router, middleware, SSE, WebSockets, clustering |
+| [`serinus_cli`](packages/serinus_cli) | Project scaffolding, code generation, dev hot-restart, multi-target `build`, `deploy`, and `agents` |
+| [`serinus_contract`](packages/serinus_contract) | Pure-Dart shared HTTP contracts, codecs, and RFC 9457 errors |
+| [`serinus_client`](packages/serinus_client) | Type-safe cross-platform HTTP/Fetch client for `serinus_contract` |
+| [`serinus_config`](packages/serinus_config) | WASM-compatible layered config (`.env`, JSON, env vars) with fail-fast `ConfigSchema` |
+| [`serinus_frontier`](packages/serinus_frontier) | Stateless JWT/JWKS/OIDC, Bearer, Basic, API key auth, `AuthGuard<T>`, and `PolicyGuard<T>` |
+| [`serinus_serve_static`](packages/serve_static) | RFC 9110 static asset serving (disk, memory, object storage) with `.br`/`.gz` sidecars |
+| [`serinus_openapi`](packages/serinus_openapi) | OpenAPI 2.0 / 3.0 / 3.1 generation with Swagger UI and Scalar UI |
+| [`serinus_openapi_analyzer`](packages/serinus_openapi_analyzer) | Optional Dart AST static analyzer companion for `serinus_openapi` |
+| [`serinus_microservices`](packages/serinus_microservices) | TCP, gRPC, Connect/gRPC-Web, HTTP RPC, Channel, and In-Memory transports |
+| [`serinus_test`](packages/serinus_test) | Zero-socket in-memory testing harness (`InMemoryHttpEngine`) with chainable assertions |
+| [`serinus_lint`](packages/serinus_lint) | Strict recommended Dart analysis & lint presets for Serinus apps and packages |
+
+## Quick Start
+
+Requires **Dart SDK `>= 3.13.0`**.
 
 ```bash
 dart pub global activate serinus_cli
-```
-
-or add Serinus to your `pubspec.yaml` file:
-
-```bash
-dart pub add serinus
-```
-
-## Create a new project
-
-If you have installed the Serinus CLI tool, you can create a new Serinus project using the following command:
-
-```bash
-serinus create <project_name>
-```
-
-This will bootstrap a new Serinus project in a directory named `<project_name>`.
-
-## Run the project
-
-```bash
-cd <project_name>
-serinus run
-```
-
-By default the server will run on port 3000 and will listen for requests on localhost. You can change these settings modifying the file where you have defined the application (by default this file is `lib/main.dart`) or by passing the `--port` and `--host` flags to the `run` command:
-
-```bash
-serinus run --port=8080 --host=localhost
-```
-
-You can also start the application in development mode adding the `--dev` flag to the command:
-
-```bash
+serinus create my_project
+cd my_project
 serinus run --dev
 ```
 
-In development mode the server will automatically restart when you change the source code.
+```dart
+import 'package:serinus/serinus.dart';
+
+final class AppController extends Controller {
+  AppController() : super('/') {
+    get('/', (HttpContext ctx) => {'message': 'Hello from Serinus v3!'});
+  }
+}
+
+final class AppModule extends Module {
+  AppModule() : super(controllers: [AppController.new]);
+}
+
+Future<void> main() async {
+  final app = serinus.createApplication(entrypoint: AppModule())
+    ..enableShutdownHooks();
+  await app.serve();
+}
+```
 
 ## Documentation
 
-You can find the documentation [here][documentation_link].
+Read the full documentation and v2 → v3 migration guide at **[serinus.app](https://serinus.app)**.
 
 ## License
 
-Serinus is licensed under the MIT license. See the [LICENSE](LICENSE) file for more info.
+MIT. See [LICENSE.md](LICENSE.md).
 
-# Contributing
+## Contributing
 
-If you want to contribute to Serinus, please read the [CONTRIBUTING](CONTRIBUTING.md) file.
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Our amazing sponsors
 
-We would like to thank our sponsors for their support:
-
 <p align="center">
   <a href="https://github.com/chimon2000" target="_blank" rel="noopener">
-  <img src="https://avatars.githubusercontent.com/u/6907797?v=4" alt="Avatar: chimon2000" height="50"/>
+    <img src="https://avatars.githubusercontent.com/u/6907797?v=4" alt="Avatar: chimon2000" height="50"/>
   </a>
 </p>
-
-[repo_link]: https://github.com/francescovallone/serinus
-[documentation_link]: https://serinus.app

@@ -1,94 +1,114 @@
 # Modules
 
-A module, in Serinus, is a class that extends the `Module` class and is used to organize the application into cohesive blocks of functionality.
+A **Module** organizes a feature of your application, grouping its controllers, providers, and dependencies into one self-contained unit.
 
-Modules can import other modules, controllers, providers, and middlewares, and export providers to other modules.
+Every Serinus app has at least one root module (usually `AppModule`), and as your app grows, you split each domain (users, billing, auth, database) into its own module.
 
-Every Serinus application has at least one module, the `entrypoint`, which is the entry point of the application and it can be used to create the graph of dependencies in the application.
+<DocDiagram name="module-graph" />
 
-::: tip
-While in a small application you might want to use only the entrypoint to manage your application, creating different modules is highly recommended to organize your application in a scalable way and to define a clear boundary between the different parts of your application.
-:::
+## Creating a Feature Module
 
-The `Module` abstract class exposes the following properties:
+A typical feature module wires together its own controllers and providers, imports any modules it depends on, and exports only the services other features are allowed to use:
 
-| Property | Description |
-| --- | --- |
-| `imports` | A list of `Module`s you want to import in the current module. |
-| `controllers` | A list of `Controller`s you want to include in the module. |
-| `providers` | A list of `Provider`s you want to include in the module. |
-| `exports` | A list of `Provider`s you want to export to other modules. |
-
-## Shared Modules
-
-Modules can be shared between different modules because Serinus treats them as singletons. This means that the same instance of a module is shared between all the modules that import it.
-
-## Dynamic Modules
-
-Modules can also use the `registerAsync` method to register controllers, providers, and other modules dynamically. This is useful when you need to perform asynchronous operations to register the components of the module.
-
-For example if you need to initialize the `database` connection before registering the providers.
-
-```dart
+```dart canary
 import 'package:serinus/serinus.dart';
 
-class AppModule extends Module {
-  AppModule();
+final class UsersModule extends Module {
+  UsersModule()
+      : super(
+          imports: [DatabaseModule()],
+          providers: [
+            provide(UsersRepository.new),
+            provide(UsersService.new),
+          ],
+          exports: [UsersService],
+          controllers: [UsersController.new],
+        );
+}
+```
+
+Then plug `UsersModule` into your root `AppModule`:
+
+```dart canary
+final class AppModule extends Module {
+  AppModule()
+      : super(
+          imports: [UsersModule()],
+        );
+}
+```
+
+Look at what this gives you:
+- **`UsersRepository`** stays private to `UsersModule`. Other modules cannot bypass `UsersService` to query user tables directly.
+- **`UsersService`** is listed in `exports`, so any module that imports `UsersModule` can `inject<UsersService>()`.
+- **`UsersController`** is registered automatically when `UsersModule` is imported.
+
+## Global Modules (`isGlobal: true`)
+
+Some infrastructure modules (like configuration, logging, authentication, or a database pool) are needed almost everywhere. Instead of repeating `imports: [DatabaseModule()]` in every single feature module, mark the module as global:
+
+```dart
+final class DatabaseModule extends Module {
+  DatabaseModule()
+      : super(
+          isGlobal: true,
+          providers: [provide(DatabasePool.new)],
+          exports: [DatabasePool],
+        );
+}
+```
+
+Import `DatabaseModule()` once in `AppModule`, and every other module in the application can immediately `inject<DatabasePool>()`.
+
+::: tip Keep global modules rare
+Use `isGlobal: true` for true app-wide infrastructure (config, database, auth). Keeping domain modules explicit via `imports` and `exports` makes it easy to see which features depend on each other.
+:::
+
+## Module-Scoped Pipeline Components
+
+You can attach middlewares, guards, interceptors, or exception filters directly to a module so they apply to every controller inside it:
+
+```dart
+final class AdminModule extends Module {
+  AdminModule()
+      : super(
+          guards: const [AdminGuard()],
+          controllers: [AdminUsersController.new, AdminMetricsController.new],
+        );
+}
+```
+
+If you need finer control (for example applying a middleware to most controllers in a module while excluding a health endpoint), override `configure(MiddlewareConsumer consumer)`:
+
+```dart
+final class AppModule extends Module {
+  AppModule()
+      : super(
+          controllers: [UsersController.new, HealthController.new],
+        );
 
   @override
-  Future<DynamicModule> registerAsync(ApplicationConfig config) async {
-    final database = await Database.connect('mongodb://localhost:27017/mydb');
-    return DynamicModule(
-      controllers: [AppController()],
-      providers: [DatabaseService(database)],
-    );
+  void configure(MiddlewareConsumer consumer) {
+    consumer
+        .apply([RequestLoggerMiddleware(ConsoleLogger())])
+        .exclude([HealthController])
+        .forRoutes([UsersController]);
   }
 }
 ```
 
-## Example
+## Quick Reference: Module Parameters
 
-Here is an example of a module that imports another module, registers a controller, a provider, and exports the provider.
+| Parameter | Purpose |
+| --- | --- |
+| `imports` | Other modules whose exported providers this module can use. |
+| `providers` | Services registered with `provide(...)`, `provideAsync(...)`, etc. |
+| `exports` | Provider types or `Token<T>`s shared with modules that import this one. |
+| `controllers` | Controllers belonging to this module (pass `.new` tear-offs). |
+| `isGlobal` | When `true`, exported providers are visible everywhere without re-importing. |
+| `middlewares`, `guards`, `interceptors`, `exceptionFilters` | Pipeline stages applied to all controllers in this module. |
+| `codecs` | `jsonCodec` / `valueCodec` registrations for automatic serialization. |
 
-```dart
-import 'package:serinus/serinus.dart';
+## Going Further
 
-class AppModule extends Module {
-  AppModule(): super(
-    imports: [AuthModule()],
-    controllers: [AppController()],
-    providers: [AppService()],
-    exports: [AppService],
-  );
-}
-```
-
-## Composed Modules
-
-Some modules might need to be configured thanks to other modules or services. In this case, you can use the `ComposedModule` class to achive this.
-
-Let's take an example where we want to create a `DatabaseModule` that needs to be configured with a `ConfigService` to get the database connection string.
-
-```dart
-import 'package:serinus/serinus.dart';
-import 'package:serinus_config/serinus_config.dart';
-
-class AppModule extends Module {
-  AppModule() : super(
-    imports: [
-      ConfigModule(),
-      Module.composed<DatabaseModule>(
-        (CompositionContext context) {
-          final configService = context.use<ConfigService>();
-          final connectionString = configService.get<String>('DATABASE_URL');
-          return DatabaseModule(connectionString);
-        },
-        inject: [ConfigService],
-      ),
-    ],
-    controllers: [AppController()],
-  );
-}
-```
-
-As you can see, we used the `Module.composed` method to create a `DatabaseModule` that is configured with the `ConfigService` the same syntax is used for the providers to create `ComposedProvider`s.
+For dynamic async module setup (`configureAsync`), mounting modules under shared URL prefixes (`RouterModule`), and mounting the same module class multiple times (`moduleKey`), see **[Advanced DI & Scopes](/fundamentals/dependency_injection#dynamic-modules-route-mounting)**.

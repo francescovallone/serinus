@@ -80,4 +80,4 @@ See `example/serinus_contract_example.dart` for a complete runnable example.
 
 ## License
 
-MIT — see the `LICENSE` file for details.
+MIT. See the `LICENSE` file for details.

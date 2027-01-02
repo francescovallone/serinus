@@ -1,109 +1,77 @@
-# Model View Controller
+# Model-View-Controller (MVC)
 
-In some cases can be useful to leverage the power of server-side rendered applications, to reduce the load on the client-side, or to improve the SEO of your application. Serinus provides a way to render views using the `ViewEngine`.
+If you want to render HTML pages on the server instead of returning JSON, plug any Dart template engine (Mustache, Jinja, Liquify, Jaspr, or your own) into Serinus via `ViewEngine` and return `View` objects directly from your controllers.
 
-To create a view engine, you first need to create a class that extends the `ViewEngine` class and implement the `render` and `renderString` methods and also a template engine to render the views.
+## Step 1: Implement a `ViewEngine`
 
-In this guide we will use the [MustacheX](https://pub.dev/packages/mustachex) package to render the views.
+Extend `ViewEngine` and implement `render(View view)`:
 
 ```dart
 import 'package:serinus/serinus.dart';
-import 'package:mustachex/mustachex.dart';
 
-class MustacheViewEngine extends ViewEngine{
-  
-  const MustacheViewEngine({
-    super.viewFolder
-  });
+final class SimpleViewEngine extends ViewEngine {
+  const SimpleViewEngine({super.viewFolder = 'views', super.loader});
 
   @override
   Future<String> render(View view) async {
-    final processor = MustachexProcessor(
-      initialVariables: view.variables
-    );
-    String content = view.template;
-    if(view.fromFile) {
-      final template = File('${Directory.current.path}/$viewFolder/${view.template}.mustache');
-      final exists = await template.exists();
-      if(!exists){
-        return await _notFoundView(view);
-      }
-      content = await template.readAsString();
+    var html = await loadTemplate(view);
+    for (final entry in view.variables.entries) {
+      html = html.replaceAll('{{${entry.key}}}', '${entry.value ?? ''}');
     }
-    return await processor.process(content);
-;
+    return html;
   }
-
-  Future<String> _notFoundView(String view) async {
-    final processor = MustachexProcessor(
-      initialVariables: {'view': view}
-    );
-    return await processor.process('View {{view}} not found');
-  }
-  
 }
 ```
 
-In the `MustacheViewEngine` class, you can pass the following parameters to the constructor:
+## Step 2: Register It on Your Application
 
-- `viewFolder`: The folder where the views are stored. By default it is the `views` folder.
-
-We can now use the `MustacheViewEngine` in our application.
+Pass your `ViewEngine` to `serinus.createApplication(...)` with a template loader (`FileTemplateLoader` from `package:serinus/io.dart` to read files from disk, or `MemoryTemplateLoader` for bundled/WASM apps):
 
 ```dart
-import 'package:serinus/serinus.dart';
+import 'package:serinus/io.dart';
 
 Future<void> main() async {
-  final app = await serinus.createApplication(
-      entrypoint: AppModule(), host: InternetAddress.anyIPv4, port: 3000);
-  app.viewEngine = MustacheViewEngine();
+  final app = serinus.createApplication(
+    entrypoint: AppModule(),
+    viewEngine: SimpleViewEngine(
+      loader: FileTemplateLoader('views', extension: '.html', cache: true),
+    ),
+  );
   await app.serve();
 }
 ```
 
-## Templates
+## Step 3: Return `View`s from Controllers
 
-Now let's create the view that will be rendered. Create a folder called `views` in the root of your project and create a file called `home.mustache` inside the `views` folder.
-
-```html
-<!-- views/home.mustache -->
-<!DOCTYPE html>
-<html>
-<head>
-  <title>Home</title>
-</head>
-<body>
-  <h1>Welcome to Serinus {{name}}</h1>
-</body>
-</html>
-```
-
-Now we can add the Route to render the view.
+Return a `View` directly from any handler:
 
 ```dart
-import 'package:serinus/serinus.dart';
+final class PagesController extends Controller {
+  PagesController() : super('/') {
+    // Renders views/home.html
+    get('/', (ctx) => const View.template('home', {'name': 'Serinus'}));
 
-class HomeController extends Controller {
-  HomeController(): super('/') {
-    on(Route.get('/'), (RequestContext context) async {
-      return View('home', variables: {'name': 'Dear User'});
+    // Renders an inline template string
+    get('/inline', (ctx) {
+      return const View.string('<h1>Hello {{user}}</h1>', {'user': 'Ada'});
+    });
+
+    // Serves HTML to browsers, or JSON when Accept: application/json is sent
+    get('/dashboard', (ctx) {
+      return const View.negotiated('dashboard', {'activeUsers': 128});
     });
   }
 }
 ```
 
-We can also render directly a string.
+## Sharing Common Variables (`resolveLocals`)
+
+Override `resolveLocals(HttpContext ctx)` on your `ViewEngine` to pass shared variables (like the current user or CSRF token) into every template automatically:
 
 ```dart
-import 'package:serinus/serinus.dart';
-
-class HomeController extends Controller {
-  HomeController(): super('/') {
-    on(Route.get('/'), (RequestContext context) async {
-      return ViewString('Hello {{name}}', variables: {'name': 'Dear User'});
-    });
-  }
-}
+@override
+Map<String, Object?> resolveLocals(HttpContext ctx) => {
+  'csrfToken': ctx.csrfToken,
+  'path': ctx.normalizedPath,
+};
 ```
-
-Now if you access the route `/` you will see the view rendered.

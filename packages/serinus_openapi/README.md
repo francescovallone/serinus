@@ -2,7 +2,10 @@
 
 # Serinus OpenAPI
 
-A plugin to add OpenAPI Specification in your Serinus applications 🐤.
+Zero-reflection OpenAPI 2.0, 3.0, and 3.1 generator and interactive docs renderer (**Swagger UI** & **Scalar UI**) for **Serinus v3**.
+
+- Generates specs directly from registered Serinus routes, `ApiRoute` metadata, and [`serinus_contract`](https://pub.dev/packages/serinus_contract) definitions with zero `package:analyzer` dependency at runtime.
+- For optional compile-time Dart AST annotation scanning (`@Body`, `@ApiResponse`, `@Query`), pair with [`serinus_openapi_analyzer`](../serinus_openapi_analyzer).
 
 ## Installation
 
@@ -10,31 +13,32 @@ A plugin to add OpenAPI Specification in your Serinus applications 🐤.
 dart pub add serinus_openapi
 ```
 
-## Usage
-
-Add the `OpenApiModule` to the imports of your main application module:
+## Quick Start
 
 ```dart
 import 'package:serinus/serinus.dart';
 import 'package:serinus_openapi/serinus_openapi.dart';
 
-import 'app_controller.dart';
-import 'app_provider.dart';
-
-class AppModule extends Module {
+final class AppModule extends Module {
   AppModule()
       : super(
           imports: [
-            OpenApiModule.v3(
-              InfoObject(
-                title: 'Serinus OpenAPI Example',
+            OpenApiModule.v31(
+              InfoObjectV31(
+                title: 'My Serinus API',
                 version: '1.0.0',
-                description: 'An example of Serinus with OpenAPI integration',
+                description: 'Generated directly from Serinus v3 routes and contracts',
               ),
-            )
+              options: const ScalarUIOptions(),
+            ),
           ],
-          controllers: [AppController()],
-          providers: [AppProvider()],
+          controllers: [AppController.new],
         );
 }
 ```
+
+Serves `/openapi` (UI), `/openapi/openapi.json`, and `/openapi/openapi.yaml` automatically.
+
+## Documentation
+
+See **[serinus.app/openapi/](https://serinus.app/openapi/)**.
